@@ -99,11 +99,13 @@ import {
   isSubagentToolActivity,
   isLatestTurnSettled,
   resolveSubagentPanelRun,
+  type PendingUserInput,
 } from "../session-logic";
 import { type LegendListRef } from "@legendapp/list/react";
 import { getAnchoredTurnMetrics, type TimelineScrollMode } from "./chat/timelineScrollAnchoring";
 import {
   buildPendingUserInputAnswers,
+  buildPendingUserInputResumeMessage,
   derivePendingUserInputProgress,
   setPendingUserInputCustomAnswer,
   togglePendingUserInputOptionSelection,
@@ -151,6 +153,12 @@ import { ThreadPreviewMiniPlayer } from "./preview/ThreadPreviewMiniPlayer";
 import { subscribePreviewAction } from "./preview/previewActionBus";
 import { getConfiguredPreviewUrls } from "./preview/previewEmptyStateLogic";
 import { makeWorkspaceFileDropHandlers } from "./chat/workspaceFileDrop";
+import {
+  appendFileReferencesToPrompt,
+  isComposerImageDrop,
+  workspaceRelativeDropPath,
+} from "./chat/droppedFilePath";
+import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import {
   selectThreadPreviewMiniPlayer,
   usePreviewMiniPlayerStore,
@@ -2316,6 +2324,11 @@ function ChatViewContent(props: ChatViewProps) {
     [threadActivities],
   );
   const activePendingUserInput = pendingUserInputs[0] ?? null;
+  // A provider callback lives in the session process, so a prompt left open
+  // across an app restart (or any stopped session) can never be answered the
+  // normal way. Answering one resumes the thread in a fresh turn instead.
+  const pendingUserInputSessionDead =
+    activeThread?.session == null || activeThread.session.status === "stopped";
   const activePendingDraftAnswers = useMemo(
     () =>
       activePendingUserInput
@@ -5342,9 +5355,13 @@ function ChatViewContent(props: ChatViewProps) {
       (text, annotation) => appendPreviewAnnotationPrompt(text, annotation),
       messageTextWithContexts,
     );
-    const messageTextForSend = appendReviewCommentsToPrompt(
-      messageTextWithPreviewAnnotations,
-      composerReviewCommentsSnapshot,
+    const messageTextForSend = appendFileReferencesToPrompt(
+      appendReviewCommentsToPrompt(
+        messageTextWithPreviewAnnotations,
+        composerReviewCommentsSnapshot,
+      ),
+      sendCtx.fileReferences,
+      serializeComposerFileLink,
     );
     const outgoingMessageText = formatOutgoingPrompt({
       provider: ctxSelectedProvider,
@@ -5438,6 +5455,7 @@ function ChatViewContent(props: ChatViewProps) {
     }
     promptRef.current = "";
     clearComposerDraftContent(composerDraftTarget);
+    composerRef.current?.clearFileReferences();
     composerRef.current?.resetCursorState();
 
     let firstComposerImageName: string | null = null;
@@ -5765,13 +5783,96 @@ function ChatViewContent(props: ChatViewProps) {
     [activePendingUserInput, composerRef],
   );
 
+  const resumePendingUserInputInNewTurn = useCallback(
+    async (pending: PendingUserInput, answers: Record<string, string | string[]>) => {
+      if (!activeThread) return;
+      // Retire the orphaned request first: the response fails on purpose (its
+      // session is gone) and that failure is what clears the prompt.
+      void onRespondToUserInput(pending.requestId, answers);
+      beginLocalDispatch({ preparingWorktree: false });
+      const result = await startThreadTurn({
+        environmentId,
+        input: {
+          threadId: activeThread.id,
+          message: {
+            messageId: newMessageId(),
+            role: "user",
+            text: buildPendingUserInputResumeMessage(pending.questions, answers),
+            attachments: [],
+          },
+          modelSelection: activeThread.modelSelection,
+          runtimeMode,
+          interactionMode,
+          createdAt: new Date().toISOString(),
+        },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThread.id,
+          error instanceof Error ? error.message : "Failed to resume this thread.",
+        );
+        resetLocalDispatch();
+      }
+    },
+    [
+      activeThread,
+      beginLocalDispatch,
+      environmentId,
+      interactionMode,
+      onRespondToUserInput,
+      resetLocalDispatch,
+      runtimeMode,
+      setThreadError,
+      startThreadTurn,
+    ],
+  );
+
+  // Auto-resume: a prompt left open across an app restart has nobody listening
+  // for its answer, so opening the thread kicks off a fresh turn by itself
+  // instead of waiting for a click that can only fail. Guarded by
+  // `latestTurnSettled` so a live turn (including one legitimately waiting on
+  // this prompt) is never interrupted, and by the ref so a thread resumes at
+  // most once per request per app run.
+  const autoResumedPendingRequestsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!isActivePane || !activeThread || !activePendingUserInput) return;
+    if (!pendingUserInputSessionDead || !latestTurnSettled) return;
+    if (threadDetailLoading || isSendBusy || isConnecting) return;
+    const key = `${activeThread.id}:${activePendingUserInput.requestId}`;
+    if (autoResumedPendingRequestsRef.current.has(key)) return;
+    autoResumedPendingRequestsRef.current.add(key);
+    void resumePendingUserInputInNewTurn(
+      activePendingUserInput,
+      activePendingResolvedAnswers ?? {},
+    );
+  }, [
+    activePendingResolvedAnswers,
+    activePendingUserInput,
+    activeThread,
+    isActivePane,
+    isConnecting,
+    isSendBusy,
+    latestTurnSettled,
+    pendingUserInputSessionDead,
+    resumePendingUserInputInNewTurn,
+    threadDetailLoading,
+  ]);
+
   const onAdvanceActivePendingUserInput = useCallback(() => {
     if (!activePendingUserInput || !activePendingProgress) {
       return;
     }
     if (activePendingProgress.isLastQuestion) {
       if (activePendingResolvedAnswers) {
-        void onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
+        if (pendingUserInputSessionDead) {
+          void resumePendingUserInputInNewTurn(
+            activePendingUserInput,
+            activePendingResolvedAnswers,
+          );
+        } else {
+          void onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
+        }
       }
       return;
     }
@@ -5781,6 +5882,8 @@ function ChatViewContent(props: ChatViewProps) {
     activePendingResolvedAnswers,
     activePendingUserInput,
     onRespondToUserInput,
+    pendingUserInputSessionDead,
+    resumePendingUserInputInNewTurn,
     setActivePendingUserInputQuestionIndex,
   ]);
 
@@ -6466,7 +6569,39 @@ function ChatViewContent(props: ChatViewProps) {
 
   const workspaceFileDropHandlers = makeWorkspaceFileDropHandlers({
     setDragActive: setIsWorkspaceFileDragActive,
-    addFiles: (files) => composerRef.current?.addDroppedFiles(files),
+    addFiles: (files) => {
+      const images = files.filter(isComposerImageDrop);
+      const others = files.filter((file) => !isComposerImageDrop(file));
+      if (images.length > 0) composerRef.current?.addDroppedFiles(images);
+      if (others.length === 0) return;
+      // Only the desktop preload can turn a dropped File back into a path, and
+      // a path is the whole point here: the agent reads the file itself rather
+      // than the renderer shipping its bytes into the prompt.
+      const resolvePath = window.desktopBridge?.getPathForFile;
+      const references = resolvePath
+        ? others.flatMap((file) => {
+            const absolutePath = resolvePath(file);
+            if (!absolutePath) return [];
+            const path = workspaceRelativeDropPath(
+              absolutePath,
+              activeProject?.workspaceRoot ?? null,
+            );
+            return [{ id: absolutePath, path, name: file.name }];
+          })
+        : [];
+      if (references.length === 0) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: "File not attached",
+            description: "Dropping a non-image file needs the desktop app.",
+          }),
+        );
+        return;
+      }
+      composerRef.current?.addFileReferences(references);
+      scheduleComposerFocus();
+    },
   });
 
   const headerSlot = paneMode?.headerSlot ?? null;

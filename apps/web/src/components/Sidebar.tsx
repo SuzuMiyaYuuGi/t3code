@@ -101,7 +101,7 @@ import { useThreadActions } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { openCommandPalette } from "../commandPaletteBus";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
-import { useClientSettings } from "../hooks/useSettings";
+import { useClientSettings, useUpdateClientSettings } from "../hooks/useSettings";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { useNowMinute } from "../hooks/useNowMinute";
@@ -144,7 +144,12 @@ import {
   sortPinnedThreadsForSidebar,
   sortSettledThreadsForSidebar,
   sortThreadsForSidebar,
+  sidebarThreadFilterIncludesArchived,
+  sidebarThreadMatchesFilter,
 } from "./Sidebar.logic";
+import { sortThreads } from "../lib/threadSort";
+import { useSidebarThreadFilterStore } from "../sidebarThreadFilterStore";
+import { SidebarThreadFilterMenu } from "./sidebar/SidebarThreadFilterMenu";
 import { resolveLocalCheckoutBranchMismatch } from "./BranchToolbar.logic";
 import {
   ThreadWorktreeIndicator,
@@ -1789,6 +1794,9 @@ export default function Sidebar() {
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
   const sidebarProjectSortOrder = useClientSettings((s) => s.sidebarProjectSortOrder);
+  const sidebarThreadSortOrder = useClientSettings((s) => s.sidebarThreadSortOrder);
+  const updateClientSettings = useUpdateClientSettings();
+  const threadFilter = useSidebarThreadFilterStore((state) => state.filter);
   const timestampFormat = useClientSettings((s) => s.timestampFormat);
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const {
@@ -2007,6 +2015,35 @@ export default function Sidebar() {
       ),
     [serverProviders],
   );
+  // Only the projects and models actually present in the list are offered:
+  // a filter for something with zero threads is a dead end.
+  const threadFilterProjectOptions = useMemo(() => {
+    const titleByKey = new Map(
+      projects.map((project) => [`${project.environmentId}:${project.id}`, project.title]),
+    );
+    const seen = new Set<string>();
+    const options: Array<{ value: string; label: string }> = [];
+    for (const thread of threads) {
+      const key = `${thread.environmentId}:${thread.projectId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      options.push({ value: key, label: titleByKey.get(key) ?? "Unknown project" });
+    }
+    return options.toSorted((left, right) => left.label.localeCompare(right.label));
+  }, [projects, threads]);
+  const threadFilterProviderOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const options: Array<{ value: string; label: string }> = [];
+    for (const thread of threads) {
+      const instanceId = thread.session?.providerInstanceId ?? thread.modelSelection.instanceId;
+      if (seen.has(instanceId)) continue;
+      seen.add(instanceId);
+      const entry = providerEntryByInstanceId.get(instanceId);
+      options.push({ value: instanceId, label: entry?.displayName ?? instanceId });
+    }
+    return options.toSorted((left, right) => left.label.localeCompare(right.label));
+  }, [providerEntryByInstanceId, threads]);
+
   const projectCwdByKey = useMemo(
     () =>
       new Map(
@@ -2142,9 +2179,10 @@ export default function Sidebar() {
     // memo exactly at the next wake boundary.
     void snoozeWakeTick;
     const preciseNow = new Date().toISOString();
+    const includeArchived = sidebarThreadFilterIncludesArchived(threadFilter);
     const visible = threads.filter(
       (thread) =>
-        thread.archivedAt === null &&
+        (includeArchived || thread.archivedAt === null) &&
         (scopedProjectKeys === null ||
           scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
     );
@@ -2200,8 +2238,11 @@ export default function Sidebar() {
     // Server capability only gates DRAGGING — it must not influence the
     // sort, or mixed-version fleets would render different pinned orders on
     // web and mobile from the same data.
+    const keep =
+      (bucket: "pinned" | "active" | "snoozed" | "settled") => (thread: EnvironmentThreadShell) =>
+        sidebarThreadMatchesFilter({ thread, bucket, filter: threadFilter });
     return {
-      pinnedThreads: sortPinnedThreadsForSidebar(pinned),
+      pinnedThreads: sortPinnedThreadsForSidebar(pinned.filter(keep("pinned"))),
       reorderablePinnedKeys: new Set(
         pinned
           .filter(
@@ -2211,14 +2252,21 @@ export default function Sidebar() {
           )
           .map((thread) => scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))),
       ),
-      activeThreads: sortThreadsForSidebar(active),
+      // Recency first (the sidebarThreadSortOrder setting, "updated_at" by
+      // default); "created_at" restores the fixed creation order.
+      activeThreads:
+        sidebarThreadSortOrder === "created_at"
+          ? sortThreadsForSidebar(active.filter(keep("active")))
+          : sortThreads(active.filter(keep("active")), sidebarThreadSortOrder),
       // Soonest wake first: "what comes back next" is the shelf's question.
-      snoozedThreads: snoozed.toSorted(
-        (left, right) =>
-          firstValidTimestampMs(left.snoozedUntil ?? null) -
-          firstValidTimestampMs(right.snoozedUntil ?? null),
-      ),
-      settledThreads: sortSettledThreadsForSidebar(settled),
+      snoozedThreads: snoozed
+        .filter(keep("snoozed"))
+        .toSorted(
+          (left, right) =>
+            firstValidTimestampMs(left.snoozedUntil ?? null) -
+            firstValidTimestampMs(right.snoozedUntil ?? null),
+        ),
+      settledThreads: sortSettledThreadsForSidebar(settled.filter(keep("settled"))),
       snoozeNow: preciseNow,
     };
   }, [
@@ -2228,7 +2276,9 @@ export default function Sidebar() {
     nowMinute,
     scopedProjectKeys,
     serverConfigs,
+    sidebarThreadSortOrder,
     snoozeWakeTick,
+    threadFilter,
     threads,
   ]);
 
@@ -3650,6 +3700,16 @@ export default function Sidebar() {
                     <XIcon className="size-3" />
                   </Button>
                 ) : null}
+              </div>
+              <div className="shrink-0">
+                <SidebarThreadFilterMenu
+                  projectOptions={threadFilterProjectOptions}
+                  providerOptions={threadFilterProviderOptions}
+                  sortOrder={sidebarThreadSortOrder}
+                  onSortOrderChange={(sortOrder) =>
+                    updateClientSettings({ sidebarThreadSortOrder: sortOrder })
+                  }
+                />
               </div>
               <div className="shrink-0">
                 <Tooltip>

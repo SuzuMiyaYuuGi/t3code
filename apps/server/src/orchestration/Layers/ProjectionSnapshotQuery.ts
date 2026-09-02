@@ -318,6 +318,32 @@ function mapTitleRegeneration(row: Schema.Schema.Type<typeof ProjectionThreadDbR
     : null;
 }
 
+function mapPromptSuggestion(row: Schema.Schema.Type<typeof ProjectionThreadDbRowSchema>) {
+  if (
+    row.promptSuggestionStatus === null ||
+    row.promptSuggestionSourceTurnId === null ||
+    row.promptSuggestionRequestedAt === null
+  ) {
+    return null;
+  }
+  if (row.promptSuggestionStatus === "generating") {
+    return {
+      status: "generating" as const,
+      sourceTurnId: row.promptSuggestionSourceTurnId,
+      requestedAt: row.promptSuggestionRequestedAt,
+    };
+  }
+  return row.promptSuggestionText !== null && row.promptSuggestionGeneratedAt !== null
+    ? {
+        status: "ready" as const,
+        sourceTurnId: row.promptSuggestionSourceTurnId,
+        suggestion: row.promptSuggestionText,
+        requestedAt: row.promptSuggestionRequestedAt,
+        generatedAt: row.promptSuggestionGeneratedAt,
+      }
+    : null;
+}
+
 function mapSessionRow(
   row: Schema.Schema.Type<typeof ProjectionThreadSessionDbRowSchema>,
 ): OrchestrationSession {
@@ -458,6 +484,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           pin_order_key AS "pinOrderKey",
           title_regeneration_request_id AS "titleRegenerationRequestId",
           title_regeneration_started_at AS "titleRegenerationStartedAt",
+          prompt_suggestion_status AS "promptSuggestionStatus",
+          prompt_suggestion_source_turn_id AS "promptSuggestionSourceTurnId",
+          prompt_suggestion_text AS "promptSuggestionText",
+          prompt_suggestion_requested_at AS "promptSuggestionRequestedAt",
+          prompt_suggestion_generated_at AS "promptSuggestionGeneratedAt",
           latest_user_message_at AS "latestUserMessageAt",
           pending_approval_count AS "pendingApprovalCount",
           pending_user_input_count AS "pendingUserInputCount",
@@ -494,6 +525,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           pin_order_key AS "pinOrderKey",
           title_regeneration_request_id AS "titleRegenerationRequestId",
           title_regeneration_started_at AS "titleRegenerationStartedAt",
+          prompt_suggestion_status AS "promptSuggestionStatus",
+          prompt_suggestion_source_turn_id AS "promptSuggestionSourceTurnId",
+          prompt_suggestion_text AS "promptSuggestionText",
+          prompt_suggestion_requested_at AS "promptSuggestionRequestedAt",
+          prompt_suggestion_generated_at AS "promptSuggestionGeneratedAt",
           latest_user_message_at AS "latestUserMessageAt",
           pending_approval_count AS "pendingApprovalCount",
           pending_user_input_count AS "pendingUserInputCount",
@@ -532,6 +568,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           pin_order_key AS "pinOrderKey",
           title_regeneration_request_id AS "titleRegenerationRequestId",
           title_regeneration_started_at AS "titleRegenerationStartedAt",
+          prompt_suggestion_status AS "promptSuggestionStatus",
+          prompt_suggestion_source_turn_id AS "promptSuggestionSourceTurnId",
+          prompt_suggestion_text AS "promptSuggestionText",
+          prompt_suggestion_requested_at AS "promptSuggestionRequestedAt",
+          prompt_suggestion_generated_at AS "promptSuggestionGeneratedAt",
           latest_user_message_at AS "latestUserMessageAt",
           pending_approval_count AS "pendingApprovalCount",
           pending_user_input_count AS "pendingUserInputCount",
@@ -982,6 +1023,11 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
           pin_order_key AS "pinOrderKey",
           title_regeneration_request_id AS "titleRegenerationRequestId",
           title_regeneration_started_at AS "titleRegenerationStartedAt",
+          prompt_suggestion_status AS "promptSuggestionStatus",
+          prompt_suggestion_source_turn_id AS "promptSuggestionSourceTurnId",
+          prompt_suggestion_text AS "promptSuggestionText",
+          prompt_suggestion_requested_at AS "promptSuggestionRequestedAt",
+          prompt_suggestion_generated_at AS "promptSuggestionGeneratedAt",
           latest_user_message_at AS "latestUserMessageAt",
           pending_approval_count AS "pendingApprovalCount",
           pending_user_input_count AS "pendingUserInputCount",
@@ -1321,6 +1367,8 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             'thread.message-sent',
             'thread.proposed-plan-upserted',
             'thread.activity-appended',
+            'thread.prompt-suggestion-requested',
+            'thread.prompt-suggestion-completed',
             'thread.turn-diff-completed',
             'thread.reverted',
             'thread.session-set'
@@ -1970,6 +2018,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   pinnedAt: row.pinnedAt,
                   pinOrderKey: row.pinOrderKey ?? null,
                   titleRegeneration: mapTitleRegeneration(row),
+                  promptSuggestion: mapPromptSuggestion(row),
                   deletedAt: row.deletedAt,
                   messages: messagesByThread.get(row.threadId) ?? [],
                   proposedPlans: proposedPlansByThread.get(row.threadId) ?? [],
@@ -2178,6 +2227,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
                   pinnedAt: row.pinnedAt,
                   pinOrderKey: row.pinOrderKey ?? null,
                   titleRegeneration: mapTitleRegeneration(row),
+                  promptSuggestion: mapPromptSuggestion(row),
                   deletedAt: row.deletedAt,
                   messages: [],
                   proposedPlans: proposedPlansByThread.get(row.threadId) ?? [],
@@ -2950,6 +3000,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
         pinnedAt: threadRow.value.pinnedAt,
         pinOrderKey: threadRow.value.pinOrderKey ?? null,
         titleRegeneration: mapTitleRegeneration(threadRow.value),
+        promptSuggestion: mapPromptSuggestion(threadRow.value),
         deletedAt: null,
         messages: messageRows
           .filter(

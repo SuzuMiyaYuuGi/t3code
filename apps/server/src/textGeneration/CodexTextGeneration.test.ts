@@ -421,6 +421,21 @@ it.layer(CodexTextGenerationTestLayer)("CodexTextGeneration", (it) => {
     ),
   );
 
+  it.effect("generates prompt suggestions through Codex", () =>
+    withFakeCodexEnv(
+      { output: JSON.stringify({ suggestion: "  รันทดสอบ\nต่อเลย  " }) },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generatePromptSuggestion({
+            cwd: process.cwd(),
+            conversation: "USER: ช่วยแก้บั๊ก\nASSISTANT: แก้แล้ว",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          });
+          expect(generated.suggestion).toBe("รันทดสอบ ต่อเลย");
+        }),
+    ),
+  );
+
   it.effect("falls back when thread title normalization becomes whitespace-only", () =>
     withFakeCodexEnv(
       {

@@ -616,6 +616,99 @@ export function resolveSidebarThreadStatus(thread: SidebarThreadStatusInput): Si
   return "ready";
 }
 
+// ── Sidebar thread filters ──────────────────────────────────────────
+// Every dimension is "empty means everything": an unticked group must not
+// narrow the list, so the sidebar looks untouched until the user asks for
+// something. Archived is the one asymmetric case — it is hidden unless
+// explicitly asked for, which is what archiving means.
+
+export type SidebarThreadStatusFilter = "working" | "needs-you" | "settled";
+export type SidebarThreadLifecycleFilter = "pinned" | "snoozed" | "archived";
+export type SidebarThreadBucket = "pinned" | "active" | "snoozed" | "settled";
+
+export interface SidebarThreadFilterState {
+  readonly statuses: readonly SidebarThreadStatusFilter[];
+  /** `${environmentId}:${projectId}` keys. */
+  readonly projectKeys: readonly string[];
+  /** Provider instance ids from each thread's model selection. */
+  readonly providerIds: readonly string[];
+  readonly lifecycles: readonly SidebarThreadLifecycleFilter[];
+}
+
+export const EMPTY_SIDEBAR_THREAD_FILTER: SidebarThreadFilterState = {
+  statuses: [],
+  projectKeys: [],
+  providerIds: [],
+  lifecycles: [],
+};
+
+export function sidebarThreadFilterCount(filter: SidebarThreadFilterState): number {
+  return (
+    filter.statuses.length +
+    filter.projectKeys.length +
+    filter.providerIds.length +
+    filter.lifecycles.length
+  );
+}
+
+export function isSidebarThreadFilterEmpty(filter: SidebarThreadFilterState): boolean {
+  return sidebarThreadFilterCount(filter) === 0;
+}
+
+/** Whether archived threads should reach the list at all. */
+export function sidebarThreadFilterIncludesArchived(filter: SidebarThreadFilterState): boolean {
+  return filter.lifecycles.includes("archived");
+}
+
+function matchesStatusFilter(
+  status: SidebarThreadStatus,
+  bucket: SidebarThreadBucket,
+  statuses: readonly SidebarThreadStatusFilter[],
+): boolean {
+  if (statuses.length === 0) return true;
+  return statuses.some((wanted) => {
+    switch (wanted) {
+      case "working":
+        return status === "working" || status === "monitoring";
+      // A failed run is also the user's move to make, so it rides with the
+      // prompts rather than hiding under a status nobody thinks to tick.
+      case "needs-you":
+        return status === "approval" || status === "input" || status === "failed";
+      case "settled":
+        return bucket === "settled";
+    }
+  });
+}
+
+export function sidebarThreadMatchesFilter(input: {
+  readonly thread: SidebarThreadStatusInput & {
+    readonly environmentId: string;
+    readonly projectId: string;
+    readonly modelSelection: { readonly instanceId: string };
+    readonly archivedAt?: string | null;
+  };
+  readonly bucket: SidebarThreadBucket;
+  readonly filter: SidebarThreadFilterState;
+}): boolean {
+  const { bucket, filter, thread } = input;
+  const isArchived = thread.archivedAt != null;
+  if (isArchived && !sidebarThreadFilterIncludesArchived(filter)) return false;
+
+  if (filter.projectKeys.length > 0) {
+    if (!filter.projectKeys.includes(`${thread.environmentId}:${thread.projectId}`)) return false;
+  }
+  if (filter.providerIds.length > 0) {
+    if (!filter.providerIds.includes(thread.modelSelection.instanceId)) return false;
+  }
+  if (filter.lifecycles.length > 0) {
+    const matchesLifecycle = filter.lifecycles.some((wanted) =>
+      wanted === "archived" ? isArchived : wanted === bucket,
+    );
+    if (!matchesLifecycle) return false;
+  }
+  return matchesStatusFilter(resolveSidebarThreadStatus(thread), bucket, filter.statuses);
+}
+
 /** NaN-safe Date.parse for sort comparators: a malformed timestamp must not
     poison the whole ordering, so it sinks to the epoch instead. */
 export function parseTimestampMs(isoDate: string): number {

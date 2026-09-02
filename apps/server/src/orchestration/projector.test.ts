@@ -7,6 +7,7 @@ import {
   type OrchestrationEvent,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import { it as effectIt } from "@effect/vitest";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createEmptyReadModel, projectEvent } from "./projector.ts";
@@ -965,4 +966,190 @@ describe("orchestration projector", () => {
     expect(thread?.checkpoints[0]?.turnId).toBe("turn-100");
     expect(thread?.checkpoints.at(-1)?.turnId).toBe("turn-599");
   });
+
+  effectIt.effect(
+    "projects prompt suggestions by source turn and clears them on new user input",
+    () =>
+      Effect.gen(function* () {
+        const now = "2026-08-21T00:00:00.000Z";
+        const created = yield* projectEvent(
+          createEmptyReadModel(now),
+          makeEvent({
+            sequence: 1,
+            type: "thread.created",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-create",
+            payload: {
+              threadId: "thread-suggestion",
+              projectId: "project-1",
+              title: "demo",
+              modelSelection: { provider: "codex", model: "gpt-5-codex" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+        );
+        const requested = yield* projectEvent(
+          created,
+          makeEvent({
+            sequence: 2,
+            type: "thread.prompt-suggestion-requested",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-request",
+            payload: { threadId: "thread-suggestion", sourceTurnId: "turn-1", requestedAt: now },
+          }),
+        );
+        const staleCompletion = yield* projectEvent(
+          requested,
+          makeEvent({
+            sequence: 3,
+            type: "thread.prompt-suggestion-completed",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-stale",
+            payload: {
+              threadId: "thread-suggestion",
+              sourceTurnId: "turn-old",
+              suggestion: "ignore me",
+              completedAt: now,
+            },
+          }),
+        );
+        expect(staleCompletion.threads[0]?.promptSuggestion?.status).toBe("generating");
+        const ready = yield* projectEvent(
+          staleCompletion,
+          makeEvent({
+            sequence: 4,
+            type: "thread.prompt-suggestion-completed",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-ready",
+            payload: {
+              threadId: "thread-suggestion",
+              sourceTurnId: "turn-1",
+              suggestion: "ตรวจสอบผลลัพธ์ขั้นถัดไป",
+              completedAt: now,
+            },
+          }),
+        );
+        expect(ready.threads[0]?.promptSuggestion).toMatchObject({
+          status: "ready",
+          sourceTurnId: "turn-1",
+          suggestion: "ตรวจสอบผลลัพธ์ขั้นถัดไป",
+        });
+        const clearedByTurnStart = yield* projectEvent(
+          ready,
+          makeEvent({
+            sequence: 5,
+            type: "thread.turn-start-requested",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-turn-start",
+            payload: {
+              threadId: "thread-suggestion",
+              messageId: "user-retry",
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              createdAt: now,
+            },
+          }),
+        );
+        expect(clearedByTurnStart.threads[0]?.promptSuggestion).toBeNull();
+        const requestedBeforeRevert = yield* projectEvent(
+          clearedByTurnStart,
+          makeEvent({
+            sequence: 6,
+            type: "thread.prompt-suggestion-requested",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-request-before-revert",
+            payload: { threadId: "thread-suggestion", sourceTurnId: "turn-1", requestedAt: now },
+          }),
+        );
+        const reverted = yield* projectEvent(
+          requestedBeforeRevert,
+          makeEvent({
+            sequence: 7,
+            type: "thread.reverted",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-reverted",
+            payload: { threadId: "thread-suggestion", turnCount: 0 },
+          }),
+        );
+        expect(reverted.threads[0]?.promptSuggestion).toBeNull();
+        const requestedBeforeDelete = yield* projectEvent(
+          reverted,
+          makeEvent({
+            sequence: 8,
+            type: "thread.prompt-suggestion-requested",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-request-before-delete",
+            payload: { threadId: "thread-suggestion", sourceTurnId: "turn-1", requestedAt: now },
+          }),
+        );
+        const deleted = yield* projectEvent(
+          requestedBeforeDelete,
+          makeEvent({
+            sequence: 9,
+            type: "thread.deleted",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-deleted",
+            payload: { threadId: "thread-suggestion", deletedAt: now },
+          }),
+        );
+        expect(deleted.threads[0]?.promptSuggestion).toBeNull();
+        const requestedAgain = yield* projectEvent(
+          ready,
+          makeEvent({
+            sequence: 10,
+            type: "thread.prompt-suggestion-requested",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-request-again",
+            payload: { threadId: "thread-suggestion", sourceTurnId: "turn-2", requestedAt: now },
+          }),
+        );
+        const cleared = yield* projectEvent(
+          requestedAgain,
+          makeEvent({
+            sequence: 11,
+            type: "thread.message-sent",
+            aggregateKind: "thread",
+            aggregateId: "thread-suggestion",
+            occurredAt: now,
+            commandId: "cmd-user",
+            payload: {
+              threadId: "thread-suggestion",
+              messageId: "user-2",
+              role: "user",
+              text: "ทำต่อ",
+              turnId: null,
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+            },
+          }),
+        );
+        expect(cleared.threads[0]?.promptSuggestion).toBeNull();
+      }),
+  );
 });

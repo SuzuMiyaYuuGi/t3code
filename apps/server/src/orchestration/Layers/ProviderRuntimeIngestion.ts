@@ -225,6 +225,28 @@ function normalizeProposedPlanMarkdown(planMarkdown: string | undefined): string
   return trimmed;
 }
 
+export function shouldRequestPromptSuggestion(input: {
+  readonly lifecycleAccepted: boolean;
+  readonly completedSuccessfully: boolean;
+  readonly isTopLevel: boolean;
+  readonly enabled: boolean;
+  readonly hasPendingApprovals: boolean;
+  readonly hasPendingUserInput: boolean;
+  readonly hasMeaningfulAssistantResult: boolean;
+  readonly hasActionablePlan: boolean;
+}): boolean {
+  return (
+    input.lifecycleAccepted &&
+    input.completedSuccessfully &&
+    input.isTopLevel &&
+    input.enabled &&
+    !input.hasPendingApprovals &&
+    !input.hasPendingUserInput &&
+    input.hasMeaningfulAssistantResult &&
+    !input.hasActionablePlan
+  );
+}
+
 function hasRenderableAssistantText(text: string | undefined): boolean {
   return (text?.trim().length ?? 0) > 0;
 }
@@ -1980,6 +2002,56 @@ const make = Effect.gen(function* () {
             turnId,
             updatedAt: now,
           });
+
+          const settings = yield* serverSettingsService.getSettings;
+          const completedSuccessfully =
+            normalizeRuntimeTurnState(event.payload.state) === "completed";
+          if (
+            shouldApplyThreadLifecycle &&
+            completedSuccessfully &&
+            event.subagentId === undefined &&
+            settings.enablePromptSuggestions &&
+            !thread.hasPendingApprovals &&
+            !thread.hasPendingUserInput
+          ) {
+            // Reload after all completion/finalization commands above have projected.
+            // Prompt generation never writes a hidden provider turn into this session.
+            const completedThread = yield* resolveThreadDetail(thread.id);
+            const completedThreadShell = yield* resolveThreadShell(thread.id);
+            const hasMeaningfulAssistantResult =
+              completedThread?.messages.some(
+                (message) =>
+                  message.role === "assistant" &&
+                  message.turnId === turnId &&
+                  message.subagentId === undefined &&
+                  !message.streaming &&
+                  message.text.trim().length > 0,
+              ) ?? false;
+            const hasActionablePlan =
+              completedThread?.proposedPlans.some(
+                (plan) => plan.turnId === turnId && plan.implementedAt === null,
+              ) ?? false;
+            if (
+              shouldRequestPromptSuggestion({
+                lifecycleAccepted: shouldApplyThreadLifecycle,
+                completedSuccessfully,
+                isTopLevel: event.subagentId === undefined,
+                enabled: settings.enablePromptSuggestions,
+                hasPendingApprovals: completedThreadShell?.hasPendingApprovals ?? true,
+                hasPendingUserInput: completedThreadShell?.hasPendingUserInput ?? true,
+                hasMeaningfulAssistantResult,
+                hasActionablePlan,
+              })
+            ) {
+              yield* orchestrationEngine.dispatch({
+                type: "thread.prompt-suggestion.request",
+                commandId: yield* providerCommandId(event, "prompt-suggestion-request"),
+                threadId: thread.id,
+                sourceTurnId: turnId,
+                createdAt: now,
+              });
+            }
+          }
         }
       }
 

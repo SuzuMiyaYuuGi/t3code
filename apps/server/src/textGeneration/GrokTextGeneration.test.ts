@@ -146,6 +146,25 @@ it.layer(GrokTextGenerationTestLayer)("GrokTextGeneration", (it) => {
     ),
   );
 
+  it.effect("generates prompt suggestions through Grok ACP", () =>
+    withFakeAcpGrok(
+      {
+        T3_ACP_PROMPT_RESPONSE_TEXT: JSON.stringify({
+          suggestion: "ตรวจ typecheck ต่อเลย",
+        }),
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generatePromptSuggestion({
+            cwd: process.cwd(),
+            conversation: "USER: ช่วยแก้บั๊ก\nASSISTANT: แก้แล้ว",
+            modelSelection: createModelSelection(ProviderInstanceId.make("grok"), "grok-mock-alt"),
+          });
+          expect(generated.suggestion).toBe("ตรวจ typecheck ต่อเลย");
+        }),
+    ),
+  );
+
   it.effect("surfaces ACP request failures as text generation errors", () =>
     withFakeAcpGrok(
       {

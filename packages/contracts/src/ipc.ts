@@ -1046,6 +1046,12 @@ export interface DesktopBridge {
    * regardless of OS settings.
    */
   getSystemLocale?: () => string | null;
+  /**
+   * Absolute path of a dropped or picked file. Chromium stopped exposing
+   * `File.path`, so only the preload can answer this — and without it a
+   * non-image drop has nothing to reference.
+   */
+  getPathForFile?: (file: File) => string | null;
   // One bootstrap per pool instance currently registered with bootstrap
   // info (omits instances whose backend hasn't produced a config yet).
   // The primary backend is identified by id === PRIMARY_LOCAL_ENVIRONMENT_ID.

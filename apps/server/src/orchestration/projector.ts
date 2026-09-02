@@ -37,6 +37,8 @@ import {
   ThreadRevertedPayload,
   ThreadSessionSetPayload,
   ThreadTurnDiffCompletedPayload,
+  ThreadPromptSuggestionRequestedPayload,
+  ThreadPromptSuggestionCompletedPayload,
 } from "./Schemas.ts";
 
 type ThreadPatch = Partial<Omit<OrchestrationThread, "id" | "projectId">>;
@@ -253,6 +255,7 @@ export function projectEvent(
           ...nextBase,
           threads: updateThread(nextBase.threads, payload.threadId, {
             deletedAt: payload.deletedAt,
+            promptSuggestion: null,
             updatedAt: payload.deletedAt,
           }),
         })),
@@ -265,6 +268,7 @@ export function projectEvent(
           threads: updateThread(nextBase.threads, payload.threadId, {
             archivedAt: payload.archivedAt,
             titleRegeneration: null,
+            promptSuggestion: null,
             updatedAt: payload.updatedAt,
           }),
         })),
@@ -470,9 +474,72 @@ export function projectEvent(
           ...nextBase,
           threads: updateThread(nextBase.threads, payload.threadId, {
             messages: cappedMessages,
+            ...(payload.role === "user" ? { promptSuggestion: null } : {}),
             updatedAt: event.occurredAt,
           }),
         };
+      });
+
+    case "thread.prompt-suggestion-requested":
+      return decodeForEvent(
+        ThreadPromptSuggestionRequestedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => ({
+          ...nextBase,
+          threads: updateThread(nextBase.threads, payload.threadId, {
+            promptSuggestion: {
+              status: "generating",
+              sourceTurnId: payload.sourceTurnId,
+              requestedAt: payload.requestedAt,
+            },
+          }),
+        })),
+      );
+
+    case "thread.prompt-suggestion-completed":
+      return decodeForEvent(
+        ThreadPromptSuggestionCompletedPayload,
+        event.payload,
+        event.type,
+        "payload",
+      ).pipe(
+        Effect.map((payload) => {
+          const thread = nextBase.threads.find((entry) => entry.id === payload.threadId);
+          if (
+            !thread ||
+            thread.promptSuggestion?.status !== "generating" ||
+            thread.promptSuggestion.sourceTurnId !== payload.sourceTurnId
+          ) {
+            return nextBase;
+          }
+          return {
+            ...nextBase,
+            threads: updateThread(nextBase.threads, payload.threadId, {
+              promptSuggestion:
+                payload.suggestion === undefined
+                  ? null
+                  : {
+                      status: "ready",
+                      sourceTurnId: payload.sourceTurnId,
+                      suggestion: payload.suggestion,
+                      requestedAt: thread.promptSuggestion.requestedAt,
+                      generatedAt: payload.completedAt,
+                    },
+            }),
+          };
+        }),
+      );
+
+    case "thread.turn-start-requested":
+      return Effect.succeed({
+        ...nextBase,
+        threads: updateThread(nextBase.threads, event.payload.threadId, {
+          promptSuggestion: null,
+          updatedAt: event.occurredAt,
+        }),
       });
 
     case "thread.session-set":
@@ -647,9 +714,15 @@ export function projectEvent(
 
     case "thread.reverted":
       return decodeForEvent(ThreadRevertedPayload, event.payload, event.type, "payload").pipe(
-        // Legacy events remain decodable, but immutable forward projections
-        // are no longer removed. Visibility is controlled by the durable cursor.
-        Effect.as(nextBase),
+        Effect.map((payload) => ({
+          ...nextBase,
+          // Immutable forward history stays intact; only ephemeral composer
+          // state is cleared because its source turn may no longer be visible.
+          threads: updateThread(nextBase.threads, payload.threadId, {
+            promptSuggestion: null,
+            updatedAt: event.occurredAt,
+          }),
+        })),
       );
 
     case "thread.checkpoint-navigation-requested":

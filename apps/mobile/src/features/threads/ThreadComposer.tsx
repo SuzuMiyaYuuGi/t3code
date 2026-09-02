@@ -6,6 +6,9 @@ import type {
   ProviderInteractionMode,
   RuntimeMode,
   ServerConfig as T3ServerConfig,
+  ThreadId,
+  ThreadPromptSuggestion,
+  TurnId,
 } from "@t3tools/contracts";
 import {
   detectComposerTrigger,
@@ -75,6 +78,11 @@ import {
   useThreadSettingsSheetPresentation,
   type NavigationWithFinishTransitioning,
 } from "./use-thread-settings-sheet-presentation";
+import {
+  deriveMobilePromptSuggestionPresentation,
+  promptSuggestionDismissalKey,
+  shouldDismissPromptSuggestionOnDraftChange,
+} from "./promptSuggestionPresentation";
 
 /**
  * Height of the collapsed composer (pill + vertical padding, excluding safe-area inset).
@@ -104,6 +112,9 @@ export interface ThreadComposerProps {
    */
   readonly threadSyncPhase?: "loading" | "syncing" | null;
   readonly selectedThread: OrchestrationThreadShell;
+  readonly promptSuggestion?: ThreadPromptSuggestion | null;
+  readonly promptSuggestionsEnabled?: boolean;
+  readonly latestCompletedTurnId?: TurnId | null;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
   readonly environmentId: EnvironmentId;
@@ -289,6 +300,22 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   const { onExpandedChange } = props;
 
   const [previewImageUri, setPreviewImageUri] = useState<string | null>(null);
+  // ponytail: bounded FIFO set of `${threadId}:${turnId}`, trimmed to the last
+  // 50 dismissals. Persist to storage only if dismissals must survive restarts.
+  const [dismissedSuggestionKeys, setDismissedSuggestionKeys] = useState<ReadonlySet<string>>(
+    () => new Set<string>(),
+  );
+  const dismissSuggestion = useCallback((threadId: ThreadId, sourceTurnId: TurnId) => {
+    setDismissedSuggestionKeys((previous) => {
+      const key = promptSuggestionDismissalKey(threadId, sourceTurnId);
+      if (previous.has(key)) {
+        return previous;
+      }
+      const next = [...previous, key].slice(-50);
+      return new Set(next);
+    });
+  }, []);
+  const [suggestionExpanded, setSuggestionExpanded] = useState(false);
   const hasContent = props.draftMessage.trim().length > 0 || props.draftAttachments.length > 0;
   // Opening and presentation count as active so the composer stays expanded
   // while focus moves between its native editor and the settings picker.
@@ -330,6 +357,38 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   const showStopAction =
     props.selectedThread.session?.status === "running" ||
     props.selectedThread.session?.status === "starting";
+  const promptSuggestionPresentation = deriveMobilePromptSuggestionPresentation({
+    enabled: props.promptSuggestionsEnabled ?? true,
+    threadId: props.selectedThread.id,
+    promptSuggestion: props.promptSuggestion,
+    latestCompletedTurnId: props.latestCompletedTurnId,
+    dismissedKeys: dismissedSuggestionKeys,
+    draftMessage: props.draftMessage,
+    draftAttachmentCount: props.draftAttachments.length,
+    hasPendingApproval: props.selectedThread.hasPendingApprovals,
+    hasPendingUserInput: props.selectedThread.hasPendingUserInput,
+    hasActionableProposedPlan: props.selectedThread.hasActionableProposedPlan,
+    hasActiveWork: showStopAction,
+    queueCount: props.queueCount,
+  });
+
+  useEffect(() => {
+    setSuggestionExpanded(false);
+  }, [props.promptSuggestion?.sourceTurnId]);
+  useEffect(() => {
+    if (
+      props.promptSuggestion?.status === "ready" &&
+      (props.draftMessage.length > 0 || props.draftAttachments.length > 0)
+    ) {
+      dismissSuggestion(props.selectedThread.id, props.promptSuggestion.sourceTurnId);
+    }
+  }, [
+    dismissSuggestion,
+    props.draftAttachments.length,
+    props.draftMessage.length,
+    props.promptSuggestion,
+    props.selectedThread.id,
+  ]);
 
   const sendLabel =
     props.connectionState !== "connected" || props.queueCount > 0 ? "Queue" : "Send";
@@ -535,6 +594,45 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
 
   // ── Handle command selection ──────────────────────────────
   const { onChangeDraftMessage, onUpdateInteractionMode, draftMessage, onSendMessage } = props;
+  const handleChangeDraftMessage = useCallback(
+    (value: string) => {
+      const readyPromptSuggestion =
+        props.promptSuggestion?.status === "ready" ? props.promptSuggestion : null;
+      if (
+        readyPromptSuggestion &&
+        shouldDismissPromptSuggestionOnDraftChange({
+          currentDraft: draftMessage,
+          nextDraft: value,
+          promptSuggestion: readyPromptSuggestion,
+        })
+      ) {
+        dismissSuggestion(props.selectedThread.id, readyPromptSuggestion.sourceTurnId);
+      }
+      onChangeDraftMessage(value);
+    },
+    [
+      dismissSuggestion,
+      draftMessage,
+      onChangeDraftMessage,
+      props.promptSuggestion,
+      props.selectedThread.id,
+    ],
+  );
+  const handleUsePromptSuggestion = useCallback(() => {
+    if (!promptSuggestionPresentation) {
+      return;
+    }
+
+    dismissSuggestion(props.selectedThread.id, promptSuggestionPresentation.sourceTurnId);
+    onChangeDraftMessage(promptSuggestionPresentation.suggestion);
+    inputRef.current?.focus();
+  }, [
+    dismissSuggestion,
+    inputRef,
+    onChangeDraftMessage,
+    promptSuggestionPresentation,
+    props.selectedThread.id,
+  ]);
 
   const handleSend = useCallback(async () => {
     const threadKey = scopedThreadKey(props.environmentId, props.selectedThread.id);
@@ -740,6 +838,55 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
           />
         ) : null}
 
+        {promptSuggestionPresentation ? (
+          <Animated.View
+            className="mb-2 rounded-2xl bg-subtle-strong px-3 py-2.5"
+            entering={FadeInDown.duration(180)}
+            exiting={FadeOutDown.duration(120)}
+          >
+            <Text className="mb-1 text-xs font-t3-bold text-foreground-muted">
+              Suggested next prompt
+            </Text>
+            <Text
+              accessibilityLabel={promptSuggestionPresentation.accessibilityLabel}
+              accessibilityLiveRegion="polite"
+              className="text-sm leading-snug text-foreground"
+              numberOfLines={suggestionExpanded ? undefined : 3}
+              style={{ textAlign: "auto", writingDirection: "auto" }}
+            >
+              {promptSuggestionPresentation.suggestion}
+            </Text>
+            <View className="mt-1.5 flex-row flex-wrap items-center justify-end gap-1">
+              {promptSuggestionPresentation.canExpand ? (
+                <Pressable
+                  accessibilityHint={
+                    suggestionExpanded
+                      ? "Collapses the suggested prompt"
+                      : "Reads the full suggested prompt"
+                  }
+                  accessibilityLabel={suggestionExpanded ? "Show less" : "Read full suggestion"}
+                  accessibilityRole="button"
+                  className="min-h-12 justify-center rounded-full px-3 active:opacity-60"
+                  onPress={() => setSuggestionExpanded((expanded) => !expanded)}
+                >
+                  <Text className="text-sm font-t3-bold text-foreground-muted">
+                    {suggestionExpanded ? "Show less" : "More"}
+                  </Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                accessibilityHint="Puts this suggestion in the composer without sending it"
+                accessibilityLabel="Use suggestion"
+                accessibilityRole="button"
+                className="min-h-12 justify-center rounded-full bg-primary px-4 active:opacity-70"
+                onPress={handleUsePromptSuggestion}
+              >
+                <Text className="text-sm font-t3-bold text-primary-foreground">Use suggestion</Text>
+              </Pressable>
+            </View>
+          </Animated.View>
+        ) : null}
+
         <ComposerSurface
           isDarkMode={isDarkMode}
           style={
@@ -785,7 +932,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
               value={props.draftMessage}
               skills={selectedProviderStatus?.skills ?? []}
               selection={composerSelection}
-              onChangeText={props.onChangeDraftMessage}
+              onChangeText={handleChangeDraftMessage}
               onSelectionChange={handleSelectionChange}
               onPasteImages={(uris) => void props.onNativePasteImages(uris)}
               placeholder={props.placeholder}

@@ -89,14 +89,40 @@ export function mapClaudeUsageResponse(body: Record<string, unknown>): ServerPro
   };
 }
 
-/** Map a Codex `wham/usage` response (primary/secondary rate-limit windows). */
+const FIVE_HOURS_SECONDS = 5 * 60 * 60;
+const ONE_WEEK_SECONDS = 7 * 24 * 60 * 60;
+
+function windowDurationSeconds(window: Record<string, unknown> | undefined): number | null {
+  const value = window?.["limit_window_seconds"];
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** Map a Codex `wham/usage` response by the duration each rate-limit window reports. */
 export function mapCodexUsageResponse(body: Record<string, unknown>): ServerProviderUsage {
   const rateLimit = record(body["rate_limit"]);
   const primary = record(rateLimit?.["primary_window"]);
   const secondary = record(rateLimit?.["secondary_window"]);
+  const primaryDuration = windowDurationSeconds(primary);
+  const secondaryDuration = windowDurationSeconds(secondary);
+
+  // Some Codex plans expose only one weekly primary window. Older endpoint
+  // responses omitted the duration, so preserve the historical primary /
+  // secondary fallback only when neither window tells us what it represents.
+  if (primaryDuration === null && secondaryDuration === null) {
+    return {
+      session: primary ? makeWindow(primary["used_percent"], primary["reset_at"]) : null,
+      weekly: secondary ? makeWindow(secondary["used_percent"], secondary["reset_at"]) : null,
+    };
+  }
+
+  const windows = [primary, secondary] as const;
+  const windowForDuration = (duration: number): ServerProviderUsageWindow | null => {
+    const source = windows.find((window) => windowDurationSeconds(window) === duration);
+    return source ? makeWindow(source["used_percent"], source["reset_at"]) : null;
+  };
   return {
-    session: primary ? makeWindow(primary["used_percent"], primary["reset_at"]) : null,
-    weekly: secondary ? makeWindow(secondary["used_percent"], secondary["reset_at"]) : null,
+    session: windowForDuration(FIVE_HOURS_SECONDS),
+    weekly: windowForDuration(ONE_WEEK_SECONDS),
   };
 }
 

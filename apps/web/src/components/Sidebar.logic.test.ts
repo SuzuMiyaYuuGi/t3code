@@ -38,6 +38,9 @@ import {
   planPinnedReorder,
   sortPinnedThreadsForSidebar,
   sortThreadsForSidebar,
+  sidebarThreadMatchesFilter,
+  sidebarThreadFilterCount,
+  EMPTY_SIDEBAR_THREAD_FILTER,
   sortProjectsForSidebar,
   sortScopedProjectsForSidebar,
   shouldCreateNewThreadInCurrentProject,
@@ -1892,5 +1895,77 @@ describe("sortLogicalProjectsForSidebar", () => {
         (project) => project.projectKey,
       ),
     ).toEqual(["logical-newer", "logical-older"]);
+  });
+});
+
+describe("sidebarThreadMatchesFilter", () => {
+  const thread = {
+    environmentId: "env",
+    projectId: "proj",
+    modelSelection: { instanceId: "claude" },
+    archivedAt: null as string | null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    session: null,
+    backgroundLiveness: null,
+  };
+  const match = (
+    overrides: Partial<typeof thread>,
+    filter: Partial<typeof EMPTY_SIDEBAR_THREAD_FILTER>,
+    bucket: "pinned" | "active" | "snoozed" | "settled" = "active",
+  ) =>
+    sidebarThreadMatchesFilter({
+      thread: { ...thread, ...overrides } as never,
+      bucket,
+      filter: { ...EMPTY_SIDEBAR_THREAD_FILTER, ...filter },
+    });
+
+  it("keeps every unarchived thread when nothing is ticked", () => {
+    expect(match({}, {})).toBe(true);
+    expect(sidebarThreadFilterCount(EMPTY_SIDEBAR_THREAD_FILTER)).toBe(0);
+  });
+
+  it("hides archived threads until the archived shelf is ticked", () => {
+    expect(match({ archivedAt: "2026-08-01T00:00:00.000Z" }, {})).toBe(false);
+    expect(match({ archivedAt: "2026-08-01T00:00:00.000Z" }, { lifecycles: ["archived"] })).toBe(
+      true,
+    );
+  });
+
+  it("treats prompts, approvals and failures as needing the user", () => {
+    expect(match({ hasPendingUserInput: true }, { statuses: ["needs-you"] })).toBe(true);
+    expect(match({ hasPendingApprovals: true }, { statuses: ["needs-you"] })).toBe(true);
+    expect(match({ session: { status: "error" } as never }, { statuses: ["needs-you"] })).toBe(
+      true,
+    );
+    expect(match({}, { statuses: ["needs-you"] })).toBe(false);
+  });
+
+  it("matches working threads by session and background liveness", () => {
+    expect(match({ session: { status: "running" } as never }, { statuses: ["working"] })).toBe(
+      true,
+    );
+    expect(match({ backgroundLiveness: "monitoring" as never }, { statuses: ["working"] })).toBe(
+      true,
+    );
+  });
+
+  it("scopes by project and model", () => {
+    expect(match({}, { projectKeys: ["env:proj"] })).toBe(true);
+    expect(match({}, { projectKeys: ["env:other"] })).toBe(false);
+    expect(match({}, { providerIds: ["claude"] })).toBe(true);
+    expect(match({}, { providerIds: ["codex"] })).toBe(false);
+  });
+
+  it("narrows to a shelf when a lifecycle is ticked", () => {
+    expect(match({}, { lifecycles: ["pinned"] }, "pinned")).toBe(true);
+    expect(match({}, { lifecycles: ["pinned"] }, "active")).toBe(false);
+    expect(match({}, { lifecycles: ["snoozed"] }, "snoozed")).toBe(true);
+  });
+
+  it("combines dimensions with AND", () => {
+    expect(
+      match({ hasPendingUserInput: true }, { statuses: ["needs-you"], providerIds: ["codex"] }),
+    ).toBe(false);
   });
 });

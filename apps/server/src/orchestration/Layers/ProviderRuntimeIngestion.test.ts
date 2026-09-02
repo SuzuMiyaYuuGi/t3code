@@ -2720,16 +2720,21 @@ describe("ProviderRuntimeIngestion", () => {
       },
     });
 
-    await waitForThread(
+    const completedThread = await waitForThread(
       harness.readModel,
       (thread) =>
         thread.session?.status === "ready" &&
         thread.session?.activeTurnId === null &&
+        thread.promptSuggestion?.status === "generating" &&
         thread.messages.some(
           (message: ProviderRuntimeTestMessage) =>
             message.id === "assistant:item-complete-dedup" && !message.streaming,
         ),
     );
+    expect(
+      completedThread.messages.find((message) => message.id === "assistant:item-complete-dedup")
+        ?.streaming,
+    ).toBe(false);
 
     const events = await Effect.runPromise(
       Stream.runCollect(harness.engine.readEvents(0)).pipe(
@@ -2746,6 +2751,19 @@ describe("ProviderRuntimeIngestion", () => {
       );
     });
     expect(completionEvents).toHaveLength(1);
+    const assistantFinalizationIndex = events.findIndex(
+      (event) =>
+        event.type === "thread.message-sent" &&
+        event.payload.messageId === "assistant:item-complete-dedup" &&
+        event.payload.streaming === false,
+    );
+    const suggestionRequestIndex = events.findIndex(
+      (event) =>
+        event.type === "thread.prompt-suggestion-requested" &&
+        event.payload.sourceTurnId === "turn-complete-dedup",
+    );
+    expect(assistantFinalizationIndex).toBeGreaterThanOrEqual(0);
+    expect(suggestionRequestIndex).toBeGreaterThan(assistantFinalizationIndex);
   });
 
   it("maps canonical request events into approval activities with requestKind", async () => {

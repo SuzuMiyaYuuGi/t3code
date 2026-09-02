@@ -529,6 +529,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ...(settings.confirmQuit !== DEFAULT_UNIFIED_SETTINGS.confirmQuit
         ? ["Quit confirmation"]
         : []),
+      ...(settings.enablePromptSuggestions !== DEFAULT_UNIFIED_SETTINGS.enablePromptSuggestions
+        ? ["Prompt suggestions"]
+        : []),
       ...(isTextGenerationModelDirty ? ["Text generation model"] : []),
       ...getChangedBrowserSettingLabels(settings),
       ...(settings.enableAgentBrowserAccess !== DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess
@@ -543,6 +546,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       settings.browserDefaultAppearance,
       settings.browserAutoShowFloatingPreview,
       settings.enableAgentBrowserAccess,
+      settings.enablePromptSuggestions,
       settings.confirmQuit,
       settings.confirmThreadArchive,
       settings.confirmThreadDelete,
@@ -658,6 +662,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
       confirmQuit: DEFAULT_UNIFIED_SETTINGS.confirmQuit,
+      enablePromptSuggestions: DEFAULT_UNIFIED_SETTINGS.enablePromptSuggestions,
       textGenerationModelSelection: DEFAULT_UNIFIED_SETTINGS.textGenerationModelSelection,
       fontFamilySans: DEFAULT_UNIFIED_SETTINGS.fontFamilySans,
       fontFamilyComposer: DEFAULT_UNIFIED_SETTINGS.fontFamilyComposer,
@@ -2279,6 +2284,33 @@ export function GeneralSettingsPanel() {
             }
           />
         ) : null}
+
+        <SettingsRow
+          {...searchableSetting("prompt-suggestions")}
+          description="Suggest a useful next prompt after completed turns. Each suggestion uses one additional background AI request with the text generation model below."
+          resetAction={
+            settings.enablePromptSuggestions !==
+            DEFAULT_UNIFIED_SETTINGS.enablePromptSuggestions ? (
+              <SettingResetButton
+                label="prompt suggestions"
+                onClick={() =>
+                  updateSettings({
+                    enablePromptSuggestions: DEFAULT_UNIFIED_SETTINGS.enablePromptSuggestions,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={settings.enablePromptSuggestions}
+              onCheckedChange={(checked) =>
+                updateSettings({ enablePromptSuggestions: Boolean(checked) })
+              }
+              aria-label="Generate prompt suggestions"
+            />
+          }
+        />
 
         <SettingsRow
           {...searchableSetting("text-generation-model")}

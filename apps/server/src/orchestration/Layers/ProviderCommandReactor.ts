@@ -17,6 +17,7 @@ import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as Duration from "effect/Duration";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
@@ -69,7 +70,8 @@ type ProviderIntentEvent = Extract<
       | "thread.turn-interrupt-requested"
       | "thread.approval-response-requested"
       | "thread.user-input-response-requested"
-      | "thread.session-stop-requested";
+      | "thread.session-stop-requested"
+      | "thread.prompt-suggestion-requested";
   }
 >;
 
@@ -108,6 +110,61 @@ const MAX_THREAD_TITLE_CONTEXT_CHARS = 8_000;
 const MAX_FIRST_USER_TITLE_CONTEXT_CHARS = 2_000;
 const THREAD_TITLE_CONTEXT_TRUNCATION_MARKER = "[Earlier content truncated]\n\n";
 const FIRST_USER_CONTEXT_TRUNCATION_MARKER = "\n[First user message truncated]";
+const MAX_PROMPT_SUGGESTION_CONTEXT_CHARS = 12_000;
+export const PROMPT_SUGGESTION_GENERATION_TIMEOUT = Duration.seconds(45);
+const PROMPT_SUGGESTION_WORKER_COUNT = 3;
+
+export interface PromptSuggestionWork {
+  readonly threadId: ThreadId;
+  readonly sourceTurnId: TurnId;
+}
+
+export function promptSuggestionWorkerIndex(
+  threadId: ThreadId,
+  workerCount = PROMPT_SUGGESTION_WORKER_COUNT,
+): number {
+  let hash = 0;
+  for (const character of String(threadId)) {
+    hash = (hash * 31 + character.charCodeAt(0)) >>> 0;
+  }
+  return hash % workerCount;
+}
+
+export function formatPromptSuggestionConversation(
+  messages: ReadonlyArray<ThreadTitleMessage & { readonly subagentId?: string | undefined }>,
+): string {
+  const sections = messages.flatMap((message) => {
+    if (message.role === "system" || message.subagentId !== undefined) return [];
+    const text = message.text.trim();
+    return text.length === 0 ? [] : [`${message.role.toUpperCase()}:\n${text}`];
+  });
+  let result = "";
+  for (const section of sections.toReversed()) {
+    const separator = result.length > 0 ? "\n\n" : "";
+    const remaining = MAX_PROMPT_SUGGESTION_CONTEXT_CHARS - result.length - separator.length;
+    if (remaining <= 0) break;
+    result = `${section.slice(-remaining)}${separator}${result}`;
+  }
+  return result;
+}
+
+export function collectInterruptedPromptSuggestionWork(
+  threads: ReadonlyArray<{
+    readonly id: ThreadId;
+    readonly deletedAt?: string | null | undefined;
+    readonly promptSuggestion?:
+      | { readonly status: "generating"; readonly sourceTurnId: TurnId }
+      | { readonly status: "ready"; readonly sourceTurnId: TurnId }
+      | null
+      | undefined;
+  }>,
+): ReadonlyArray<PromptSuggestionWork> {
+  return threads.flatMap((thread) =>
+    thread.deletedAt == null && thread.promptSuggestion?.status === "generating"
+      ? [{ threadId: thread.id, sourceTurnId: thread.promptSuggestion.sourceTurnId }]
+      : [],
+  );
+}
 
 type ThreadTitleMessage = {
   readonly role: "user" | "assistant" | "system";
@@ -1224,6 +1281,138 @@ const make = Effect.gen(function* () {
     processThreadTitleRegenerationSafely,
   );
 
+  const completePromptSuggestion = Effect.fn("completePromptSuggestion")(function* (
+    work: PromptSuggestionWork,
+    suggestion?: string,
+  ) {
+    yield* orchestrationEngine.dispatch({
+      type: "thread.prompt-suggestion.complete",
+      commandId: yield* serverCommandId("prompt-suggestion-complete"),
+      threadId: work.threadId,
+      sourceTurnId: work.sourceTurnId,
+      ...(suggestion !== undefined ? { suggestion } : {}),
+      createdAt: DateTime.formatIso(yield* DateTime.now),
+    });
+  });
+  const processPromptSuggestion = Effect.fn("processPromptSuggestion")(function* (
+    work: PromptSuggestionWork,
+  ) {
+    const thread = yield* resolveThread(work.threadId);
+    if (
+      !thread ||
+      thread.promptSuggestion?.status !== "generating" ||
+      thread.promptSuggestion.sourceTurnId !== work.sourceTurnId
+    ) {
+      return;
+    }
+    const attention = yield* projectionSnapshotQuery
+      .getThreadShellById(work.threadId)
+      .pipe(Effect.map(Option.getOrUndefined));
+    const settings = yield* serverSettingsService.getSettings;
+    const sourceTurnIsCurrentAndSettled =
+      thread.latestTurn?.turnId === work.sourceTurnId &&
+      thread.latestTurn.state === "completed" &&
+      thread.session?.status !== "starting" &&
+      thread.session?.status !== "running";
+    const hasActionablePlan = thread.proposedPlans.some(
+      (plan) => plan.turnId === work.sourceTurnId && plan.implementedAt === null,
+    );
+    const conversation = formatPromptSuggestionConversation(thread.messages);
+    if (
+      !settings.enablePromptSuggestions ||
+      !sourceTurnIsCurrentAndSettled ||
+      attention === undefined ||
+      attention.hasPendingApprovals ||
+      attention.hasPendingUserInput ||
+      hasActionablePlan ||
+      conversation.length === 0
+    ) {
+      yield* completePromptSuggestion(work);
+      return;
+    }
+    const project = yield* resolveProject(thread.projectId);
+    const cwd =
+      resolveThreadWorkspaceCwd({ thread, projects: project ? [project] : [] }) ?? process.cwd();
+    const generated = yield* textGeneration
+      .generatePromptSuggestion({
+        cwd,
+        conversation,
+        modelSelection: settings.textGenerationModelSelection,
+      })
+      .pipe(Effect.timeoutOption(PROMPT_SUGGESTION_GENERATION_TIMEOUT));
+    const latest = yield* resolveThread(work.threadId);
+    const latestAttention = yield* projectionSnapshotQuery
+      .getThreadShellById(work.threadId)
+      .pipe(Effect.map(Option.getOrUndefined));
+    const requestIsStillCorrelated =
+      latest?.promptSuggestion?.status === "generating" &&
+      latest.promptSuggestion.sourceTurnId === work.sourceTurnId;
+    if (!latest || !requestIsStillCorrelated) {
+      return;
+    }
+    if (
+      latest.latestTurn?.turnId !== work.sourceTurnId ||
+      latest.latestTurn.state !== "completed" ||
+      latestAttention === undefined ||
+      latestAttention.hasPendingApprovals ||
+      latestAttention.hasPendingUserInput ||
+      Option.isNone(generated)
+    ) {
+      // A newer turn/request or timeout makes this result stale. Correlated
+      // completion clears only this request and cannot erase a newer one.
+      yield* completePromptSuggestion(work);
+      return;
+    }
+    yield* completePromptSuggestion(work, generated.value.suggestion ?? undefined);
+  });
+  const processPromptSuggestionSafely = Effect.fn("processPromptSuggestionSafely")(function* (
+    work: PromptSuggestionWork,
+  ) {
+    yield* processPromptSuggestion(work).pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+        return Effect.logWarning("provider command reactor failed to generate prompt suggestion", {
+          threadId: work.threadId,
+          sourceTurnId: work.sourceTurnId,
+          cause: Cause.pretty(cause),
+        }).pipe(Effect.andThen(completePromptSuggestion(work).pipe(Effect.ignore)));
+      }),
+    );
+  });
+  const scheduledPromptSuggestions = new Set<string>();
+  const promptSuggestionWorkKey = (work: PromptSuggestionWork) =>
+    `${work.threadId}\u0000${work.sourceTurnId}`;
+  const processScheduledPromptSuggestion = Effect.fn("processScheduledPromptSuggestion")(function* (
+    work: PromptSuggestionWork,
+  ) {
+    yield* processPromptSuggestionSafely(work).pipe(
+      Effect.ensuring(
+        Effect.sync(() => scheduledPromptSuggestions.delete(promptSuggestionWorkKey(work))),
+      ),
+    );
+  });
+  const promptSuggestionWorkers = yield* Effect.all(
+    Array.from({ length: PROMPT_SUGGESTION_WORKER_COUNT }, () =>
+      makeDrainableWorker(processScheduledPromptSuggestion),
+    ),
+  );
+  const enqueuePromptSuggestion = Effect.fn("enqueuePromptSuggestion")(function* (
+    work: PromptSuggestionWork,
+  ) {
+    const key = promptSuggestionWorkKey(work);
+    if (scheduledPromptSuggestions.has(key)) return;
+    scheduledPromptSuggestions.add(key);
+    const worker =
+      promptSuggestionWorkers[
+        promptSuggestionWorkerIndex(work.threadId, promptSuggestionWorkers.length)
+      ];
+    if (!worker) {
+      scheduledPromptSuggestions.delete(key);
+      return;
+    }
+    yield* worker.enqueue(work);
+  });
+
   const processTurnStartRequested = Effect.fn("processTurnStartRequested")(function* (
     event: Extract<ProviderIntentEvent, { type: "thread.turn-start-requested" }>,
   ) {
@@ -1391,23 +1580,19 @@ const make = Effect.gen(function* () {
 
       const mutationPreparation = yield* prepareProviderTurnMutation(event.payload.threadId);
       const turn = yield* Effect.uninterruptibleMask((restore) =>
-        Effect.gen(function* () {
-          return yield* restore(providerService.sendTurn(sendTurnRequest.value)).pipe(
-            Effect.onExit((exit) => {
-              if (mutationPreparation.state === "prepared" && Exit.isFailure(exit)) {
-                return mutationCoordinator.cancelProviderMutation(event.payload.threadId).pipe(
-                  Effect.tap(() =>
-                    Effect.sync(() =>
-                      preparedProviderMutationThreads.delete(event.payload.threadId),
-                    ),
-                  ),
-                  Effect.asVoid,
-                );
-              }
-              return Effect.void;
-            }),
-          );
-        }),
+        restore(providerService.sendTurn(sendTurnRequest.value)).pipe(
+          Effect.onExit((exit) => {
+            if (mutationPreparation.state === "prepared" && Exit.isFailure(exit)) {
+              return mutationCoordinator.cancelProviderMutation(event.payload.threadId).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => preparedProviderMutationThreads.delete(event.payload.threadId)),
+                ),
+                Effect.asVoid,
+              );
+            }
+            return Effect.void;
+          }),
+        ),
       );
       if (mutationPreparation.state === "prepared") {
         const bound = yield* mutationCoordinator.bindProviderMutation(
@@ -1466,7 +1651,10 @@ const make = Effect.gen(function* () {
         threadId: event.payload.threadId,
         kind: "provider.approval.respond.failed",
         summary: "Provider approval response failed",
-        detail: "No active provider session is bound to this thread.",
+        // A dead session can never answer this request, so report it as stale:
+        // that is the detail the projections match on to retire the pending
+        // request and hand the composer back to the user.
+        detail: stalePendingRequestDetail("approval", event.payload.requestId),
         turnId: null,
         createdAt: event.payload.createdAt,
         requestId: event.payload.requestId,
@@ -1510,7 +1698,7 @@ const make = Effect.gen(function* () {
           threadId: event.payload.threadId,
           kind: "provider.user-input.respond.failed",
           summary: "Provider user input response failed",
-          detail: "No active provider session is bound to this thread.",
+          detail: stalePendingRequestDetail("user-input", event.payload.requestId),
           turnId: null,
           createdAt: event.payload.createdAt,
           requestId: event.payload.requestId,
@@ -1615,6 +1803,12 @@ const make = Effect.gen(function* () {
       case "thread.session-stop-requested":
         yield* processSessionStopRequested(event);
         return;
+      case "thread.prompt-suggestion-requested":
+        yield* enqueuePromptSuggestion({
+          threadId: event.payload.threadId,
+          sourceTurnId: event.payload.sourceTurnId,
+        });
+        return;
     }
   });
 
@@ -1639,6 +1833,10 @@ const make = Effect.gen(function* () {
         mutationCoordinator.cancelProviderMutation(threadId),
       ).pipe(Effect.asVoid),
     );
+    // Subscribe first: events published while the recovery snapshot is read
+    // remain buffered in this subscription. Recovery and live duplicates are
+    // harmless because prompt suggestion work is keyed and deduplicated.
+    const liveEventPull = yield* Stream.toPull(orchestrationEngine.streamDomainEvents);
     const interruptedTitleRegenerations = yield* findInterruptedThreadTitleRegenerations().pipe(
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) {
@@ -1650,6 +1848,18 @@ const make = Effect.gen(function* () {
         ).pipe(Effect.as([]));
       }),
     );
+    const interruptedPromptSuggestions = (yield* projectionSnapshotQuery.getCommandReadModel().pipe(
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
+        return Effect.logWarning(
+          "provider command reactor failed to find interrupted prompt suggestions",
+          { cause: Cause.pretty(cause) },
+        ).pipe(Effect.as({ threads: [] } as const));
+      }),
+    )).threads;
+    const interruptedPromptSuggestionWork = collectInterruptedPromptSuggestionWork(
+      interruptedPromptSuggestions,
+    );
     const processEvent = Effect.fn("processEvent")(function* (event: OrchestrationEvent) {
       if (
         (event.type === "thread.meta-updated" && event.payload.regenerateTitle === true) ||
@@ -1658,13 +1868,22 @@ const make = Effect.gen(function* () {
         event.type === "thread.turn-interrupt-requested" ||
         event.type === "thread.approval-response-requested" ||
         event.type === "thread.user-input-response-requested" ||
-        event.type === "thread.session-stop-requested"
+        event.type === "thread.session-stop-requested" ||
+        event.type === "thread.prompt-suggestion-requested"
       ) {
         return yield* worker.enqueue(event);
       }
     });
 
-    yield* forkParked(Stream.runForEach(orchestrationEngine.streamDomainEvents, processEvent));
+    yield* forkParked(
+      liveEventPull.pipe(
+        Effect.flatMap((events) => Effect.forEach(events, processEvent, { discard: true })),
+        Effect.forever,
+      ),
+    );
+    yield* Effect.forEach(interruptedPromptSuggestionWork, enqueuePromptSuggestion, {
+      discard: true,
+    });
 
     // The domain event stream is hot, so work pending before this reactor
     // starts cannot be resumed. Correlated completions only clear the request
@@ -1697,6 +1916,10 @@ const make = Effect.gen(function* () {
     drain: Effect.gen(function* () {
       yield* worker.drain;
       yield* threadTitleRegenerationWorker.drain;
+      yield* Effect.forEach(
+        promptSuggestionWorkers,
+        (promptSuggestionWorker) => promptSuggestionWorker.drain,
+      ).pipe(Effect.asVoid);
     }),
   } satisfies ProviderCommandReactorShape;
 });

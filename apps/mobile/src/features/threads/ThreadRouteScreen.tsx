@@ -768,6 +768,9 @@ function ThreadRouteContent(
       <View className="flex-1 bg-screen">
         <ThreadDetailScreen
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
+          promptSuggestion={composer.promptSuggestion}
+          promptSuggestionsEnabled={composer.promptSuggestionsEnabled}
+          latestCompletedTurnId={composer.latestCompletedTurnId}
           contentPresentation={contentPresentation}
           screenTone={connectionTone(routeConnectionState)}
           connectionError={routeConnectionError}

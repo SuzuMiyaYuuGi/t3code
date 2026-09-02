@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildPendingUserInputAnswers,
+  buildPendingUserInputResumeMessage,
   countAnsweredPendingUserInputQuestions,
   derivePendingUserInputProgress,
   findFirstUnansweredPendingUserInputQuestionIndex,
@@ -246,5 +247,26 @@ describe("pending user input question progress", () => {
       canAdvance: true,
       isComplete: true,
     });
+  });
+});
+
+describe("buildPendingUserInputResumeMessage", () => {
+  const questions = [
+    { id: "q1", header: "Docker", question: "Restart Docker?", options: [], multiSelect: false },
+    { id: "q2", header: "Tests", question: "Which tests?", options: [], multiSelect: true },
+  ];
+  const header =
+    "Continuing after the app restarted: the previous session ended before this could be answered.";
+
+  it("restates every answered question so a fresh turn carries the answer", () => {
+    expect(
+      buildPendingUserInputResumeMessage(questions, { q1: "restart it", q2: ["unit", "e2e"] }),
+    ).toBe(`${header}\n\nRestart Docker?\n→ restart it\n\nWhich tests?\n→ unit, e2e`);
+  });
+
+  it("asks the agent to continue when nothing was answered", () => {
+    expect(buildPendingUserInputResumeMessage(questions, { q2: "   " })).toBe(
+      `${header}\n\nPick up where you left off.`,
+    );
   });
 });

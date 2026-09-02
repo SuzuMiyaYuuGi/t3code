@@ -17,4 +17,13 @@ describe("isThreadDetailEvent", () => {
       expect(isThreadDetailEvent({ type } as OrchestrationEvent)).toBe(true);
     }
   });
+
+  it("delivers prompt suggestion lifecycle events to thread subscribers", () => {
+    for (const type of [
+      "thread.prompt-suggestion-requested",
+      "thread.prompt-suggestion-completed",
+    ] as const) {
+      expect(isThreadDetailEvent({ type } as OrchestrationEvent)).toBe(true);
+    }
+  });
 });

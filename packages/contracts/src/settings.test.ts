@@ -122,6 +122,13 @@ describe("ServerSettings.providerInstances (slice-2 invariant)", () => {
     });
   });
 
+  it("enables prompt suggestions by default and accepts an explicit patch", () => {
+    expect(DEFAULT_SERVER_SETTINGS.enablePromptSuggestions).toBe(true);
+    expect(
+      decodeServerSettingsPatch({ enablePromptSuggestions: false }).enablePromptSuggestions,
+    ).toBe(false);
+  });
+
   it("defaults to an empty record so legacy configs without the key still decode", () => {
     expect(DEFAULT_SERVER_SETTINGS.providerInstances).toEqual({});
   });

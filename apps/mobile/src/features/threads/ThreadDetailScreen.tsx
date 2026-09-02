@@ -13,7 +13,9 @@ import type {
   ProviderInteractionMode,
   RuntimeMode,
   ServerConfig as T3ServerConfig,
+  ThreadPromptSuggestion,
   ThreadId,
+  TurnId,
   UserInputQuestion,
 } from "@t3tools/contracts";
 import * as Haptics from "expo-haptics";
@@ -82,6 +84,9 @@ import type { ThreadContentPresentation } from "./threadContentPresentation";
 
 export interface ThreadDetailScreenProps {
   readonly selectedThread: OrchestrationThreadShell;
+  readonly promptSuggestion?: ThreadPromptSuggestion | null;
+  readonly promptSuggestionsEnabled?: boolean;
+  readonly latestCompletedTurnId?: TurnId | null;
   readonly contentPresentation: ThreadContentPresentation;
   readonly screenTone: StatusTone;
   readonly connectionError: string | null;
@@ -725,6 +730,9 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                 environmentLabel={props.environmentLabel}
                 threadSyncPhase={threadSyncPhase}
                 selectedThread={props.selectedThread}
+                promptSuggestion={props.promptSuggestion}
+                promptSuggestionsEnabled={props.promptSuggestionsEnabled}
+                latestCompletedTurnId={props.latestCompletedTurnId}
                 serverConfig={props.serverConfig}
                 queueCount={props.selectedThreadQueueCount}
                 environmentId={props.environmentId}

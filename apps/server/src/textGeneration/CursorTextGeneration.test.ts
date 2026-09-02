@@ -238,6 +238,52 @@ it.layer(CursorTextGenerationTestLayer)("CursorTextGeneration", (it) => {
     ),
   );
 
+  it.effect("generates bounded prompt suggestions through Cursor ACP", () =>
+    withFakeAcpAgent(
+      {
+        T3_ACP_PROMPT_RESPONSE_TEXT: JSON.stringify({
+          suggestion: "  รัน  typecheck\nต่อเลย  ",
+        }),
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generatePromptSuggestion({
+            cwd: process.cwd(),
+            conversation: "USER: ช่วยแก้บั๊ก\nASSISTANT: แก้แล้ว",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("cursor"),
+              model: "composer-2",
+            },
+          });
+
+          expect(generated.suggestion).toBe("รัน typecheck ต่อเลย");
+        }),
+    ),
+  );
+
+  it.effect("rejects Cursor ACP output above the structured output cap", () =>
+    withFakeAcpAgent(
+      {
+        T3_ACP_PROMPT_RESPONSE_TEXT: "x".repeat(64_001),
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* textGeneration
+            .generatePromptSuggestion({
+              cwd: process.cwd(),
+              conversation: "USER: continue\nASSISTANT: done",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("cursor"),
+                model: "composer-2",
+              },
+            })
+            .pipe(Effect.flip);
+
+          expect(error.detail).toContain("exceeded");
+        }),
+    ),
+  );
+
   it.effect("closes the ACP child process after text generation completes", () => {
     const exitLogDir = NodeFS.mkdtempSync(
       NodePath.join(NodeOS.tmpdir(), "t3code-cursor-text-exit-log-"),

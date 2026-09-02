@@ -31,6 +31,8 @@ import {
   ThreadCheckpointNavigationFailedPayload as ContractsThreadCheckpointNavigationFailedPayloadSchema,
   ThreadCheckpointForwardHistoryAbandonedPayload as ContractsThreadCheckpointForwardHistoryAbandonedPayloadSchema,
   ThreadSessionStopRequestedPayload as ContractsThreadSessionStopRequestedPayloadSchema,
+  ThreadPromptSuggestionRequestedPayload as ContractsThreadPromptSuggestionRequestedPayloadSchema,
+  ThreadPromptSuggestionCompletedPayload as ContractsThreadPromptSuggestionCompletedPayloadSchema,
 } from "@t3tools/contracts";
 
 // Server-internal alias surface, backed by contract schemas as the source of truth.
@@ -59,6 +61,10 @@ export const ThreadSessionSetPayload = ContractsThreadSessionSetPayloadSchema;
 export const ThreadTurnDiffCompletedPayload = ContractsThreadTurnDiffCompletedPayloadSchema;
 export const ThreadRevertedPayload = ContractsThreadRevertedPayloadSchema;
 export const ThreadActivityAppendedPayload = ContractsThreadActivityAppendedPayloadSchema;
+export const ThreadPromptSuggestionRequestedPayload =
+  ContractsThreadPromptSuggestionRequestedPayloadSchema;
+export const ThreadPromptSuggestionCompletedPayload =
+  ContractsThreadPromptSuggestionCompletedPayloadSchema;
 
 export const ThreadTurnStartRequestedPayload = ContractsThreadTurnStartRequestedPayloadSchema;
 export const ThreadTurnInterruptRequestedPayload =

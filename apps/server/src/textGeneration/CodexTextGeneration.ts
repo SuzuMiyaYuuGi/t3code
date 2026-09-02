@@ -25,15 +25,18 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildPromptSuggestionPrompt,
   buildThreadTitlePrompt,
 } from "./TextGenerationPrompts.ts";
 import {
   normalizeCliError,
   sanitizeCommitSubject,
   sanitizePrTitle,
+  sanitizePromptSuggestion,
   sanitizeThreadTitle,
   toJsonSchemaObject,
 } from "./TextGenerationUtils.ts";
+import { appendBoundedText, TEXT_GENERATION_OUTPUT_CHAR_LIMIT } from "./BoundedText.ts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { getCodexServiceTierOptionValue } from "../codexModelOptions.ts";
 
@@ -64,8 +67,18 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     stream.pipe(
       Stream.decodeText(),
       Stream.runFold(
-        () => "",
-        (acc, chunk) => acc + chunk,
+        () => ({ text: "", exceeded: false }),
+        (acc, chunk) => appendBoundedText(acc, chunk),
+      ),
+      Effect.flatMap((output) =>
+        output.exceeded
+          ? Effect.fail(
+              new TextGenerationError({
+                operation,
+                detail: "Codex CLI process output exceeded the structured output limit.",
+              }),
+            )
+          : Effect.succeed(output.text),
       ),
       Effect.mapError((cause) =>
         normalizeCliError("codex", operation, cause, "Failed to collect process output"),
@@ -101,7 +114,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       | "generateCommitMessage"
       | "generatePrContent"
       | "generateBranchName"
-      | "generateThreadTitle",
+      | "generateThreadTitle"
+      | "generatePromptSuggestion",
     value: unknown,
   ): Effect.Effect<string, TextGenerationError> =>
     encodeJsonString(value).pipe(
@@ -120,7 +134,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       | "generateCommitMessage"
       | "generatePrContent"
       | "generateBranchName"
-      | "generateThreadTitle",
+      | "generateThreadTitle"
+      | "generatePromptSuggestion",
     attachments: TextGeneration.BranchNameGenerationInput["attachments"],
   ): Effect.fn.Return<MaterializedImageAttachments, TextGenerationError> {
     if (!attachments || attachments.length === 0) {
@@ -162,7 +177,8 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       | "generateCommitMessage"
       | "generatePrContent"
       | "generateBranchName"
-      | "generateThreadTitle";
+      | "generateThreadTitle"
+      | "generatePromptSuggestion";
     cwd: string;
     prompt: string;
     outputSchemaJson: S;
@@ -277,7 +293,23 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
       const decodeOutput = Schema.decodeEffect(Schema.fromJsonString(outputSchemaJson));
 
-      return yield* fileSystem.readFileString(outputPath).pipe(
+      const outputInfo = yield* fileSystem.stat(outputPath).pipe(
+        Effect.mapError(
+          (cause) =>
+            new TextGenerationError({
+              operation,
+              detail: "Failed to inspect Codex CLI structured output",
+              cause,
+            }),
+        ),
+      );
+      if (outputInfo.size > TEXT_GENERATION_OUTPUT_CHAR_LIMIT * 4) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: "Codex CLI structured output exceeded the output limit.",
+        });
+      }
+      const rawOutput = yield* fileSystem.readFileString(outputPath).pipe(
         Effect.mapError(
           (cause) =>
             new TextGenerationError({
@@ -286,7 +318,14 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
               cause,
             }),
         ),
-        Effect.flatMap(decodeOutput),
+      );
+      if (rawOutput.length > TEXT_GENERATION_OUTPUT_CHAR_LIMIT) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: "Codex CLI structured output exceeded the output limit.",
+        });
+      }
+      return yield* decodeOutput(rawOutput).pipe(
         Effect.catchTags({
           SchemaError: (cause) =>
             Effect.fail(
@@ -405,10 +444,24 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
       } satisfies TextGeneration.ThreadTitleGenerationResult;
     });
 
+  const generatePromptSuggestion: TextGeneration.TextGeneration["Service"]["generatePromptSuggestion"] =
+    Effect.fn("CodexTextGeneration.generatePromptSuggestion")(function* (input) {
+      const { prompt, outputSchema } = buildPromptSuggestionPrompt(input);
+      const generated = yield* runCodexJson({
+        operation: "generatePromptSuggestion",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { suggestion: sanitizePromptSuggestion(generated.suggestion) };
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
     generateThreadTitle,
+    generatePromptSuggestion,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

@@ -21,6 +21,8 @@ const makeStubTextGeneration = (
     generatePrContent: () => Effect.die("generatePrContent stub not configured for this test"),
     generateBranchName: () => Effect.die("generateBranchName stub not configured for this test"),
     generateThreadTitle: () => Effect.die("generateThreadTitle stub not configured for this test"),
+    generatePromptSuggestion: () =>
+      Effect.die("generatePromptSuggestion stub not configured for this test"),
     ...overrides,
   });
 
@@ -116,6 +118,32 @@ describe("makeTextGenerationFromRegistry", () => {
         expect(result.failure.operation).toBe("generateBranchName");
         expect(result.failure.detail).toContain("missing_instance");
       }
+    }),
+  );
+
+  it.effect("routes prompt suggestions by model selection instance", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("claude_work");
+      const calls: string[] = [];
+      const instance = makeStubInstance(
+        instanceId,
+        makeStubTextGeneration({
+          generatePromptSuggestion: (input) => {
+            calls.push(input.conversation);
+            return Effect.succeed({ suggestion: "รันทดสอบทั้งหมดต่อเลย" });
+          },
+        }),
+      );
+      const tg = TextGeneration.makeTextGenerationFromRegistry(makeStubRegistry([instance]));
+
+      const result = yield* tg.generatePromptSuggestion({
+        cwd: process.cwd(),
+        conversation: "USER: ช่วยแก้บั๊ก\nASSISTANT: แก้แล้ว",
+        modelSelection: createModelSelection(instanceId, "claude-sonnet"),
+      });
+
+      expect(result.suggestion).toBe("รันทดสอบทั้งหมดต่อเลย");
+      expect(calls).toEqual(["USER: ช่วยแก้บั๊ก\nASSISTANT: แก้แล้ว"]);
     }),
   );
 });

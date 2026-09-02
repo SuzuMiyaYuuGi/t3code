@@ -2205,6 +2205,21 @@ describe("ClaudeAdapterLive", () => {
         },
         {
           type: "system",
+          subtype: "task_summary",
+          task_id: "t1",
+          summary: "Said hi",
+          session_id: "session",
+          uuid: "ts",
+        },
+        {
+          type: "system",
+          subtype: "post_turn_summary",
+          summary: "Wrapped up",
+          session_id: "session",
+          uuid: "pts",
+        },
+        {
+          type: "system",
           subtype: "task_updated",
           task_id: "t1",
           patch: { status: "running" },

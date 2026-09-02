@@ -22,23 +22,28 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildPromptSuggestionPrompt,
   buildThreadTitlePrompt,
 } from "./TextGenerationPrompts.ts";
 import * as TextGeneration from "./TextGeneration.ts";
 import {
   sanitizeCommitSubject,
   sanitizePrTitle,
+  sanitizePromptSuggestion,
   sanitizeThreadTitle,
 } from "./TextGenerationUtils.ts";
+import { collectBoundedText } from "./BoundedText.ts";
 import * as OpenCodeRuntime from "../provider/opencodeRuntime.ts";
 
 const OPENCODE_TEXT_GENERATION_IDLE_TTL = "30 seconds";
+const OPENCODE_TEMP_SESSION_DELETE_TIMEOUT = "2 seconds";
 
 const OpenCodeTextGenerationOperation = Schema.Literals([
   "generateCommitMessage",
   "generatePrContent",
   "generateBranchName",
   "generateThreadTitle",
+  "generatePromptSuggestion",
 ]);
 
 type OpenCodeTextGenerationOperation = typeof OpenCodeTextGenerationOperation.Type;
@@ -167,12 +172,11 @@ function isOpenCodeTextPart(part: unknown): part is OpenCodeTextPart {
   );
 }
 
-function getOpenCodeTextResponse(parts: ReadonlyArray<unknown> | undefined): string {
-  return (parts ?? [])
-    .filter(isOpenCodeTextPart)
-    .map((part) => part.text)
-    .join("")
-    .trim();
+function getOpenCodeTextResponse(parts: ReadonlyArray<unknown> | undefined) {
+  const output = collectBoundedText(
+    (parts ?? []).filter(isOpenCodeTextPart).map((part) => part.text),
+  );
+  return { ...output, text: output.text.trim() };
 }
 
 interface SharedOpenCodeTextGenerationServerState {
@@ -253,7 +257,8 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
       | "generateCommitMessage"
       | "generatePrContent"
       | "generateBranchName"
-      | "generateThreadTitle";
+      | "generateThreadTitle"
+      | "generatePromptSuggestion";
   }) =>
     sharedServerMutex.withPermit(
       Effect.gen(function* () {
@@ -408,49 +413,74 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
             cwd: input.cwd,
           });
         }
-        const selectedAgent = getModelSelectionStringOptionValue(input.modelSelection, "agent");
-        const selectedVariant = getModelSelectionStringOptionValue(input.modelSelection, "variant");
-        const promptContext = {
-          operation: input.operation,
-          cwd: input.cwd,
-          sessionId: session.data.id,
-          providerId: parsedModel.providerID,
-          modelId: parsedModel.modelID,
-        };
+        const sessionId = session.data.id;
+        return yield* Effect.acquireUseRelease(
+          Effect.succeed(sessionId),
+          (activeSessionId) =>
+            Effect.gen(function* () {
+              const selectedAgent = getModelSelectionStringOptionValue(
+                input.modelSelection,
+                "agent",
+              );
+              const selectedVariant = getModelSelectionStringOptionValue(
+                input.modelSelection,
+                "variant",
+              );
+              const promptContext = {
+                operation: input.operation,
+                cwd: input.cwd,
+                sessionId: activeSessionId,
+                providerId: parsedModel.providerID,
+                modelId: parsedModel.modelID,
+              };
 
-        const result = yield* Effect.tryPromise({
-          try: () =>
-            client.session.prompt({
-              sessionID: session.data.id,
-              model: parsedModel,
-              ...(selectedAgent ? { agent: selectedAgent } : {}),
-              ...(selectedVariant ? { variant: selectedVariant } : {}),
-              parts: [{ type: "text", text: input.prompt }, ...fileParts],
+              const result = yield* Effect.tryPromise({
+                try: () =>
+                  client.session.prompt({
+                    sessionID: activeSessionId,
+                    model: parsedModel,
+                    ...(selectedAgent ? { agent: selectedAgent } : {}),
+                    ...(selectedVariant ? { variant: selectedVariant } : {}),
+                    parts: [{ type: "text", text: input.prompt }, ...fileParts],
+                  }),
+                catch: (cause) =>
+                  new OpenCodeTextGenerationPromptRequestError({
+                    ...promptContext,
+                    cause,
+                  }),
+              });
+              const promptFailure = getOpenCodePromptFailure(result.data?.info?.error);
+              if (promptFailure) {
+                return yield* new OpenCodeTextGenerationPromptResponseError({
+                  ...promptContext,
+                  ...(promptFailure.name ? { providerErrorName: promptFailure.name } : {}),
+                  providerMessage: promptFailure.message,
+                });
+              }
+              const responseParts = result.data?.parts ?? [];
+              const output = getOpenCodeTextResponse(responseParts);
+              if (output.exceeded) {
+                return yield* new TextGenerationError({
+                  operation: input.operation,
+                  detail: "OpenCode output exceeded the structured output limit.",
+                });
+              }
+              if (output.text.length === 0) {
+                return yield* new OpenCodeTextGenerationEmptyOutputError({
+                  ...promptContext,
+                  responsePartCount: responseParts.length,
+                  textPartCount: responseParts.filter(isOpenCodeTextPart).length,
+                });
+              }
+              return output.text;
             }),
-          catch: (cause) =>
-            new OpenCodeTextGenerationPromptRequestError({
-              ...promptContext,
-              cause,
-            }),
-        });
-        const promptFailure = getOpenCodePromptFailure(result.data?.info?.error);
-        if (promptFailure) {
-          return yield* new OpenCodeTextGenerationPromptResponseError({
-            ...promptContext,
-            ...(promptFailure.name ? { providerErrorName: promptFailure.name } : {}),
-            providerMessage: promptFailure.message,
-          });
-        }
-        const responseParts = result.data?.parts ?? [];
-        const rawText = getOpenCodeTextResponse(responseParts);
-        if (rawText.length === 0) {
-          return yield* new OpenCodeTextGenerationEmptyOutputError({
-            ...promptContext,
-            responsePartCount: responseParts.length,
-            textPartCount: responseParts.filter(isOpenCodeTextPart).length,
-          });
-        }
-        return rawText;
+          (activeSessionId) =>
+            Effect.tryPromise(() => client.session.delete({ sessionID: activeSessionId })).pipe(
+              Effect.timeout(OPENCODE_TEMP_SESSION_DELETE_TIMEOUT),
+              Effect.interruptible,
+              Effect.ignore,
+            ),
+        );
       },
       Effect.catchTags({
         OpenCodeTextGenerationSessionRequestError: (cause) =>
@@ -615,10 +645,24 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
       };
     });
 
+  const generatePromptSuggestion: TextGeneration.TextGeneration["Service"]["generatePromptSuggestion"] =
+    Effect.fn("OpenCodeTextGeneration.generatePromptSuggestion")(function* (input) {
+      const { prompt, outputSchema } = buildPromptSuggestionPrompt(input);
+      const generated = yield* runOpenCodeJson({
+        operation: "generatePromptSuggestion",
+        cwd: input.cwd,
+        prompt,
+        outputSchemaJson: outputSchema,
+        modelSelection: input.modelSelection,
+      });
+      return { suggestion: sanitizePromptSuggestion(generated.suggestion) };
+    });
+
   return {
     generateCommitMessage,
     generatePrContent,
     generateBranchName,
     generateThreadTitle,
+    generatePromptSuggestion,
   } satisfies TextGeneration.TextGeneration["Service"];
 });

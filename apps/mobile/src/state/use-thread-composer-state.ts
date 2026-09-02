@@ -10,6 +10,10 @@ import {
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
+import {
+  EnvironmentId as EnvironmentIdBrand,
+  PRIMARY_LOCAL_ENVIRONMENT_ID,
+} from "@t3tools/contracts";
 import { safeErrorLogAttributes } from "@t3tools/client-runtime/errors";
 import { deriveActiveWorkStartedAt } from "@t3tools/shared/orchestrationTiming";
 
@@ -37,6 +41,7 @@ import {
   useComposerDraft,
 } from "./use-composer-drafts";
 import { setPendingConnectionError } from "../state/use-remote-environment-registry";
+import { serverEnvironment } from "./server";
 import { useSelectedThreadDetail } from "../state/use-thread-detail";
 import { useThreadSelection } from "../state/use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
@@ -103,6 +108,17 @@ export function useThreadComposerState() {
   const modelSelection = selectedDraft?.modelSelection ?? selectedThread?.modelSelection ?? null;
   const runtimeMode = selectedDraft?.runtimeMode ?? selectedThread?.runtimeMode ?? null;
   const interactionMode = selectedDraft?.interactionMode ?? selectedThread?.interactionMode ?? null;
+  const promptSuggestion = selectedThreadDetail?.promptSuggestion ?? null;
+  // The mobile app has no settings screen, so read the server toggle directly
+  // instead of standing up a whole client settings store for one boolean.
+  const serverSettings = useAtomValue(
+    serverEnvironment.settingsValueAtom(
+      selectedThreadShell?.environmentId ?? EnvironmentIdBrand.make(PRIMARY_LOCAL_ENVIRONMENT_ID),
+    ),
+  );
+  const promptSuggestionsEnabled = serverSettings?.enablePromptSuggestions ?? true;
+  const latestTurn = selectedThreadDetail?.latestTurn ?? selectedThreadShell?.latestTurn ?? null;
+  const latestCompletedTurnId = latestTurn?.state === "completed" ? latestTurn.turnId : null;
 
   const selectedThreadSessionActivity = useMemo(() => {
     const selectedThread = selectedThreadDetail ?? selectedThreadShell;
@@ -304,6 +320,9 @@ export function useThreadComposerState() {
     modelSelection,
     runtimeMode,
     interactionMode,
+    promptSuggestion,
+    promptSuggestionsEnabled,
+    latestCompletedTurnId,
     onChangeDraftMessage,
     onPickDraftImages,
     onPasteIntoDraft,

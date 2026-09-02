@@ -623,6 +623,11 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             pinOrderKey: null,
             titleRegenerationRequestId: null,
             titleRegenerationStartedAt: null,
+            promptSuggestionStatus: null,
+            promptSuggestionSourceTurnId: null,
+            promptSuggestionText: null,
+            promptSuggestionRequestedAt: null,
+            promptSuggestionGeneratedAt: null,
             latestUserMessageAt: null,
             pendingApprovalCount: 0,
             pendingUserInputCount: 0,
@@ -643,6 +648,11 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
             archivedAt: event.payload.archivedAt,
             titleRegenerationRequestId: null,
             titleRegenerationStartedAt: null,
+            promptSuggestionStatus: null,
+            promptSuggestionSourceTurnId: null,
+            promptSuggestionText: null,
+            promptSuggestionRequestedAt: null,
+            promptSuggestionGeneratedAt: null,
             updatedAt: event.payload.updatedAt,
           });
           return;
@@ -845,7 +855,72 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           yield* projectionThreadRepository.upsert({
             ...existingRow.value,
             deletedAt: event.payload.deletedAt,
+            promptSuggestionStatus: null,
+            promptSuggestionSourceTurnId: null,
+            promptSuggestionText: null,
+            promptSuggestionRequestedAt: null,
+            promptSuggestionGeneratedAt: null,
             updatedAt: event.payload.deletedAt,
+          });
+          return;
+        }
+
+        case "thread.prompt-suggestion-requested": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) return;
+          yield* projectionThreadRepository.upsert({
+            ...existingRow.value,
+            promptSuggestionStatus: "generating",
+            promptSuggestionSourceTurnId: event.payload.sourceTurnId,
+            promptSuggestionText: null,
+            promptSuggestionRequestedAt: event.payload.requestedAt,
+            promptSuggestionGeneratedAt: null,
+          });
+          return;
+        }
+
+        case "thread.prompt-suggestion-completed": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (
+            Option.isNone(existingRow) ||
+            existingRow.value.promptSuggestionStatus !== "generating" ||
+            existingRow.value.promptSuggestionSourceTurnId !== event.payload.sourceTurnId
+          ) {
+            return;
+          }
+          yield* projectionThreadRepository.upsert({
+            ...existingRow.value,
+            promptSuggestionStatus: event.payload.suggestion === undefined ? null : "ready",
+            promptSuggestionSourceTurnId:
+              event.payload.suggestion === undefined ? null : event.payload.sourceTurnId,
+            promptSuggestionText: event.payload.suggestion ?? null,
+            promptSuggestionRequestedAt:
+              event.payload.suggestion === undefined
+                ? null
+                : existingRow.value.promptSuggestionRequestedAt,
+            promptSuggestionGeneratedAt:
+              event.payload.suggestion === undefined ? null : event.payload.completedAt,
+          });
+          return;
+        }
+
+        case "thread.turn-start-requested": {
+          const existingRow = yield* projectionThreadRepository.getById({
+            threadId: event.payload.threadId,
+          });
+          if (Option.isNone(existingRow)) return;
+          yield* projectionThreadRepository.upsert({
+            ...existingRow.value,
+            promptSuggestionStatus: null,
+            promptSuggestionSourceTurnId: null,
+            promptSuggestionText: null,
+            promptSuggestionRequestedAt: null,
+            promptSuggestionGeneratedAt: null,
+            updatedAt: event.occurredAt,
           });
           return;
         }
@@ -863,6 +938,15 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           }
           yield* projectionThreadRepository.upsert({
             ...existingRow.value,
+            ...(event.type === "thread.message-sent" && event.payload.role === "user"
+              ? {
+                  promptSuggestionStatus: null,
+                  promptSuggestionSourceTurnId: null,
+                  promptSuggestionText: null,
+                  promptSuggestionRequestedAt: null,
+                  promptSuggestionGeneratedAt: null,
+                }
+              : {}),
             updatedAt: event.occurredAt,
           });
           yield* refreshThreadShellSummary(event.payload.threadId);
@@ -934,6 +1018,11 @@ const makeOrchestrationProjectionPipeline = Effect.fn("makeOrchestrationProjecti
           yield* projectionThreadRepository.upsert({
             ...existingRow.value,
             latestTurnId,
+            promptSuggestionStatus: null,
+            promptSuggestionSourceTurnId: null,
+            promptSuggestionText: null,
+            promptSuggestionRequestedAt: null,
+            promptSuggestionGeneratedAt: null,
             updatedAt: event.occurredAt,
           });
           yield* refreshThreadShellSummary(event.payload.threadId);

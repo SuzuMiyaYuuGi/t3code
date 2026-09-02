@@ -10,6 +10,7 @@ import type {
   ScopedThreadRef,
   ServerProvider,
   ThreadId,
+  TurnId,
 } from "@t3tools/contracts";
 import {
   isProviderSendTurnSupportedImageMimeType,
@@ -105,7 +106,9 @@ import {
 import { ContextWindowMeter } from "./ContextWindowMeter";
 import { resolveContextWindowModelDisplayName } from "./ContextWindowMeter.logic";
 import { buildExpandedImagePreview, type ExpandedImagePreview } from "./ExpandedImagePreview";
-import { basenameOfPath } from "../../pierre-icons";
+import { basenameOfPath, inferEntryKindFromPath } from "../../pierre-icons";
+import { PierreEntryIcon } from "./PierreEntryIcon";
+import type { ComposerFileReference } from "./droppedFilePath";
 import { cn, randomUUID } from "~/lib/utils";
 import { Separator } from "../ui/separator";
 import {
@@ -114,6 +117,10 @@ import {
   submitComposerDraft,
 } from "./composerSubmission";
 import { ComposerPromptLengthValidation } from "./ComposerPromptLengthValidation";
+import {
+  canAcceptComposerPromptSuggestionKey,
+  resolveComposerPromptSuggestion,
+} from "./promptSuggestion";
 
 type ComposerCommandMenuPosition = {
   bottom: number;
@@ -395,6 +402,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
   compact: boolean;
   activeContextWindow: ReturnType<typeof deriveLatestContextWindowSnapshot>;
   activeThreadModelDisplayName: string | null;
+  activeProviderUsage: ServerProvider["usage"] | null;
   isPreparingWorktree: boolean;
   pendingAction: {
     questionIndex: number;
@@ -423,6 +431,7 @@ const ComposerFooterPrimaryActions = memo(function ComposerFooterPrimaryActions(
         <ContextWindowMeter
           usage={props.activeContextWindow}
           modelDisplayName={props.activeThreadModelDisplayName}
+          subscriptionUsage={props.activeProviderUsage ?? null}
         />
       ) : null}
       {props.isPreparingWorktree ? (
@@ -458,6 +467,9 @@ export interface ChatComposerHandle {
   focusAtEnd: () => void;
   focusAt: (cursor: number) => void;
   addDroppedFiles: (files: File[]) => void;
+  /** Attach dropped non-image files as removable path references. */
+  addFileReferences: (references: ReadonlyArray<ComposerFileReference>) => void;
+  clearFileReferences: () => void;
   insertTextAtEnd: (text: string, options?: { ensureLeadingBoundary?: boolean }) => boolean;
   openModelPicker: () => void;
   toggleModelPicker: () => void;
@@ -480,6 +492,7 @@ export interface ChatComposerHandle {
   getSendContext: () => {
     prompt: string;
     images: ComposerImageAttachment[];
+    fileReferences: ComposerFileReference[];
     terminalContexts: TerminalContextDraft[];
     elementContexts: ElementContextDraft[];
     previewAnnotations: PreviewAnnotationPayload[];
@@ -938,6 +951,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // ------------------------------------------------------------------
   // Composer-local state
   // ------------------------------------------------------------------
+  // Dropped non-image files ride along as path references: the agent opens the
+  // file itself, so only the path has to reach the prompt.
+  const [composerFileRefs, setComposerFileRefs] = useState<ComposerFileReference[]>([]);
+  const composerFileRefsRef = useRef<ComposerFileReference[]>([]);
+  useEffect(() => {
+    composerFileRefsRef.current = composerFileRefs;
+  }, [composerFileRefs]);
+
   const [composerCursor, setComposerCursor] = useState(() =>
     collapseExpandedComposerCursor(prompt, prompt.length),
   );
@@ -959,6 +980,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const [composerMenuAnchor, setComposerMenuAnchor] = useState<HTMLDivElement | null>(null);
   const [isStashMenuOpen, setIsStashMenuOpen] = useState(false);
+  const [dismissedPromptSuggestionSourceTurnId, setDismissedPromptSuggestionSourceTurnId] =
+    useState<TurnId | null>(null);
   const [stashPulse, setStashPulse] = useState<{ key: number; active: boolean }>({
     key: 0,
     active: false,
@@ -1165,6 +1188,28 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const isComposerApprovalState = activePendingApproval !== null;
   const activePendingUserInput = pendingUserInputs[0] ?? null;
+  const visiblePromptSuggestion = resolveComposerPromptSuggestion({
+    enabled: settings.enablePromptSuggestions,
+    prompt,
+    hasDraftAttachments:
+      composerImages.length > 0 ||
+      composerTerminalContexts.length > 0 ||
+      composerElementContexts.length > 0 ||
+      composerPreviewAnnotations.length > 0 ||
+      composerReviewComments.length > 0,
+    suggestion: activeThread?.promptSuggestion,
+    latestTurn: activeThread?.latestTurn,
+    dismissedSourceTurnId: dismissedPromptSuggestionSourceTurnId,
+    composerMenuOpen,
+    modelPickerOpen: isComposerModelPickerOpen,
+    stashMenuOpen: isStashMenuOpen,
+    commandPaletteOpen: isCommandPaletteOpen(),
+    hasApproval: isComposerApprovalState,
+    hasPendingUserInput: pendingUserInputs.length > 0,
+    hasActionablePlan: showPlanFollowUpPrompt && activeProposedPlan !== null,
+    projectSelectionRequired,
+    isConnecting,
+  });
   const hasComposerHeader =
     isComposerApprovalState ||
     pendingUserInputs.length > 0 ||
@@ -1594,6 +1639,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         );
         return;
       }
+      if (nextPrompt.length > 0 && visiblePromptSuggestion) {
+        setDismissedPromptSuggestionSourceTurnId(visiblePromptSuggestion.sourceTurnId);
+      } else if (nextPrompt.length === 0) {
+        // Emptying the composer puts the user back where the suggestion was
+        // offered, so it is offered again — dismissal lasts as long as the
+        // draft it was dismissed for, not as long as the turn.
+        setDismissedPromptSuggestionSourceTurnId(null);
+      }
       promptRef.current = nextPrompt;
       setPrompt(nextPrompt);
       if (!terminalContextIdListsEqual(composerTerminalContexts, terminalContextIds)) {
@@ -1616,6 +1669,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerDraftTarget,
       composerTerminalContexts,
       setComposerDraftTerminalContexts,
+      visiblePromptSuggestion,
     ],
   );
 
@@ -1950,8 +2004,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // ------------------------------------------------------------------
   // Callbacks: command key
   // ------------------------------------------------------------------
+  const acceptPromptSuggestion = useCallback(() => {
+    if (!visiblePromptSuggestion || promptRef.current.length > 0) return false;
+    // Accepting fills the composer, and a non-empty composer already hides the
+    // ghost text; dismissing on top of that is what made a deleted suggestion
+    // unrecoverable for the rest of the turn.
+    return applyPromptReplacement(0, 0, visiblePromptSuggestion.suggestion, {
+      expectedText: "",
+    });
+  }, [applyPromptReplacement, promptRef, visiblePromptSuggestion]);
+
   const onComposerCommandKey = (
-    key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",
+    key: "ArrowDown" | "ArrowRight" | "ArrowUp" | "Enter" | "Tab",
     event: KeyboardEvent,
   ) => {
     if (key === "Tab" && event.shiftKey) {
@@ -1976,6 +2040,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onSelectComposerItem(selectedItem);
         return true;
       }
+    }
+    if (
+      !menuIsActive &&
+      (key === "ArrowRight" || key === "Tab") &&
+      !isCommandPaletteOpen() &&
+      canAcceptComposerPromptSuggestionKey({
+        key,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+        suggestionVisible: visiblePromptSuggestion !== null,
+      })
+    ) {
+      return acceptPromptSuggestion();
     }
     if (
       key === "Enter" &&
@@ -2595,6 +2674,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         void addComposerImages(files);
         focusComposer();
       },
+      addFileReferences: (references) => {
+        if (references.length === 0) return;
+        setComposerFileRefs((existing) => {
+          const seen = new Set(existing.map((reference) => reference.path));
+          const added = references.filter((reference) => !seen.has(reference.path));
+          return added.length === 0 ? existing : [...existing, ...added];
+        });
+        focusComposer();
+      },
+      clearFileReferences: () => {
+        setComposerFileRefs((existing) => (existing.length === 0 ? existing : []));
+      },
       insertTextAtEnd: insertComposerTextAtEnd,
       openModelPicker: () => {
         setIsComposerModelPickerOpen(true);
@@ -2662,6 +2753,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       getSendContext: () => ({
         prompt: promptRef.current,
         images: composerImagesRef.current,
+        fileReferences: composerFileRefsRef.current,
         terminalContexts: composerTerminalContextsRef.current,
         elementContexts: composerElementContextsRef.current,
         previewAnnotations: composerPreviewAnnotations,
@@ -3007,6 +3099,44 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             {!isComposerCollapsedMobile &&
               !isComposerApprovalState &&
               pendingUserInputs.length === 0 &&
+              composerFileRefs.length > 0 && (
+                <div className="mb-3 flex flex-wrap gap-2" data-composer-file-references>
+                  {composerFileRefs.map((reference) => (
+                    <div
+                      key={reference.id}
+                      className="relative flex h-16 w-16 flex-col items-center justify-center gap-1 overflow-hidden rounded-lg border border-border/80 bg-background px-1"
+                      title={reference.path}
+                    >
+                      <PierreEntryIcon
+                        pathValue={reference.path}
+                        kind={inferEntryKindFromPath(reference.path)}
+                        theme={resolvedTheme === "dark" ? "dark" : "light"}
+                        className="size-5"
+                      />
+                      <span className="w-full truncate text-center text-[10px] text-secondary-label">
+                        {reference.name}
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        className="absolute right-0.5 top-0.5 bg-background/80 hover:bg-background/90"
+                        onClick={() =>
+                          setComposerFileRefs((existing) =>
+                            existing.filter((entry) => entry.id !== reference.id),
+                          )
+                        }
+                        aria-label={`Remove ${reference.name}`}
+                      >
+                        <XIcon />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+            {!isComposerCollapsedMobile &&
+              !isComposerApprovalState &&
+              pendingUserInputs.length === 0 &&
               composerImages.some(
                 (image) =>
                   !composerPreviewAnnotations.some((annotation) => annotation.id === image.id),
@@ -3104,6 +3234,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 onChange={onPromptChange}
                 onCommandKeyDown={onComposerCommandKey}
                 onPaste={onComposerPaste}
+                {...(visiblePromptSuggestion
+                  ? {
+                      promptSuggestion: visiblePromptSuggestion.suggestion,
+                      onAcceptPromptSuggestion: acceptPromptSuggestion,
+                    }
+                  : {})}
                 placeholder={
                   isComposerApprovalState
                     ? (activePendingApproval?.detail ?? "Resolve this approval request to continue")
@@ -3256,6 +3392,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                   compact={isComposerPrimaryActionsCompact}
                   activeContextWindow={activeContextWindow}
                   activeThreadModelDisplayName={activeThreadModelDisplayName}
+                  activeProviderUsage={selectedProviderStatus?.usage ?? null}
                   pendingAction={pendingPrimaryAction}
                   isRunning={phase === "running"}
                   showPlanFollowUpPrompt={pendingUserInputs.length === 0 && showPlanFollowUpPrompt}

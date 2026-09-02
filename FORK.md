@@ -46,15 +46,15 @@ The upstream draft hero remains the empty-state headline. The fork preserves wor
 
 ### DL003 — Subscription usage for Claude and Codex
 
-Authenticated Claude and Codex snapshots carry best-effort session and weekly quota windows (`usedPercent` and `resetsAt`). The drivers read their CLI-managed OAuth credentials and enrich the regular snapshot cycle; missing credentials, scopes, network access, or endpoint failures leave `usage` absent without affecting provider health. Cursor and Grok are intentionally excluded.
+Authenticated Claude and Codex snapshots carry best-effort 5-hour and weekly quota windows (`usedPercent` and `resetsAt`). The drivers read their CLI-managed OAuth credentials and enrich the regular snapshot cycle; missing credentials, scopes, network access, or endpoint failures leave `usage` absent without affecting provider health. Cursor and Grok are intentionally excluded.
 
-Provider settings show session and weekly bars, and the active thread header shows matching remaining-quota meters with low-quota thresholds and reset-time details.
+The Usage page lists every provider account that reports subscription limits in Account / 5h / Weekly columns, showing remaining percentages and reset details while omitting unsupported windows. The composer context-window popover includes the selected account's remaining limits, provider settings show compact 5h and weekly bars, and the active thread header shows matching remaining-quota meters with low-quota thresholds and reset-time details. Codex windows are classified by their reported duration so plans with a weekly-only primary limit do not invent a 5h quota.
 
-**Implementation evidence:** `packages/contracts/src/server.ts`, `apps/server/src/provider/subscriptionUsage.ts`, `apps/server/src/provider/Drivers/{ClaudeDriver,CodexDriver}.ts`, `apps/web/src/components/SubscriptionUsage.tsx`, `apps/web/src/components/chat/ChatHeader.tsx`, and `apps/web/src/components/settings/ProviderInstanceCard.tsx`.
+**Implementation evidence:** `packages/contracts/src/server.ts`, `apps/server/src/provider/subscriptionUsage.ts`, `apps/server/src/provider/Drivers/{ClaudeDriver,CodexDriver}.ts`, `apps/web/src/components/SubscriptionUsage.tsx`, `apps/web/src/components/chat/{ChatHeader,ChatComposer,ContextWindowMeter}.tsx`, and `apps/web/src/components/settings/ProviderInstanceCard.tsx`.
 
-**Recorded validation:** subscription-usage mapping tests, live Claude and Codex fetcher smoke tests, and contracts/server/web typecheck and lint coverage.
+**Recorded validation:** subscription-usage mapping and presentation tests, live Claude and Codex fetcher smoke tests, and contracts/server/web typecheck and lint coverage.
 
-**Last updated:** 2026-07-17
+**Last updated:** 2026-08-20
 
 ### DL004 — Preview navigation and automation hardening
 
@@ -102,7 +102,7 @@ Capture jobs that first lose the workspace-mutation race or fail can be re-enque
 
 ### DL008 — Persistent multi-thread split workspaces
 
-The fork supports up to four visible thread panes in an equal full-height grid, with focused-pane routing, a shared toolbar, one right panel, and controlled ownership of global keyboard, preview, and composer behavior. Panes can be opened or detached from the sidebar, safely reconcile draft promotion/archive/deletion, and animate layout changes without leaving stale portals or listeners.
+The fork supports up to ten visible thread panes in a row-major grid: panes one through five fill the first row from left to right, then panes six through ten fill a second five-column row. Focused-pane routing, a shared toolbar, one right panel, and controlled ownership of global keyboard, preview, and composer behavior remain unchanged. Panes can be opened or detached from the sidebar, safely reconcile draft promotion/archive/deletion, and animate layout changes without leaving stale portals or listeners.
 
 Split membership is persisted as multiple ordered local groups with active state and stable group colors. Selecting any member restores its group; the current and legacy sidebars preserve group tinting, support pane and thread drag placement, and show complete left/right drop intent. The group tint is textured with an inline desaturated SVG grain so the color-coded row reads as a surface rather than a flat slab. The grain is a masked pseudo-element rather than a second background layer, because background layers cannot carry their own mask and unmasked grain also covers the gradient's faded tail, flattening the row back into a uniform slab; the overlay shares the tint's fade axis and stops short of its extent so the texture is gone before the color is. Group hues carry a hue-dependent chroma: a flat chroma across the wheel does not read as a flat saturation, since yellow-green renders at full strength while red and blue are gamut-clipped, so chroma eases down around yellow-green. Rows supply only the hue and that chroma, leaving the stylesheet to compose per-theme lightness and strength — light mode takes a deeper, less translucent tint because the translucency that reads as a clear band on the near-black sidebar washes out against zinc-50. The current sidebar also names the other panes in each grouped thread's details tooltip, keeps displayed panes visible when settled or snoozed shelves are collapsed, and preserves split actions in its context menu. Right-panel ownership remains useful when focus moves to a pane with no surface of its own.
 
@@ -110,7 +110,7 @@ Split membership is persisted as multiple ordered local groups with active state
 
 **Recorded validation:** split-store, sidebar, workspace, right-panel, and drag/drop tests; web typecheck; `vp check`; `git diff --check`; and Electron runtime verification of context menus, routing, pane layout, persistent groups, and right-panel attribution.
 
-**Last updated:** 2026-08-17
+**Last updated:** 2026-08-20
 
 ### DL012 — Prompt preservation during draft promotion
 
@@ -205,7 +205,9 @@ attributed through `agentId` render inside their subagent transcript while remai
 the parent timeline. Claude output without a parent Task identifier remains in the main transcript.
 
 Projection migration `040_ProjectionSubagentIds` adds durable correlation columns for messages and
-activities. Upstream native `task.*` events remain the sole Codex lifecycle and Agents-panel status
+activities. Migration `046_ReconcileForkMainMigrationHistory` repairs databases whose deployed
+pre-sync `036`–`040` ledger skipped the current checkpoint and subagent migrations. Upstream native
+`task.*` events remain the sole Codex lifecycle and Agents-panel status
 authority; child message deltas use the same native agent/thread identity only to populate the
 separate transcript. Child thread, turn, name, token, and plan chatter cannot mutate the parent.
 The main timeline names started, messaged, resumed, waited, stopped,
@@ -218,7 +220,7 @@ unchanged.
 
 **Implementation evidence:** `packages/contracts/src/{provider,providerRuntime,orchestration}.ts`,
 `apps/server/src/provider/Layers/{CodexSessionRuntime,CodexAdapter,ClaudeAdapter,ProviderSessionReaper}.ts`,
-`apps/server/src/orchestration/`, `apps/server/src/persistence/Migrations/040_ProjectionSubagentIds.ts`,
+`apps/server/src/orchestration/`, `apps/server/src/persistence/Migrations/{040_ProjectionSubagentIds,046_ReconcileForkMainMigrationHistory}.ts`,
 and `apps/web/src/components/{BranchToolbar,ChatView,RightPanelTabs}.tsx`,
 `apps/web/src/components/BranchToolbar.logic.ts`,
 `apps/web/src/components/chat/{MessagesTimeline,SubagentPanel}.tsx`, `apps/web/src/session-logic.ts`,
@@ -234,7 +236,7 @@ status,
 status-aware dropdown, invariant context-strip grouping across the former mobile breakpoint, and
 absent composer were confirmed in the live client.
 
-**Last updated:** 2026-08-10
+**Last updated:** 2026-08-19
 
 ### DL019 — Desktop backend continuity and owned process-tree cleanup
 
@@ -283,6 +285,23 @@ An active zrok endpoint is merged into the advertised endpoint list and is the a
 **Recorded validation:** 38 focused tests cover bind-host targeting, zrok v2/v1 resolution, plain and JSON headless logs, lifecycle ordering, concurrency, cancellation, cleanup, RPC scopes/contracts, endpoint and QR preference, reachable-rail visibility, permission gating, and pairing URLs. An isolated paired web-client pass with an authenticated zrok installation verified start, public reachability, hosted pairing and QR selection, and confirmed stop. Repository-wide `vp check` and `vp run typecheck` pass.
 
 **Last updated:** 2026-08-16
+
+### DL023 — Provider-neutral prompt suggestions
+
+The fork's text-generation SPI can produce one concise next-user prompt, or no suggestion when no safe and useful continuation exists. Requests are routed by provider instance and use the existing text-generation model selection across Codex, Claude, Cursor, Grok, and OpenCode; Gemini models configured through OpenCode inherit the same operation. Prompt context and returned text are bounded, preserve Unicode, and use nullable structured output. A server setting enables prompt suggestions by default without introducing another model picker.
+
+Accepted successful top-level turn completions persist a source-turn-keyed generation request only after assistant output has finalized. A drainable provider-command worker builds a bounded main-thread transcript, generates outside the active agent session, resumes interrupted durable requests after restart, and correlates completion to the same settled turn so late results cannot overwrite newer work. Failed or empty generation clears the pending state without affecting the agent turn. Subagent, failed, stale, approval/user-input, empty-result, and actionable-plan completions are excluded, and any new user message clears the prior suggestion.
+
+**Implementation evidence:** `apps/server/src/textGeneration/{TextGeneration,TextGenerationPrompts,TextGenerationUtils,CodexTextGeneration,ClaudeTextGeneration,CursorTextGeneration,GrokTextGeneration,OpenCodeTextGeneration}.ts`, `apps/server/src/orchestration/{decider,projector}.ts`, `apps/server/src/orchestration/Layers/{ProviderRuntimeIngestion,ProviderCommandReactor,ProjectionPipeline,ProjectionSnapshotQuery}.ts`, migration `047_ProjectionThreadPromptSuggestions`, and `packages/contracts/src/{orchestration,settings}.ts`.
+
+Desktop/web renders the durable suggestion as an empty-composer ghost prompt. Tab, Right Arrow,
+or the accessible inline action fills the draft without sending it; typing, stale turns, menus,
+approvals, user-input requests, and actionable plans suppress it. General settings exposes the
+default-on toggle and discloses the additional background AI request.
+
+**Recorded validation:** focused text-generation prompt, routing, sanitization, settings contract, completion eligibility, durable projection/migration, bounded Thai transcript, background success/failure, and persistence/snapshot tests; server and contracts typechecks.
+
+**Last updated:** 2026-08-21
 
 ## Merge History
 

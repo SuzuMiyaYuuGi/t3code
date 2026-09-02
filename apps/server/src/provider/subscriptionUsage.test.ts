@@ -33,8 +33,16 @@ describe("mapCodexUsageResponse", () => {
   it("maps primary/secondary rate-limit windows", () => {
     const usage = mapCodexUsageResponse({
       rate_limit: {
-        primary_window: { used_percent: 12, reset_at: "2026-07-14T10:00:00Z" },
-        secondary_window: { used_percent: 55.5, reset_at: null },
+        primary_window: {
+          used_percent: 12,
+          reset_at: "2026-07-14T10:00:00Z",
+          limit_window_seconds: 18_000,
+        },
+        secondary_window: {
+          used_percent: 55.5,
+          reset_at: null,
+          limit_window_seconds: 604_800,
+        },
       },
     });
     expect(usage.session).toEqual({
@@ -42,6 +50,34 @@ describe("mapCodexUsageResponse", () => {
       resetsAt: "2026-07-14T10:00:00.000Z",
     });
     expect(usage.weekly).toEqual({ usedPercent: 55.5, resetsAt: null });
+  });
+
+  it("maps a weekly-only primary window without inventing a 5h limit", () => {
+    const usage = mapCodexUsageResponse({
+      rate_limit: {
+        primary_window: {
+          used_percent: 92,
+          reset_at: 1_777_112_973,
+          limit_window_seconds: 604_800,
+        },
+        secondary_window: null,
+      },
+    });
+
+    expect(usage.session).toBeNull();
+    expect(usage.weekly?.usedPercent).toBe(92);
+  });
+
+  it("keeps the legacy primary/secondary mapping when durations are absent", () => {
+    const usage = mapCodexUsageResponse({
+      rate_limit: {
+        primary_window: { used_percent: 12, reset_at: null },
+        secondary_window: { used_percent: 55.5, reset_at: null },
+      },
+    });
+
+    expect(usage.session?.usedPercent).toBe(12);
+    expect(usage.weekly?.usedPercent).toBe(55.5);
   });
 
   it("returns null windows when rate_limit is absent", () => {

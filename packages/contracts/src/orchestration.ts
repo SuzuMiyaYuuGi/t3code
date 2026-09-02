@@ -429,6 +429,22 @@ export const ThreadTitleRegeneration = Schema.Struct({
 });
 export type ThreadTitleRegeneration = typeof ThreadTitleRegeneration.Type;
 
+export const ThreadPromptSuggestion = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("generating"),
+    sourceTurnId: TurnId,
+    requestedAt: IsoDateTime,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("ready"),
+    sourceTurnId: TurnId,
+    suggestion: TrimmedNonEmptyString,
+    requestedAt: IsoDateTime,
+    generatedAt: IsoDateTime,
+  }),
+]);
+export type ThreadPromptSuggestion = typeof ThreadPromptSuggestion.Type;
+
 export const OrchestrationThread = Schema.Struct({
   id: ThreadId,
   projectId: ProjectId,
@@ -465,6 +481,8 @@ export const OrchestrationThread = Schema.Struct({
   pinOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   // Pending-only state. Optional so older servers remain compatible.
   titleRegeneration: Schema.optional(Schema.NullOr(ThreadTitleRegeneration)),
+  // Optional so clients with cached snapshots from older servers keep decoding.
+  promptSuggestion: Schema.optional(Schema.NullOr(ThreadPromptSuggestion)),
   deletedAt: Schema.NullOr(IsoDateTime),
   messages: Schema.Array(OrchestrationMessage),
   proposedPlans: Schema.Array(OrchestrationProposedPlan).pipe(
@@ -1164,6 +1182,23 @@ const ThreadTitleRegenerationCompleteCommand = Schema.Struct({
   title: Schema.optional(TrimmedNonEmptyString),
 });
 
+const ThreadPromptSuggestionRequestCommand = Schema.Struct({
+  type: Schema.Literal("thread.prompt-suggestion.request"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  sourceTurnId: TurnId,
+  createdAt: IsoDateTime,
+});
+
+const ThreadPromptSuggestionCompleteCommand = Schema.Struct({
+  type: Schema.Literal("thread.prompt-suggestion.complete"),
+  commandId: CommandId,
+  threadId: ThreadId,
+  sourceTurnId: TurnId,
+  suggestion: Schema.optional(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+});
+
 const InternalOrchestrationCommand = Schema.Union([
   ThreadSessionSetCommand,
   ThreadMessageAssistantDeltaCommand,
@@ -1176,6 +1211,8 @@ const InternalOrchestrationCommand = Schema.Union([
   ThreadCheckpointNavigationFailCommand,
   ThreadCheckpointForwardHistoryAbandonCommand,
   ThreadTitleRegenerationCompleteCommand,
+  ThreadPromptSuggestionRequestCommand,
+  ThreadPromptSuggestionCompleteCommand,
 ]);
 export type InternalOrchestrationCommand = typeof InternalOrchestrationCommand.Type;
 
@@ -1219,6 +1256,8 @@ export const OrchestrationEventType = Schema.Literals([
   "thread.proposed-plan-upserted",
   "thread.turn-diff-completed",
   "thread.activity-appended",
+  "thread.prompt-suggestion-requested",
+  "thread.prompt-suggestion-completed",
 ]);
 export type OrchestrationEventType = typeof OrchestrationEventType.Type;
 
@@ -1390,6 +1429,19 @@ export const ThreadTurnStartRequestedPayload = Schema.Struct({
   ),
   sourceProposedPlan: Schema.optional(SourceProposedPlanReference),
   createdAt: IsoDateTime,
+});
+
+export const ThreadPromptSuggestionRequestedPayload = Schema.Struct({
+  threadId: ThreadId,
+  sourceTurnId: TurnId,
+  requestedAt: IsoDateTime,
+});
+
+export const ThreadPromptSuggestionCompletedPayload = Schema.Struct({
+  threadId: ThreadId,
+  sourceTurnId: TurnId,
+  suggestion: Schema.optional(TrimmedNonEmptyString),
+  completedAt: IsoDateTime,
 });
 
 export const ThreadTurnInterruptRequestedPayload = Schema.Struct({
@@ -1670,6 +1722,16 @@ export const OrchestrationEvent = Schema.Union([
     ...EventBaseFields,
     type: Schema.Literal("thread.activity-appended"),
     payload: ThreadActivityAppendedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.prompt-suggestion-requested"),
+    payload: ThreadPromptSuggestionRequestedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.prompt-suggestion-completed"),
+    payload: ThreadPromptSuggestionCompletedPayload,
   }),
 ]);
 export type OrchestrationEvent = typeof OrchestrationEvent.Type;

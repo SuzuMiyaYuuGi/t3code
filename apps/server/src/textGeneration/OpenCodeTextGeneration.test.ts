@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
@@ -19,10 +20,13 @@ const runtimeMock = {
     startCalls: [] as string[],
     promptUrls: [] as string[],
     authHeaders: [] as Array<string | null>,
+    deletedSessionIds: [] as string[],
     closeCalls: [] as string[],
     sessionCreateError: undefined as unknown,
     sessionResult: undefined as { data?: { id: string } } | undefined,
     promptRequestError: undefined as unknown,
+    deleteNeverResolves: false,
+    onDelete: undefined as (() => void) | undefined,
     promptResult: undefined as
       | { data?: { info?: { error?: unknown }; parts?: Array<unknown> } }
       | undefined,
@@ -31,10 +35,13 @@ const runtimeMock = {
     this.state.startCalls.length = 0;
     this.state.promptUrls.length = 0;
     this.state.authHeaders.length = 0;
+    this.state.deletedSessionIds.length = 0;
     this.state.closeCalls.length = 0;
     this.state.sessionCreateError = undefined;
     this.state.sessionResult = undefined;
     this.state.promptRequestError = undefined;
+    this.state.deleteNeverResolves = false;
+    this.state.onDelete = undefined;
     this.state.promptResult = undefined;
   },
 };
@@ -72,6 +79,14 @@ const OpenCodeRuntimeTestDouble: OpenCodeRuntime.OpenCodeRuntimeShape = {
             throw runtimeMock.state.sessionCreateError;
           }
           return runtimeMock.state.sessionResult ?? { data: { id: `${baseUrl}/session` } };
+        },
+        delete: async ({ sessionID }: { sessionID: string }) => {
+          runtimeMock.state.deletedSessionIds.push(sessionID);
+          runtimeMock.state.onDelete?.();
+          if (runtimeMock.state.deleteNeverResolves) {
+            return await new Promise<never>(() => undefined);
+          }
+          return { data: true };
         },
         prompt: async () => {
           runtimeMock.state.promptUrls.push(baseUrl);
@@ -373,6 +388,97 @@ it.layer(OpenCodeTextGenerationTestLayer)("OpenCodeTextGeneration", (it) => {
           subject: "Tighten OpenCode parsing",
           body: "Handle JSON text output locally.",
         });
+      }),
+    ),
+  );
+
+  it.effect("generates prompt suggestions and deletes the temporary session", () =>
+    withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
+      Effect.gen(function* () {
+        runtimeMock.state.promptResult = {
+          data: {
+            parts: [
+              {
+                type: "text",
+                text: '{"suggestion":"ตรวจ typecheck ต่อเลย"}',
+              },
+            ],
+          },
+        };
+
+        const result = yield* textGeneration.generatePromptSuggestion({
+          cwd: process.cwd(),
+          conversation: "USER: ช่วยแก้บั๊ก\nASSISTANT: แก้แล้ว",
+          modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+        });
+
+        expect(result.suggestion).toBe("ตรวจ typecheck ต่อเลย");
+        expect(runtimeMock.state.deletedSessionIds).toEqual(["http://127.0.0.1:4301/session"]);
+      }),
+    ),
+  );
+
+  it.effect("deletes the temporary session when prompting fails", () =>
+    withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
+      Effect.gen(function* () {
+        runtimeMock.state.promptRequestError = new Error("prompt failed");
+
+        yield* textGeneration.generateCommitMessage(DEFAULT_COMMIT_MESSAGE_INPUT).pipe(Effect.flip);
+
+        expect(runtimeMock.state.deletedSessionIds).toEqual(["http://127.0.0.1:4301/session"]);
+      }),
+    ),
+  );
+
+  it.effect("does not block when temporary session deletion never resolves", () =>
+    withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
+      Effect.gen(function* () {
+        runtimeMock.state.deleteNeverResolves = true;
+        let markDeleteStarted: (() => void) | undefined;
+        const deleteStarted = new Promise<void>((resolve) => {
+          markDeleteStarted = resolve;
+        });
+        runtimeMock.state.onDelete = () => markDeleteStarted?.();
+        runtimeMock.state.promptResult = {
+          data: { parts: [{ type: "text", text: '{"suggestion":"continue"}' }] },
+        };
+
+        const generation = yield* textGeneration
+          .generatePromptSuggestion({
+            cwd: process.cwd(),
+            conversation: "USER: continue\nASSISTANT: done",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          })
+          .pipe(Effect.forkChild);
+
+        yield* Effect.promise(() => deleteStarted);
+        expect(runtimeMock.state.deletedSessionIds).toEqual(["http://127.0.0.1:4301/session"]);
+
+        yield* TestClock.adjust(Duration.seconds(2));
+        const result = yield* Fiber.join(generation);
+
+        expect(result).toEqual({ suggestion: "continue" });
+      }),
+    ).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("rejects OpenCode response text above the structured output cap", () =>
+    withOpenCodeTextGeneration(DEFAULT_OPENCODE_SETTINGS, (textGeneration) =>
+      Effect.gen(function* () {
+        runtimeMock.state.promptResult = {
+          data: { parts: [{ type: "text", text: "x".repeat(64_001) }] },
+        };
+
+        const error = yield* textGeneration
+          .generatePromptSuggestion({
+            cwd: process.cwd(),
+            conversation: "USER: continue\nASSISTANT: done",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          })
+          .pipe(Effect.flip);
+
+        expect(error.detail).toContain("exceeded");
+        expect(runtimeMock.state.deletedSessionIds).toHaveLength(1);
       }),
     ),
   );

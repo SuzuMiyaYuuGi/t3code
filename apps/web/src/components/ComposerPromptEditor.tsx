@@ -82,6 +82,7 @@ import { ComposerPendingTerminalContextChip } from "./chat/ComposerPendingTermin
 import { formatProviderSkillDisplayName } from "~/providerSkillPresentation";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { registerComposerInlineTokenPaste } from "./composerInlineTokenPaste";
+import { ComposerPromptSuggestion } from "./chat/ComposerPromptSuggestion";
 
 const COMPOSER_EDITOR_HMR_KEY = `composer-editor-${Math.random().toString(36).slice(2)}`;
 const SURROUND_SYMBOLS: [string, string][] = [
@@ -884,6 +885,8 @@ interface ComposerPromptEditorProps {
   skills: ReadonlyArray<ServerProviderSkill>;
   disabled: boolean;
   placeholder: string;
+  promptSuggestion?: string | undefined;
+  onAcceptPromptSuggestion?: (() => void) | undefined;
   className?: string;
   onRemoveTerminalContext: (contextId: string) => void;
   onChange: (
@@ -894,7 +897,7 @@ interface ComposerPromptEditorProps {
     terminalContextIds: string[],
   ) => void;
   onCommandKeyDown?: (
-    key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",
+    key: "ArrowDown" | "ArrowRight" | "ArrowUp" | "Enter" | "Tab",
     event: KeyboardEvent,
   ) => boolean;
   onPaste: React.ClipboardEventHandler<HTMLElement>;
@@ -903,7 +906,7 @@ interface ComposerPromptEditorProps {
 
 function ComposerCommandKeyPlugin(props: {
   onCommandKeyDown?: (
-    key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",
+    key: "ArrowDown" | "ArrowRight" | "ArrowUp" | "Enter" | "Tab",
     event: KeyboardEvent,
   ) => boolean;
 }) {
@@ -911,7 +914,7 @@ function ComposerCommandKeyPlugin(props: {
 
   useEffect(() => {
     const handleCommand = (
-      key: "ArrowDown" | "ArrowUp" | "Enter" | "Tab",
+      key: "ArrowDown" | "ArrowRight" | "ArrowUp" | "Enter" | "Tab",
       event: KeyboardEvent | null,
     ): boolean => {
       if (!props.onCommandKeyDown || !event) {
@@ -941,6 +944,11 @@ function ComposerCommandKeyPlugin(props: {
       (event) => handleCommand("ArrowUp", event),
       COMMAND_PRIORITY_HIGH,
     );
+    const unregisterArrowRight = editor.registerCommand(
+      KEY_ARROW_RIGHT_COMMAND,
+      (event) => handleCommand("ArrowRight", event),
+      COMMAND_PRIORITY_HIGH,
+    );
     const unregisterEnter = editor.registerCommand(
       KEY_ENTER_COMMAND,
       (event) => handleCommand("Enter", event),
@@ -955,6 +963,7 @@ function ComposerCommandKeyPlugin(props: {
     return () => {
       unregisterArrowDown();
       unregisterArrowUp();
+      unregisterArrowRight();
       unregisterEnter();
       unregisterTab();
     };
@@ -1533,6 +1542,8 @@ function ComposerPromptEditorInner({
   skills,
   disabled,
   placeholder,
+  promptSuggestion,
+  onAcceptPromptSuggestion,
   className,
   onRemoveTerminalContext,
   onChange,
@@ -1764,7 +1775,12 @@ function ComposerPromptEditorInner({
             />
           }
           placeholder={
-            terminalContexts.length > 0 ? null : (
+            promptSuggestion && onAcceptPromptSuggestion ? (
+              <ComposerPromptSuggestion
+                suggestion={promptSuggestion}
+                onAccept={onAcceptPromptSuggestion}
+              />
+            ) : terminalContexts.length > 0 ? null : (
               <div className="pointer-events-none absolute inset-0 leading-relaxed text-placeholder">
                 {placeholder}
               </div>
@@ -1794,6 +1810,8 @@ export function ComposerPromptEditor({
   skills,
   disabled,
   placeholder,
+  promptSuggestion,
+  onAcceptPromptSuggestion,
   className,
   onRemoveTerminalContext,
   onChange,
@@ -1832,6 +1850,8 @@ export function ComposerPromptEditor({
         skills={skills}
         disabled={disabled}
         placeholder={placeholder}
+        promptSuggestion={promptSuggestion}
+        onAcceptPromptSuggestion={onAcceptPromptSuggestion}
         onRemoveTerminalContext={onRemoveTerminalContext}
         onChange={onChange}
         onPaste={onPaste}

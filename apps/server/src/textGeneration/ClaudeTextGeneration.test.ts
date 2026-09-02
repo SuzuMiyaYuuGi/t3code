@@ -321,6 +321,28 @@ it.layer(ClaudeTextGenerationTestLayer)("ClaudeTextGeneration", (it) => {
     ),
   );
 
+  it.effect("generates prompt suggestions through Claude", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify({
+          structured_output: { suggestion: "ตรวจ typecheck ต่อเลย" },
+        }),
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generatePromptSuggestion({
+            cwd: process.cwd(),
+            conversation: "USER: ช่วยแก้บั๊ก\nASSISTANT: แก้แล้ว",
+            modelSelection: {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              model: "claude-sonnet-4-6",
+            },
+          });
+          expect(generated.suggestion).toBe("ตรวจ typecheck ต่อเลย");
+        }),
+    ),
+  );
+
   it.effect("runs Claude text generation with the configured CLAUDE_CONFIG_DIR", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;

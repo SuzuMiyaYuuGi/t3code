@@ -877,6 +877,48 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
       };
     }
 
+    case "thread.prompt-suggestion.request": {
+      yield* requireThread({ readModel, command, threadId: command.threadId });
+      return {
+        ...(yield* withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "thread.prompt-suggestion-requested",
+        payload: {
+          threadId: command.threadId,
+          sourceTurnId: command.sourceTurnId,
+          requestedAt: command.createdAt,
+        },
+      };
+    }
+
+    case "thread.prompt-suggestion.complete": {
+      const thread = yield* requireThread({ readModel, command, threadId: command.threadId });
+      const requestIsCurrent =
+        thread.promptSuggestion?.status === "generating" &&
+        thread.promptSuggestion.sourceTurnId === command.sourceTurnId;
+      return {
+        ...(yield* withEventBase({
+          aggregateKind: "thread",
+          aggregateId: command.threadId,
+          occurredAt: command.createdAt,
+          commandId: command.commandId,
+        })),
+        type: "thread.prompt-suggestion-completed",
+        payload: {
+          threadId: command.threadId,
+          sourceTurnId: command.sourceTurnId,
+          ...(requestIsCurrent && command.suggestion !== undefined
+            ? { suggestion: command.suggestion }
+            : {}),
+          completedAt: command.createdAt,
+        },
+      };
+    }
+
     case "thread.runtime-mode.set": {
       yield* requireThread({
         readModel,

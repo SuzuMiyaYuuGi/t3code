@@ -3149,6 +3149,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       case "background_tasks_changed":
       case "vcs_state_changed":
       case "code_change_published":
+      // `task_summary` ({task_id, summary}) and `post_turn_summary` recap work
+      // the work log already lists tool call by tool call, so they add nothing
+      // but a red unknown-subtype row on every turn.
+      case "task_summary":
+      case "post_turn_summary":
         return;
     }
 

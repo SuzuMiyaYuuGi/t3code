@@ -63,6 +63,18 @@ export function sanitizeThreadTitle(raw: string): string {
   return `${normalized.slice(0, 47).trimEnd()}...`;
 }
 
+/** Normalize an optional next-prompt suggestion without splitting Unicode surrogate pairs. */
+export function sanitizePromptSuggestion(raw: string | null): string | null {
+  if (raw === null) return null;
+
+  const normalized = raw.trim().replace(/\s+/gu, " ");
+  if (normalized.length === 0) return null;
+
+  const characters = Array.from(normalized);
+  if (characters.length <= 240) return normalized;
+  return characters.slice(0, 240).join("").trimEnd();
+}
+
 /** CLI name to human-readable label, e.g. "codex" → "Codex CLI (`codex`)" */
 function cliLabel(cliName: string): string {
   const capitalized = cliName.charAt(0).toUpperCase() + cliName.slice(1);

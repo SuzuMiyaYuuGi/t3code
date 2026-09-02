@@ -4,9 +4,15 @@ import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildPromptSuggestionPrompt,
+  limitPromptSuggestionConversation,
   buildThreadTitlePrompt,
 } from "./TextGenerationPrompts.ts";
-import { normalizeCliError, sanitizeThreadTitle } from "./TextGenerationUtils.ts";
+import {
+  normalizeCliError,
+  sanitizePromptSuggestion,
+  sanitizeThreadTitle,
+} from "./TextGenerationUtils.ts";
 import { TextGenerationError } from "@t3tools/contracts";
 
 describe("buildCommitMessagePrompt", () => {
@@ -233,6 +239,75 @@ describe("buildThreadTitlePrompt", () => {
       `Thread contents:\n[Earlier content truncated]\n\n${retainedContext}`,
     );
     expect(result.prompt.match(/\[Earlier content truncated\]/g)).toHaveLength(1);
+  });
+});
+
+describe("buildPromptSuggestionPrompt", () => {
+  it("keeps Thai and Unicode context and requests nullable structured output", () => {
+    const result = buildPromptSuggestionPrompt({
+      conversation: "USER: ช่วยแก้หน้าจอ 🧑‍💻\nASSISTANT: แก้เรียบร้อยแล้ว",
+    });
+
+    expect(result.prompt).toContain("ช่วยแก้หน้าจอ 🧑‍💻");
+    expect(result.prompt).toContain("same language as the user's latest message");
+    expect(result.prompt).toContain("string or null");
+  });
+
+  it("bounds conversation context", () => {
+    const result = buildPromptSuggestionPrompt({ conversation: "x".repeat(12_100) });
+    expect(result.prompt).toContain("[Earlier conversation truncated]");
+    expect(result.prompt.length).toBeLessThan(13_000);
+  });
+
+  it("preserves the newest complete relevant turns when context is truncated", () => {
+    const oldest = `USER: old request ${"x".repeat(7_000)}\n`;
+    const middle = `ASSISTANT: old result ${"y".repeat(7_000)}\n`;
+    const latestUser = "USER: ช่วยรันทดสอบที่เกี่ยวข้องต่อ\n";
+    const latestAssistant = "ASSISTANT: ทดสอบผ่านแล้ว พร้อมตรวจ typecheck ต่อ\n";
+
+    const result = limitPromptSuggestionConversation(
+      oldest + middle + latestUser + latestAssistant,
+    );
+
+    expect(result.startsWith("[Earlier conversation truncated]")).toBe(true);
+    expect(result).not.toContain("old request");
+    expect(result).toContain(latestUser);
+    expect(result).toContain(latestAssistant);
+    expect(result.length).toBeLessThanOrEqual(12_000);
+  });
+
+  it("preserves the latest user intent and newest assistant tail when the assistant is oversized", () => {
+    const latestUser = "USER: ช่วยตรวจ typecheck ต่อเป็นภาษาไทย\n";
+    const assistantTail = "ผลล่าสุด: พร้อมแก้ขั้นต่อไป";
+    const oversizedAssistant = `ASSISTANT: ${"x".repeat(15_000)}${assistantTail}\n`;
+
+    const result = limitPromptSuggestionConversation(
+      `USER: old request\nASSISTANT: old result\n${latestUser}${oversizedAssistant}`,
+    );
+
+    expect(result.startsWith("[Earlier conversation truncated]")).toBe(true);
+    expect(result).toContain(latestUser.trim());
+    expect(result).toContain("ASSISTANT:");
+    expect(result).toContain(assistantTail);
+    expect(result).not.toContain("old request");
+    expect(result.length).toBeLessThanOrEqual(12_000);
+  });
+});
+
+describe("sanitizePromptSuggestion", () => {
+  it("returns null for absent or empty suggestions", () => {
+    expect(sanitizePromptSuggestion(null)).toBeNull();
+    expect(sanitizePromptSuggestion(" \n\t ")).toBeNull();
+  });
+
+  it("normalizes whitespace and preserves Thai text", () => {
+    expect(sanitizePromptSuggestion("  รัน  การทดสอบ\nต่อเลย  ")).toBe("รัน การทดสอบ ต่อเลย");
+  });
+
+  it("limits suggestions to 240 Unicode characters without splitting emoji", () => {
+    const result = sanitizePromptSuggestion(`${"ก".repeat(239)}😀tail`);
+    expect(Array.from(result ?? "")).toHaveLength(240);
+    expect(result?.endsWith("😀")).toBe(true);
   });
 });
 

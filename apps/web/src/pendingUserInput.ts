@@ -102,6 +102,30 @@ export function togglePendingUserInputOptionSelection(
   };
 }
 
+/**
+ * Message text that carries an orphaned prompt's answers into a fresh turn.
+ * A provider callback dies with its session, so a prompt left open across an
+ * app restart can only be honoured by restating the question and the answer to
+ * a new turn — the provider never learns the answer otherwise.
+ */
+export function buildPendingUserInputResumeMessage(
+  questions: ReadonlyArray<UserInputQuestion>,
+  answers: Record<string, string | string[]>,
+): string {
+  const header =
+    "Continuing after the app restarted: the previous session ended before this could be answered.";
+  const blocks = questions.flatMap((question) => {
+    const answer = answers[question.id];
+    if (answer === undefined) {
+      return [];
+    }
+    const text = Array.isArray(answer) ? answer.join(", ") : answer;
+    return text.trim().length === 0 ? [] : [`${question.question}\n→ ${text}`];
+  });
+  const body = blocks.length === 0 ? "Pick up where you left off." : blocks.join("\n\n");
+  return `${header}\n\n${body}`;
+}
+
 export function buildPendingUserInputAnswers(
   questions: ReadonlyArray<UserInputQuestion>,
   draftAnswers: Record<string, PendingUserInputDraftAnswer>,

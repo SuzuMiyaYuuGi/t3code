@@ -187,6 +187,7 @@ describe("ProviderCommandReactor", () => {
     readonly checkpointIdentityFailure?: boolean;
     readonly titleRegenerationCompletionDispatchFailures?: number;
     readonly titleRegenerationBeforeStart?: "one" | "two";
+    readonly promptSuggestionBeforeStart?: boolean;
     readonly startSessionEffect?: (
       session: ProviderSession,
     ) => Effect.Effect<ProviderSession, ProviderAdapterRequestError>;
@@ -385,6 +386,14 @@ describe("ProviderCommandReactor", () => {
         }),
       ),
     );
+    const generatePromptSuggestion = vi.fn<TextGenerationShape["generatePromptSuggestion"]>((_) =>
+      Effect.fail(
+        new TextGenerationError({
+          operation: "generatePromptSuggestion",
+          detail: "disabled in test harness",
+        }),
+      ),
+    );
     const providerSnapshots = [
       {
         instanceId: modelSelection.instanceId,
@@ -529,6 +538,7 @@ describe("ProviderCommandReactor", () => {
         Layer.mock(TextGeneration, {
           generateBranchName,
           generateThreadTitle,
+          generatePromptSuggestion,
         }),
       ),
       Layer.provideMerge(ServerSettingsService.layerTest()),
@@ -621,6 +631,17 @@ describe("ProviderCommandReactor", () => {
         }),
       );
     }
+    if (input?.promptSuggestionBeforeStart === true) {
+      await Effect.runPromise(
+        engine.dispatch({
+          type: "thread.prompt-suggestion.request",
+          commandId: CommandId.make("cmd-prompt-suggestion-before-reactor-start"),
+          threadId: ThreadId.make("thread-1"),
+          sourceTurnId: TurnId.make("turn-before-reactor-start"),
+          createdAt: now,
+        }),
+      );
+    }
 
     scope = await Effect.runPromise(Scope.make("sequential"));
     await Effect.runPromise(reactor.start().pipe(Scope.provide(scope)));
@@ -640,6 +661,7 @@ describe("ProviderCommandReactor", () => {
       refreshStatus,
       generateBranchName,
       generateThreadTitle,
+      generatePromptSuggestion,
       runtimeSessions,
       stateDir,
       drain,
@@ -651,6 +673,62 @@ describe("ProviderCommandReactor", () => {
       },
     };
   }
+
+  const prepareSettledPromptSuggestionTurn = async (
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    turnId: TurnId,
+    now: string,
+  ) => {
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make(`cmd-${turnId}-running`),
+      threadId: ThreadId.make("thread-1"),
+      session: {
+        threadId: ThreadId.make("thread-1"),
+        status: "running",
+        providerName: "codex",
+        providerInstanceId: ProviderInstanceId.make("codex_work"),
+        runtimeMode: "approval-required",
+        activeTurnId: turnId,
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.message.assistant.delta",
+      commandId: CommandId.make(`cmd-${turnId}-delta`),
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make(`assistant:${turnId}`),
+      delta: "แก้ไขเรียบร้อยแล้ว",
+      turnId,
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.message.assistant.complete",
+      commandId: CommandId.make(`cmd-${turnId}-complete`),
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make(`assistant:${turnId}`),
+      turnId,
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make(`cmd-${turnId}-ready`),
+      threadId: ThreadId.make("thread-1"),
+      session: {
+        threadId: ThreadId.make("thread-1"),
+        status: "ready",
+        providerName: "codex",
+        providerInstanceId: ProviderInstanceId.make("codex_work"),
+        runtimeMode: "approval-required",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+  };
 
   it("reacts to thread.turn.start by ensuring session and sending provider turn", async () => {
     const harness = await createHarness();
@@ -3374,23 +3452,21 @@ describe("ProviderCommandReactor", () => {
     const harness = await createHarness();
     const now = "2026-01-01T00:00:00.000Z";
 
-    await Effect.runPromise(
-      harness.engine.dispatch({
-        type: "thread.session.set",
-        commandId: CommandId.make("cmd-session-set-stale"),
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-session-set-stale"),
+      threadId: ThreadId.make("thread-1"),
+      session: {
         threadId: ThreadId.make("thread-1"),
-        session: {
-          threadId: ThreadId.make("thread-1"),
-          status: "ready",
-          providerName: "codex",
-          runtimeMode: "approval-required",
-          activeTurnId: null,
-          lastError: null,
-          updatedAt: now,
-        },
-        createdAt: now,
-      }),
-    );
+        status: "ready",
+        providerName: "codex",
+        runtimeMode: "approval-required",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
 
     await harness.dispatch({
       type: "thread.turn.start",
@@ -3764,6 +3840,80 @@ describe("ProviderCommandReactor", () => {
     expect(resolvedActivity).toBeUndefined();
   });
 
+  it("retires pending requests whose provider session did not survive a restart", async () => {
+    const harness = await createHarness();
+    const now = "2026-01-01T00:00:00.000Z";
+
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-user-input-requested-no-session"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-user-input-requested-no-session"),
+        tone: "approval",
+        kind: "user-input.requested",
+        summary: "Provider user input requested",
+        payload: {
+          requestId: "user-input-request-1",
+          questions: [{ header: "Docker", question: "Restart Docker?", options: [] }],
+        },
+        turnId: null,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.user-input.respond",
+      commandId: CommandId.make("cmd-user-input-respond-no-session"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("user-input-request-1"),
+      answers: { Docker: "restart" },
+      createdAt: now,
+    });
+
+    await harness.dispatch({
+      type: "thread.approval.respond",
+      commandId: CommandId.make("cmd-approval-respond-no-session"),
+      threadId: ThreadId.make("thread-1"),
+      requestId: asApprovalRequestId("approval-request-1"),
+      decision: "accept",
+      createdAt: now,
+    });
+
+    await waitFor(async () => {
+      const thread = (await harness.readModel()).threads.find(
+        (entry) => entry.id === ThreadId.make("thread-1"),
+      );
+      return Boolean(
+        thread?.activities.some(
+          (activity) => activity.kind === "provider.user-input.respond.failed",
+        ) &&
+        thread.activities.some((activity) => activity.kind === "provider.approval.respond.failed"),
+      );
+    });
+
+    const thread = (await harness.readModel()).threads.find(
+      (entry) => entry.id === ThreadId.make("thread-1"),
+    );
+    expect(harness.respondToUserInput.mock.calls.length).toBe(0);
+    expect(harness.respondToRequest.mock.calls.length).toBe(0);
+    // The details must read as stale, not merely failed: that is what retires
+    // the request so the composer stops demanding an answer nobody can deliver.
+    expect(
+      thread?.activities.find((activity) => activity.kind === "provider.user-input.respond.failed")
+        ?.payload,
+    ).toMatchObject({
+      detail: expect.stringContaining("Stale pending user-input request: user-input-request-1"),
+    });
+    expect(
+      thread?.activities.find((activity) => activity.kind === "provider.approval.respond.failed")
+        ?.payload,
+    ).toMatchObject({
+      detail: expect.stringContaining("Stale pending approval request: approval-request-1"),
+    });
+  });
+
   it("reacts to thread.session.stop by stopping provider session and clearing thread session state", async () => {
     const harness = await createHarness();
     const now = "2026-01-01T00:00:00.000Z";
@@ -3804,5 +3954,206 @@ describe("ProviderCommandReactor", () => {
     expect(thread?.session?.threadId).toBe("thread-1");
     expect(thread?.session?.providerInstanceId).toBe(ProviderInstanceId.make("codex_work"));
     expect(thread?.session?.activeTurnId).toBeNull();
+  });
+
+  it("generates and durably completes a prompt suggestion for a settled source turn", async () => {
+    const harness = await createHarness();
+    const now = "2026-08-21T00:00:00.000Z";
+    const turnId = TurnId.make("turn-prompt-suggestion");
+    harness.generatePromptSuggestion.mockReturnValue(
+      Effect.succeed({ suggestion: "ตรวจสอบและรันชุดทดสอบทั้งหมด" }),
+    );
+
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-prompt-running"),
+      threadId: ThreadId.make("thread-1"),
+      session: {
+        threadId: ThreadId.make("thread-1"),
+        status: "running",
+        providerName: "codex",
+        providerInstanceId: ProviderInstanceId.make("codex_work"),
+        runtimeMode: "approval-required",
+        activeTurnId: turnId,
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.message.assistant.delta",
+      commandId: CommandId.make("cmd-prompt-assistant-delta"),
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make("assistant:prompt-suggestion"),
+      delta: "แก้ไขเรียบร้อยแล้ว",
+      turnId,
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.message.assistant.complete",
+      commandId: CommandId.make("cmd-prompt-assistant-complete"),
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make("assistant:prompt-suggestion"),
+      turnId,
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.session.set",
+      commandId: CommandId.make("cmd-prompt-ready"),
+      threadId: ThreadId.make("thread-1"),
+      session: {
+        threadId: ThreadId.make("thread-1"),
+        status: "ready",
+        providerName: "codex",
+        providerInstanceId: ProviderInstanceId.make("codex_work"),
+        runtimeMode: "approval-required",
+        activeTurnId: null,
+        lastError: null,
+        updatedAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.dispatch({
+      type: "thread.prompt-suggestion.request",
+      commandId: CommandId.make("cmd-prompt-request"),
+      threadId: ThreadId.make("thread-1"),
+      sourceTurnId: turnId,
+      createdAt: now,
+    });
+    await harness.drain();
+
+    expect(harness.generatePromptSuggestion).toHaveBeenCalledTimes(1);
+    expect(harness.generatePromptSuggestion.mock.calls[0]?.[0].conversation).toContain(
+      "แก้ไขเรียบร้อยแล้ว",
+    );
+    const thread = (await harness.readModel()).threads.find(
+      (entry) => entry.id === ThreadId.make("thread-1"),
+    );
+    expect(thread?.promptSuggestion).toMatchObject({
+      status: "ready",
+      sourceTurnId: turnId,
+      suggestion: "ตรวจสอบและรันชุดทดสอบทั้งหมด",
+    });
+  });
+
+  it("clears durable generating state when prompt suggestion generation fails", async () => {
+    const harness = await createHarness();
+    const now = "2026-08-21T00:00:00.000Z";
+    const turnId = TurnId.make("turn-prompt-failure");
+    await prepareSettledPromptSuggestionTurn(harness, turnId, now);
+
+    await harness.dispatch({
+      type: "thread.prompt-suggestion.request",
+      commandId: CommandId.make("cmd-prompt-failure-request"),
+      threadId: ThreadId.make("thread-1"),
+      sourceTurnId: turnId,
+      createdAt: now,
+    });
+    await harness.drain();
+
+    expect(harness.generatePromptSuggestion).toHaveBeenCalledTimes(1);
+    const thread = (await harness.readModel()).threads.find(
+      (entry) => entry.id === ThreadId.make("thread-1"),
+    );
+    expect(thread?.promptSuggestion).toBeNull();
+  });
+
+  it("recovers actual prompt suggestion work that predates reactor startup", async () => {
+    const harness = await createHarness({ promptSuggestionBeforeStart: true });
+
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find(
+      (entry) => entry.id === ThreadId.make("thread-1"),
+    );
+    expect(thread?.promptSuggestion).toBeNull();
+  });
+
+  it("discards an in-flight result when a pending approval arrives", async () => {
+    const generated = Deferred.makeUnsafe<{ suggestion: string | null }>();
+    const generationStarted = Deferred.makeUnsafe<void>();
+    const harness = await createHarness();
+    const now = "2026-08-21T00:00:00.000Z";
+    const turnId = TurnId.make("turn-prompt-approval-race");
+    harness.generatePromptSuggestion.mockReturnValue(
+      Deferred.succeed(generationStarted, undefined).pipe(
+        Effect.andThen(Deferred.await(generated)),
+      ),
+    );
+    await prepareSettledPromptSuggestionTurn(harness, turnId, now);
+    await harness.dispatch({
+      type: "thread.prompt-suggestion.request",
+      commandId: CommandId.make("cmd-prompt-approval-race"),
+      threadId: ThreadId.make("thread-1"),
+      sourceTurnId: turnId,
+      createdAt: now,
+    });
+    await harness.runEffect(Deferred.await(generationStarted));
+    await harness.dispatch({
+      type: "thread.activity.append",
+      commandId: CommandId.make("cmd-prompt-approval-requested"),
+      threadId: ThreadId.make("thread-1"),
+      activity: {
+        id: EventId.make("activity-prompt-approval-requested"),
+        tone: "approval",
+        kind: "approval.requested",
+        summary: "Approval required",
+        payload: { requestId: "prompt-approval-request" },
+        turnId,
+        createdAt: now,
+      },
+      createdAt: now,
+    });
+    await harness.runEffect(Deferred.succeed(generated, { suggestion: "stale suggestion" }));
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find(
+      (entry) => entry.id === ThreadId.make("thread-1"),
+    );
+    expect(thread?.promptSuggestion).toBeNull();
+  });
+
+  it("clears in-flight generating state when a retry turn starts", async () => {
+    const generated = Deferred.makeUnsafe<{ suggestion: string | null }>();
+    const generationStarted = Deferred.makeUnsafe<void>();
+    const harness = await createHarness();
+    const now = "2026-08-21T00:00:00.000Z";
+    const turnId = TurnId.make("turn-prompt-retry-race");
+    harness.generatePromptSuggestion.mockReturnValue(
+      Deferred.succeed(generationStarted, undefined).pipe(
+        Effect.andThen(Deferred.await(generated)),
+      ),
+    );
+    await prepareSettledPromptSuggestionTurn(harness, turnId, now);
+    await harness.dispatch({
+      type: "thread.prompt-suggestion.request",
+      commandId: CommandId.make("cmd-prompt-retry-race"),
+      threadId: ThreadId.make("thread-1"),
+      sourceTurnId: turnId,
+      createdAt: now,
+    });
+    await harness.runEffect(Deferred.await(generationStarted));
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make("cmd-prompt-retry-turn-start"),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("retry-message"),
+        role: "user",
+        text: "retry",
+        attachments: [],
+      },
+      runtimeMode: "approval-required",
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      retryMessage: true,
+      createdAt: now,
+    });
+    await harness.runEffect(Deferred.succeed(generated, { suggestion: "stale suggestion" }));
+    await harness.drain();
+
+    const thread = (await harness.readModel()).threads.find(
+      (entry) => entry.id === ThreadId.make("thread-1"),
+    );
+    expect(thread?.promptSuggestion).toBeNull();
   });
 });
