@@ -57,6 +57,7 @@ import { ServerConfig } from "../../config.ts";
 import {
   CodexResumeCursorSchema,
   CodexSessionRuntimeThreadIdMissingError,
+  describeMcpElicitation,
   makeCodexSessionRuntime,
   type CodexConversationBinding,
   type CodexConversationCursor,
@@ -122,6 +123,8 @@ function readCodexNativeThreadId(payload: unknown): string | undefined {
 export interface CodexAdapterLiveOptions {
   readonly instanceId?: ProviderInstanceId;
   readonly environment?: NodeJS.ProcessEnv;
+  readonly modelContextWindows?: Readonly<Record<string, number>>;
+  readonly resolveModelContextWindow?: (model: string) => number | undefined;
   readonly makeRuntime?: (
     options: CodexSessionRuntimeOptions,
   ) => Effect.Effect<
@@ -138,6 +141,7 @@ interface CodexAdapterSessionContext {
   readonly scope: Scope.Closeable;
   readonly runtime: CodexSessionRuntimeShape;
   readonly eventFiber: Fiber.Fiber<void, never>;
+  readonly modelContextWindow: number | undefined;
   stopped: boolean;
 }
 
@@ -371,6 +375,8 @@ function toRequestTypeFromMethod(method: string): CanonicalRequestType {
       return "file_read_approval";
     case "item/fileChange/requestApproval":
       return "file_change_approval";
+    case "mcpServer/elicitation/request":
+      return "mcp_elicitation_approval";
     case "applyPatchApproval":
       return "apply_patch_approval";
     case "execCommandApproval":
@@ -394,6 +400,8 @@ function toRequestTypeFromKind(kind: ProviderRequestKind | undefined): Canonical
       return "file_read_approval";
     case "file-change":
       return "file_change_approval";
+    case "mcp-elicitation":
+      return "mcp_elicitation_approval";
     default:
       return "unknown";
   }
@@ -554,7 +562,9 @@ function mapItemLifecycle(
       : lifecycle === "item.started"
         ? "inProgress"
         : lifecycle === "item.completed"
-          ? "completed"
+          ? "status" in item && (item.status === "failed" || item.status === "declined")
+            ? item.status
+            : "completed"
           : undefined;
 
   return {
@@ -602,18 +612,35 @@ function mapCollabAgentEvent(
   // finding: progress rows renamed math_one to its UUID).
   const knownName = nickname ?? pathLeaf;
   const title = knownName ?? agentThreadId;
+  const model = typeof payload.model === "string" ? payload.model.trim() : "";
+  const effort = typeof payload.effort === "string" ? payload.effort.trim() : "";
   // Identity repeated on every status patch so rows are self-describing when
   // the start row ages out of activity retention (review finding: a
   // reconstructed agent had a UUID name and no role/path).
-  const statusLinkage = {
+  const linkage = {
     role,
     ...(knownName ? { title: knownName } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
     ...(agentPath ? { agentPath } : {}),
     timelineBypass: true,
   } as const;
 
   switch (event.method) {
     case "collabAgent/started":
+      if (payload.metadataOnly === true) {
+        return [
+          {
+            ...base,
+            type: "task.progress",
+            payload: {
+              taskId,
+              description: title,
+              ...linkage,
+            },
+          },
+        ];
+      }
       return [
         {
           ...base,
@@ -622,13 +649,19 @@ function mapCollabAgentEvent(
             taskId,
             description: title,
             title,
-            role,
-            ...(agentPath ? { agentPath } : {}),
+            ...linkage,
             ...(typeof payload.parentThreadId === "string"
               ? { parentAgentId: payload.parentThreadId }
               : {}),
-            timelineBypass: true,
           },
+        },
+      ];
+    case "collabAgent/metadataUpdated":
+      return [
+        {
+          ...base,
+          type: "task.updated",
+          payload: { taskId, ...linkage },
         },
       ];
     case "collabAgent/activity": {
@@ -638,11 +671,24 @@ function mapCollabAgentEvent(
           {
             ...base,
             type: "task.updated",
-            payload: { taskId, status: "interrupted", ...statusLinkage },
+            payload: { taskId, status: "interrupted", ...linkage },
           },
         ];
       }
       if (activityKind === "started") {
+        if (payload.metadataOnly === true) {
+          return [
+            {
+              ...base,
+              type: "task.progress",
+              payload: {
+                taskId,
+                description: title,
+                ...linkage,
+              },
+            },
+          ];
+        }
         // Wire-probe finding: children often register via subAgentActivity
         // alone (no thread/started with a spawn source), so this is the one
         // shot at a task.started with a real name — agentPath leaf beats a
@@ -655,28 +701,21 @@ function mapCollabAgentEvent(
               taskId,
               description: title,
               title,
-              role,
-              ...(agentPath ? { agentPath } : {}),
-              timelineBypass: true,
+              ...linkage,
             },
           },
         ];
       }
-      // interacted → the child is (again) actively driven.
-      return [
-        {
-          ...base,
-          type: "task.updated",
-          payload: { taskId, status: "running", ...statusLinkage },
-        },
-      ];
+      // Reading a child's result also emits "interacted" after its turn is idle.
+      // Only the child's turn or thread lifecycle can prove it resumed work.
+      return [];
     }
     case "collabAgent/turnStarted":
       return [
         {
           ...base,
           type: "task.updated",
-          payload: { taskId, status: "running", ...statusLinkage },
+          payload: { taskId, status: "running", ...linkage },
         },
       ];
     case "collabAgent/turnCompleted": {
@@ -696,7 +735,7 @@ function mapCollabAgentEvent(
         {
           ...base,
           type: "task.updated",
-          payload: { taskId, status, ...statusLinkage },
+          payload: { taskId, status, ...linkage },
         },
       ];
     }
@@ -712,7 +751,7 @@ function mapCollabAgentEvent(
           {
             ...base,
             type: "task.updated",
-            payload: { taskId, status: "failed", ...statusLinkage },
+            payload: { taskId, status: "failed", ...linkage },
           },
         ];
       }
@@ -725,7 +764,7 @@ function mapCollabAgentEvent(
           {
             ...base,
             type: "task.updated",
-            payload: { taskId, status: waiting ? "waiting" : "running", ...statusLinkage },
+            payload: { taskId, status: waiting ? "waiting" : "running", ...linkage },
           },
         ];
       }
@@ -734,7 +773,7 @@ function mapCollabAgentEvent(
           {
             ...base,
             type: "task.updated",
-            payload: { taskId, status: "idle", ...statusLinkage },
+            payload: { taskId, status: "idle", ...linkage },
           },
         ];
       }
@@ -781,9 +820,8 @@ function mapCollabAgentEvent(
           payload: {
             taskId,
             description: title,
-            ...(knownName ? { title: knownName } : {}),
+            ...linkage,
             typedUsage,
-            timelineBypass: true,
           },
         },
       ];
@@ -812,39 +850,57 @@ function mapCollabAgentEvent(
         payload: {
           taskId,
           description: title,
-          ...(knownName ? { title: knownName } : {}),
+          ...linkage,
           summary,
-          timelineBypass: true,
         },
       };
       const itemId = typeof item.id === "string" ? item.id.trim() : "";
-      if (canonical !== "assistant_message" || itemId.length === 0) {
+      const lifecycle =
+        payload.lifecycle === "item.started" || payload.lifecycle === "item.completed"
+          ? payload.lifecycle
+          : undefined;
+      const notification = payload.notification;
+      const lifecycleEvent =
+        lifecycle && typeof notification === "object" && notification !== null
+          ? mapItemLifecycle(
+              { ...event, method: lifecycle, payload: notification },
+              canonicalThreadId,
+              lifecycle,
+            )
+          : undefined;
+      if (canonical !== "assistant_message") {
+        return lifecycleEvent ? [progressEvent, lifecycleEvent] : [progressEvent];
+      }
+      if (itemId.length === 0 || lifecycle !== "item.completed") {
+        if (lifecycle === undefined && itemId.length > 0) {
+          const detail = typeof item.text === "string" ? item.text.trim() : "";
+          return [
+            progressEvent,
+            {
+              ...base,
+              subagentId: agentThreadId,
+              itemId: RuntimeItemId.make(itemId),
+              type: "item.completed",
+              payload: {
+                itemType: "assistant_message",
+                status: "completed",
+                title: "Assistant message",
+                ...(detail.length > 0 ? { detail } : {}),
+                data: event.payload,
+              },
+            },
+          ];
+        }
         return [progressEvent];
       }
-      const detail = typeof item.text === "string" ? item.text.trim() : "";
-      return [
-        progressEvent,
-        {
-          ...base,
-          subagentId: agentThreadId,
-          itemId: RuntimeItemId.make(itemId),
-          type: "item.completed",
-          payload: {
-            itemType: "assistant_message",
-            status: "completed",
-            title: "Assistant message",
-            ...(detail.length > 0 ? { detail } : {}),
-            data: event.payload,
-          },
-        },
-      ];
+      return lifecycleEvent ? [progressEvent, lifecycleEvent] : [progressEvent];
     }
     case "collabAgent/closed":
       return [
         {
           ...base,
           type: "task.updated",
-          payload: { taskId, status: "interrupted", ...statusLinkage },
+          payload: { taskId, status: "interrupted", ...linkage },
         },
       ];
     default:
@@ -916,6 +972,11 @@ function mapToRuntimeEvents(
       ];
     }
 
+    const elicitation =
+      event.method === "mcpServer/elicitation/request"
+        ? readPayload(EffectCodexSchema.McpServerElicitationRequestParams, event.payload)
+        : undefined;
+    const elicitationApproval = elicitation ? describeMcpElicitation(elicitation) : undefined;
     const detail = (() => {
       switch (event.method) {
         case "item/commandExecution/requestApproval": {
@@ -932,6 +993,8 @@ function mapToRuntimeEvents(
           );
           return payload?.reason ?? undefined;
         }
+        case "mcpServer/elicitation/request":
+          return elicitation?.message;
         case "applyPatchApproval": {
           const payload = readPayload(
             EffectCodexSchema.ServerRequest__ApplyPatchApprovalParams,
@@ -965,6 +1028,12 @@ function mapToRuntimeEvents(
         payload: {
           requestType: toRequestTypeFromMethod(event.method),
           ...(detail ? { detail } : {}),
+          ...(elicitationApproval
+            ? {
+                appName: elicitationApproval.appName,
+                options: elicitationApproval.options,
+              }
+            : {}),
           ...(event.payload !== undefined ? { args: event.payload } : {}),
         },
       },
@@ -1747,6 +1816,13 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     options?.nativeEventLogger === undefined ? nativeEventLogger : undefined;
   const runtimeEventQueue = yield* Queue.unbounded<ProviderRuntimeEvent>();
   const sessions = new Map<ThreadId, CodexAdapterSessionContext>();
+  const resolveModelContextWindow = (model: string): number | undefined => {
+    const contextWindow =
+      options?.resolveModelContextWindow?.(model) ?? options?.modelContextWindows?.[model];
+    return Number.isSafeInteger(contextWindow) && contextWindow !== undefined && contextWindow > 0
+      ? contextWindow
+      : undefined;
+  };
 
   const startSession: CodexAdapterShape["startSession"] = (input) =>
     Effect.scoped(
@@ -1768,8 +1844,28 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           input.modelSelection?.instanceId === boundInstanceId
             ? getCodexServiceTierOptionValue(input.modelSelection)
             : undefined;
+        const selectedModel =
+          input.modelSelection?.instanceId === boundInstanceId
+            ? input.modelSelection.model
+            : undefined;
+        const modelContextWindow = selectedModel
+          ? resolveModelContextWindow(selectedModel)
+          : undefined;
         const resumeNativeThreadId = readCodexNativeThreadId(input.resumeCursor);
         const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
+        const appServerArgs = [
+          ...(modelContextWindow !== undefined
+            ? ["-c", `model_context_window=${modelContextWindow}`]
+            : []),
+          ...(mcpSession
+            ? [
+                "-c",
+                `mcp_servers.t3-code.url=${mcpSession.endpoint}`,
+                "-c",
+                'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
+              ]
+            : []),
+        ];
         const runtimeInput: CodexSessionRuntimeOptions = {
           threadId: input.threadId,
           providerInstanceId: boundInstanceId,
@@ -1780,22 +1876,15 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           ...(codexConfig.homePath ? { homePath: codexConfig.homePath } : {}),
           ...(resumeNativeThreadId ? { resumeCursor: { threadId: resumeNativeThreadId } } : {}),
           runtimeMode: input.runtimeMode,
-          ...(input.modelSelection?.instanceId === boundInstanceId
-            ? { model: input.modelSelection.model }
-            : {}),
+          ...(selectedModel ? { model: selectedModel } : {}),
           ...(serviceTier ? { serviceTier } : {}),
+          ...(appServerArgs.length > 0 ? { appServerArgs } : {}),
           ...(mcpSession
             ? {
                 environment: {
                   ...(options?.environment ?? process.env),
                   T3_MCP_BEARER_TOKEN: mcpSession.authorizationHeader.replace(/^Bearer\s+/, ""),
                 },
-                appServerArgs: [
-                  "-c",
-                  `mcp_servers.t3-code.url=${mcpSession.endpoint}`,
-                  "-c",
-                  'mcp_servers.t3-code.bearer_token_env_var="T3_MCP_BEARER_TOKEN"',
-                ],
               }
             : {}),
         };
@@ -1865,6 +1954,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           scope: sessionScope,
           runtime,
           eventFiber,
+          modelContextWindow,
           stopped: false,
         });
         sessionScopeTransferred = true;
@@ -1906,13 +1996,35 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   });
 
   const sendTurn: CodexAdapterShape["sendTurn"] = Effect.fn("sendTurn")(function* (input) {
+    // Codex ingests images only. Anything else would be base64-encoded as an
+    // image and rejected or misread; generic files reach the agent through the
+    // path line ProviderService puts in the prompt.
     const codexAttachments = yield* Effect.forEach(
-      input.attachments ?? [],
+      (input.attachments ?? []).filter((attachment) => attachment.type === "image"),
       (attachment) => resolveAttachment(input, attachment),
       { concurrency: 1 },
     );
 
-    const session = yield* requireSession(input.threadId);
+    let session = yield* requireSession(input.threadId);
+    const selectedModel =
+      input.modelSelection?.instanceId === boundInstanceId ? input.modelSelection.model : undefined;
+    const requestedModelContextWindow = selectedModel
+      ? resolveModelContextWindow(selectedModel)
+      : undefined;
+    if (selectedModel !== undefined && requestedModelContextWindow !== session.modelContextWindow) {
+      const currentSession = yield* session.runtime.getSession;
+      yield* startSession({
+        provider: PROVIDER,
+        threadId: input.threadId,
+        ...(currentSession.cwd ? { cwd: currentSession.cwd } : {}),
+        modelSelection: input.modelSelection,
+        ...(currentSession.resumeCursor !== undefined
+          ? { resumeCursor: currentSession.resumeCursor }
+          : {}),
+        runtimeMode: currentSession.runtimeMode,
+      });
+      session = yield* requireSession(input.threadId);
+    }
     const reasoningEffort =
       input.modelSelection?.instanceId === boundInstanceId
         ? getModelSelectionStringOptionValue(input.modelSelection, "reasoningEffort")
@@ -2087,6 +2199,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     },
   };
 
+  const uploadFeedback: CodexAdapterShape["uploadFeedback"] = (input) =>
+    requireSession(input.threadId).pipe(
+      Effect.flatMap((session) => session.runtime.uploadFeedback(input.reason)),
+      Effect.map(({ threadId }) => ({ feedbackId: threadId })),
+      Effect.mapError((cause) =>
+        cause._tag === "ProviderAdapterSessionNotFoundError"
+          ? cause
+          : mapCodexRuntimeError(input.threadId, "feedback/upload", cause),
+      ),
+    );
+
   const respondToRequest: CodexAdapterShape["respondToRequest"] = (threadId, requestId, decision) =>
     requireSession(threadId).pipe(
       Effect.flatMap((session) => session.runtime.respondToRequest(requestId, decision)),
@@ -2176,6 +2299,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     readThread,
     rollbackThread,
     conversationNavigation,
+    uploadFeedback,
     respondToRequest,
     respondToUserInput,
     stopSession,

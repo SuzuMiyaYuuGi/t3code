@@ -4,21 +4,9 @@ This fork keeps the Windows reliability, durable checkpointing, and workspace ca
 
 Git repository cache keys use Node's native `realpath` so Windows long paths and their 8.3 aliases share one VCS snapshot and refresh history.
 
-## Upstream sync — 2026-08-17
-
-Merged upstream `cd096b9ad5a4156ffeab85de617cbb219057007f` into the fork while preserving durable checkpoints, split workspaces, existing-worktree selection, read-only subagent transcripts, preview recovery, zrok sharing, subscription usage, Windows portability, and desktop backend continuity. The integration adopts upstream pull-request and remote-editor services, project access controls, right-panel maximization and file drops, project favicons, default thread environment modes, usage-resolution changes, and the latest web/mobile/desktop refinements. Fork migrations `036`–`043` remain deployed in place; upstream default-thread-environment and favicon migrations are assigned `044`–`045`. The right-panel store advances to version `12` so pull-request surfaces and fork subagent transcript surfaces coexist, and hourly usage aggregation retains a printable `\u001f` four-part key. Upstream's Codex missing-rollout recovery and hermetic Claude text-generation fixture replace their fork equivalents while the fork's additional assertions and provider behavior remain.
-
-## Previous upstream sync — 2026-08-08
-
-Merged upstream `8101cd044911c7dc2a2adf7c7a9ba7962abf57b6` into the fork while preserving durable checkpoints, existing-worktree selection, split workspaces, and read-only subagent transcripts. The integration adopts upstream native agent/workflow observability as the lifecycle authority and keeps transcript events agent-scoped outside the parent timeline: native child message completions finalize their matching transcript, persisted child rows enable transcript access from the matching agent row, transcript headers use native lifecycle metadata, child rows stay out of web and mobile parent feeds, and bounded thread-detail reads retain subagent identity. Paginated clients persist the requested user-turn width so checkpoint navigation refreshes the complete loaded window. The latest upstream additions provide main-window desktop zoom controls, a consolidated mobile thread-settings sheet, and cross-environment provider transcript usage reporting; composite in-memory keys use printable source escapes so repository tools continue treating their TypeScript as text. Fork migrations remain `36`–`40`; upstream pinning and pagination migrations are assigned `41`–`43` to preserve deployed fork databases.
-
-## Earlier upstream sync — 2026-08-01
-
-Merged upstream `0ad91b6e7fc1fcb6d5f4bc736d84c337e912bc62` into the fork without dropping checkpoint navigation, split workspaces, existing-worktree selection, preview recovery, provider usage, Claude Windows packaging, or stale-mutation retry/drafts. The integration adopts upstream title regeneration, branch-drift handling, sidebar search and shell loading, preview PiP/runtime identities, telemetry/compression, and VCS cache invalidation. Migration IDs `33`–`35` remain upstream-compatible; checkpoint migrations now occupy `36`–`38`, and idempotent migration `39` reconciles both previously deployed histories.
-
 ## Divergence Log
 
-This is a current-state record only. Each entry describes a surviving difference between `HEAD` and the latest shared base, determined with `git merge-base HEAD upstream/main` (currently `cd096b9ad5a4156ffeab85de617cbb219057007f`). A feature adopted from upstream is not a divergence merely because it was involved in a merge.
+This is a current-state record only. Each entry describes a surviving difference between `HEAD` and the latest shared base, determined with `git merge-base HEAD upstream/main` (currently `12d6607d0d9ece9c43af7cebfaf8b2bde7cda7e2`). A feature adopted from upstream is not a divergence merely because it was involved in a merge.
 
 Keep stable IDs when updating this section; gaps are intentional. When upstream absorbs a difference, remove or rewrite the entry rather than preserving chronology here. Update its behavior, implementation evidence, and validation when the surviving difference changes.
 
@@ -30,45 +18,45 @@ The server and desktop artifact builder pin the patched SDK version, including l
 
 **Implementation evidence:** `patches/@anthropic-ai__claude-agent-sdk@0.3.170.patch`, `apps/server/src/provider/Layers/ClaudeProvider.ts`, `apps/server/src/provider/providerSnapshot.ts`, `scripts/build-desktop-artifact.ts`, `scripts/build-desktop-artifact.test.ts`, `pnpm-workspace.yaml`, and `pnpm-lock.yaml`.
 
-**Recorded validation:** Windows Claude initialization and adapter coverage, server build, `vp check`, `vp run typecheck`, and Windows x64 NSIS packaging with native Claude binaries.
+**Recorded validation:** Windows Claude initialization and adapter coverage, server build, `vp check`, `vp run typecheck`, and Windows x64 NSIS packaging with native Claude binaries. The 2026-09-01 integration retained the `0.3.170` patch and exact package and staging pins under focused provider and artifact-builder coverage.
 
-**Last updated:** 2026-07-27
+**Last updated:** 2026-09-01
 
-### DL002 — Workspace context beside the empty-state hero
+### DL002 — Machine context beside the empty-state hero
 
-The upstream draft hero remains the empty-state headline. The fork preserves workspace context as its supporting line and in the existing non-draft empty state: `In <project-name>` opens the current project/worktree in the preferred editor, while `On <machine-name>` identifies an environment without a project. This is additive context, not a replacement for the upstream hero.
+The upstream draft hero remains the empty-state headline. The fork adds `On <machine-name>` as its supporting line and uses the same machine label in the existing non-draft empty state. The project already appears in the hero headline, so the supporting line identifies the environment instead of repeating the project name.
 
 **Implementation evidence:** `apps/web/src/components/ChatView.tsx`, `apps/web/src/components/chat/MessagesTimeline.tsx`, and `apps/web/src/components/chat/MessagesTimeline.test.tsx`.
 
 **Recorded validation:** `vp test apps/web/src/components/chat/MessagesTimeline.test.tsx`, `vp check`, and `vp run typecheck`.
 
-**Last updated:** 2026-07-27
+**Last updated:** 2026-09-01
 
 ### DL003 — Subscription usage for Claude and Codex
 
-Authenticated Claude and Codex snapshots carry best-effort 5-hour and weekly quota windows (`usedPercent` and `resetsAt`). The drivers read their CLI-managed OAuth credentials and enrich the regular snapshot cycle; missing credentials, scopes, network access, or endpoint failures leave `usage` absent without affecting provider health. Cursor and Grok are intentionally excluded.
+Authenticated Claude and Codex snapshots carry best-effort session and weekly quota windows (`usedPercent` and `resetsAt`). The drivers read their CLI-managed OAuth credentials and enrich the regular snapshot cycle; missing credentials, scopes, network access, or endpoint failures leave `usage` absent without affecting provider health. Cursor and Grok are intentionally excluded.
 
-The Usage page lists every provider account that reports subscription limits in Account / 5h / Weekly columns, showing remaining percentages and reset details while omitting unsupported windows. The composer context-window popover includes the selected account's remaining limits, provider settings show compact 5h and weekly bars, and the active thread header shows matching remaining-quota meters with low-quota thresholds and reset-time details. Codex windows are classified by their reported duration so plans with a weekly-only primary limit do not invent a 5h quota.
+Provider settings show session and weekly bars, and the active thread header shows matching remaining-quota meters with low-quota thresholds and reset-time details.
 
-**Implementation evidence:** `packages/contracts/src/server.ts`, `apps/server/src/provider/subscriptionUsage.ts`, `apps/server/src/provider/Drivers/{ClaudeDriver,CodexDriver}.ts`, `apps/web/src/components/SubscriptionUsage.tsx`, `apps/web/src/components/chat/{ChatHeader,ChatComposer,ContextWindowMeter}.tsx`, and `apps/web/src/components/settings/ProviderInstanceCard.tsx`.
+**Implementation evidence:** `packages/contracts/src/server.ts`, `apps/server/src/provider/subscriptionUsage.ts`, `apps/server/src/provider/Drivers/{ClaudeDriver,CodexDriver}.ts`, `apps/web/src/components/SubscriptionUsage.tsx`, `apps/web/src/components/chat/ChatHeader.tsx`, and `apps/web/src/components/settings/ProviderInstanceCard.tsx`.
 
-**Recorded validation:** subscription-usage mapping and presentation tests, live Claude and Codex fetcher smoke tests, and contracts/server/web typecheck and lint coverage.
+**Recorded validation:** subscription-usage mapping tests, live Claude and Codex fetcher smoke tests, and contracts/server/web typecheck and lint coverage.
 
-**Last updated:** 2026-08-20
+**Last updated:** 2026-07-17
 
 ### DL004 — Preview navigation and automation hardening
 
 The fork hardens desktop collaborative preview control. A debugger detach invalidates the cached Chrome DevTools Protocol attachment, URL-bearing `preview_open` waits for new and reused tab readiness, and a committed `LoadFailed` state is returned as an automation failure rather than a successful load.
 
-Automation also retries dynamic click/type targets, re-resolves click targets after cursor movement, keeps snapshots coherent across DOM mutations, bounds guest viewport work, and quarantines an unresponsive host so later requests can fail over and recover without reconnecting the environment.
+Automation also retries dynamic click/type targets, re-resolves click targets after cursor movement, keeps snapshots coherent across DOM mutations, bounds guest viewport work, and quarantines an unresponsive host so later requests can fail over and recover without reconnecting the environment. Hung native control work now times out below the broker deadline and detaches only its cached debugger session, so the same tab can reattach instead of retaining a blocked control permit.
 
 Browser development's single-origin Vite proxy behavior, including shared and Tailscale origins, is upstream behavior and is not a fork divergence. Explicit IPv4 loopback URLs remain only for the desktop renderer and local-preview automation, where they protect Windows local routing.
 
 **Implementation evidence:** `apps/desktop/src/preview/Manager.ts`, `apps/web/src/components/preview/`, `apps/server/src/mcp/PreviewAutomationBroker.ts`, `apps/server/src/mcp/toolkits/preview/handlers.ts`, and `packages/contracts/src/previewAutomation.ts`.
 
-**Recorded validation:** focused desktop preview, web readiness/viewport, broker, MCP, and dev-runner coverage (including stale-host failover and `LoadFailed`); `vp check` and `vp run typecheck`.
+**Recorded validation:** focused desktop preview, web readiness/viewport, broker, MCP, and dev-runner coverage, including same-tab recovery from stalled CDP and capture work, stale-host failover, and `LoadFailed`; `vp check` and `vp run typecheck`. The 2026-09-01 merge-focused suites reran the affected desktop, server, and web preview recovery paths.
 
-**Last updated:** 2026-07-27
+**Last updated:** 2026-09-01
 
 ### DL005 — Windows portability in CLI fixtures, Git, and tests
 
@@ -90,27 +78,31 @@ SQLite persists capture jobs, immutable checkpoint entries, timeline generations
 
 Fork migrations `036`–`038` establish the durable checkpoint state (`036_CheckpointDurableState`, `037_CheckpointLegacyMigration`, and `038_CheckpointCaptureProviderMetadata`). Upstream lifecycle and title-regeneration migrations retain canonical IDs `033`–`035`; idempotent migration `039_ReconcileCheckpointAndTitleHistory` replays the `036`–`038` checkpoint schema before supplying checkpoint navigation mode and title-regeneration columns for upstream-ledger databases that skipped those fork migrations.
 
+Migration `046_ReconcileUpstream41History` extends that repair path for databases already carrying upstream ledger entries `036`–`041`: it idempotently restores checkpoint state, navigation metadata, and both subagent projection columns before upstream auth-session client metadata runs as migration `047`.
+
+Upstream linked-pull-request and unsettled-thread columns follow this deployed fork history as migrations `048_ProjectionThreadLinkedPullRequest` and `049_ProjectionThreadsUnsettledAt`. Both migrations check the existing schema before adding their columns, so upgraded and partially reconciled databases remain safe.
+
 Terminal provider events end the workspace mutation for their exact turn before local VCS status refresh, but the next provider turn remains behind a capture-finalization barrier until that full user/assistant/tool-call turn has been checkpointed and projected. Capture and mutation intervals are serialized instead of preempting one another, preventing normal provider turns from producing `workspace-mutated` checkpoints. A capture waiting for active work releases the worktree gate, so provider turns in other threads can join the same mutation cohort and share its next stable checkpoint boundary; an already-running capture and checkpoint navigation remain exclusive. Aborted turns and provider-turn handoff ownership retain the same exact-owner completion semantics. A stale lease with no active provider turn is recovered automatically; if ownership is ambiguous, the provider turn continues without checkpoint navigation instead of blocking the conversation. Failed mutation-blocked text messages expose a retry action that reuses the persisted user message when available or recreates an optimistic-only message without duplicating it in the UI.
 
 Capture jobs that first lose the workspace-mutation race or fail can be re-enqueued for the same logical turn boundary. The durable row is reset to pending and remains the single job for its snapshot, while pending, running, and ready jobs are still deduplicated.
 
-**Implementation evidence:** `apps/server/src/checkpointing/`, `apps/server/src/persistence/Migrations/{036_CheckpointDurableState,037_CheckpointLegacyMigration,038_CheckpointCaptureProviderMetadata,039_ReconcileCheckpointAndTitleHistory}.ts`, `apps/server/src/orchestration/`, `packages/contracts/src/orchestration.ts`, `packages/client-runtime/src/`, and checkpoint-aware web composer and chat components including `ThreadErrorBanner.tsx`.
+**Implementation evidence:** `apps/server/src/checkpointing/`, `apps/server/src/persistence/Migrations/{036_CheckpointDurableState,037_CheckpointLegacyMigration,038_CheckpointCaptureProviderMetadata,039_ReconcileCheckpointAndTitleHistory,046_ReconcileUpstream41History,047_AuthSessionClientConnection,048_ProjectionThreadLinkedPullRequest,049_ProjectionThreadsUnsettledAt}.ts`, `apps/server/src/orchestration/`, `packages/contracts/src/orchestration.ts`, `packages/client-runtime/src/`, and checkpoint-aware web composer and chat components including `ThreadErrorBanner.tsx`.
 
-**Recorded validation:** migration and durability regression matrices, sidecar characterization (including unborn repositories, submodules, and linked worktrees), orchestration integration including serialized full-turn capture, deterministic post-capture lease release, stale-lease recovery, non-blocking checkpoint degradation, and persisted-message retry, Windows isolation slices, full `vp test`, `vp check`, `vp run typecheck`, and `git diff --check`.
+**Recorded validation:** migration and durability regression matrices, sidecar characterization (including unborn repositories, submodules, and linked worktrees), orchestration integration including serialized full-turn capture, deterministic post-capture lease release, stale-lease recovery, non-blocking checkpoint degradation, and persisted-message retry, Windows isolation slices, upstream-ledger reconciliation through migration `047`, full `vp test`, `vp check`, `vp run typecheck`, and `git diff --check`. The 2026-09-01 merge-focused server tests also covered checkpoint projection and reactor behavior after upstream bounded activity hydration and provider event-lifecycle fixes were integrated.
 
-**Last updated:** 2026-08-10
+**Last updated:** 2026-09-01
 
 ### DL008 — Persistent multi-thread split workspaces
 
-The fork supports up to ten visible thread panes in a row-major grid: panes one through five fill the first row from left to right, then panes six through ten fill a second five-column row. Focused-pane routing, a shared toolbar, one right panel, and controlled ownership of global keyboard, preview, and composer behavior remain unchanged. Panes can be opened or detached from the sidebar, safely reconcile draft promotion/archive/deletion, and animate layout changes without leaving stale portals or listeners.
+The fork supports up to four visible thread panes in an equal full-height grid, with focused-pane routing, a shared toolbar, one right panel, and controlled ownership of global keyboard, preview, and composer behavior. Panes can be opened or detached from the sidebar, safely reconcile draft promotion/archive/deletion, and animate layout changes without leaving stale portals or listeners.
 
 Split membership is persisted as multiple ordered local groups with active state and stable group colors. Selecting any member restores its group; the current and legacy sidebars preserve group tinting, support pane and thread drag placement, and show complete left/right drop intent. The group tint is textured with an inline desaturated SVG grain so the color-coded row reads as a surface rather than a flat slab. The grain is a masked pseudo-element rather than a second background layer, because background layers cannot carry their own mask and unmasked grain also covers the gradient's faded tail, flattening the row back into a uniform slab; the overlay shares the tint's fade axis and stops short of its extent so the texture is gone before the color is. Group hues carry a hue-dependent chroma: a flat chroma across the wheel does not read as a flat saturation, since yellow-green renders at full strength while red and blue are gamut-clipped, so chroma eases down around yellow-green. Rows supply only the hue and that chroma, leaving the stylesheet to compose per-theme lightness and strength — light mode takes a deeper, less translucent tint because the translucency that reads as a clear band on the near-black sidebar washes out against zinc-50. The current sidebar also names the other panes in each grouped thread's details tooltip, keeps displayed panes visible when settled or snoozed shelves are collapsed, and preserves split actions in its context menu. Right-panel ownership remains useful when focus moves to a pane with no surface of its own.
 
 **Implementation evidence:** `apps/web/src/splitViewStore.ts`, `apps/web/src/splitViewDrag.ts`, `apps/web/src/components/{SplitThreadWorkspace,SplitPaneDropHint,Sidebar,LegacySidebar,RightPanelTabs,ChatView}.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/index.css`, `apps/web/src/hooks/useThreadActions.ts`, and the chat routes.
 
-**Recorded validation:** split-store, sidebar, workspace, right-panel, and drag/drop tests; web typecheck; `vp check`; `git diff --check`; and Electron runtime verification of context menus, routing, pane layout, persistent groups, and right-panel attribution.
+**Recorded validation:** split-store, sidebar, workspace, right-panel, and drag/drop tests; web typecheck; `vp check`; `git diff --check`; and Electron runtime verification of context menus, routing, pane layout, persistent groups, and right-panel attribution. The 2026-09-01 merge-focused web suite reran split ownership and routing against the new composer, attachment, theme, and activity UI.
 
-**Last updated:** 2026-08-20
+**Last updated:** 2026-09-01
 
 ### DL012 — Prompt preservation during draft promotion
 
@@ -126,13 +118,13 @@ The initial optimistic prompt remains visible while a draft route becomes its se
 
 Codex model and skill discovery is bounded, optional catalog enrichment after a healthy authenticated app-server session starts. Catalog failure cannot replace that healthy snapshot with a provider-status error.
 
-App-server errors are classified by scope: retryable transport errors remain warnings, while a typed non-retryable turn error emits the terminal failed-turn lifecycle needed to release the thread for a follow-up message. A root Codex collaboration `wait` that remains open for 30 minutes is failed explicitly after bounded child-then-parent interruption; matching item or turn completion cancels that deadline. Actual process or transport failure still marks the session unavailable.
+App-server errors are classified by scope: retryable transport errors remain warnings, while a typed non-retryable turn error emits the terminal failed-turn lifecycle needed to release the thread for a follow-up message. A root Codex collaboration `wait` that remains open for 30 minutes is failed explicitly after bounded child-then-parent interruption; matching item or turn completion cancels that deadline. Actual process or transport failure still marks the session unavailable. Upstream terminal-state, hard-stop, tool-identity, and liveness fixes remain authoritative; in particular, a late collaboration `interacted` event can enrich an existing child without restarting one that already completed.
 
 **Implementation evidence:** `apps/server/src/provider/Layers/{CodexProvider,CodexSessionRuntime,CodexAdapter}.ts`, `apps/server/src/orchestration/Layers/ProviderRuntimeIngestion.ts`, and `packages/contracts/src/providerRuntime.ts`.
 
-**Recorded validation:** focused Codex adapter, collaboration-runtime, and provider-runtime ingestion tests, `vp check`, and `vp run typecheck`.
+**Recorded validation:** focused Codex adapter, collaboration-runtime, provider-runtime ingestion, mixed-tool lifecycle, and transfer-budget tests, `vp check`, and `vp run typecheck`. The 2026-09-01 merge-focused provider suites also covered bounded collaboration waits, turn-scoped failure recovery, and upstream child-model enrichment.
 
-**Last updated:** 2026-08-17
+**Last updated:** 2026-09-01
 
 ### DL014 — Loadable checkpoint diffs with a legacy baseline fallback
 
@@ -187,16 +179,19 @@ provider routing defect cannot hide a parent response. The spawn remains visible
 task lifecycle row; selecting that row or its authoritative Agents-panel entry opens a normal chat
 transcript without a composer in the right panel. The provider item remains persisted only for
 transcript correlation and does not create a duplicate spawn row. When the provider reports it,
-the complete, unchanged spawn prompt is synthesized as the
-transcript's first user message.
-Current Codex multi-agent v2 events expose the child thread and path but omit the spawn prompt,
-model, and reasoning effort, so the client labels that metadata unavailable instead of inventing
-it; Claude and legacy rich Codex collaboration events retain the complete metadata. Child plan
-activity cannot
-replace the parent plan, and child assistant messages cannot become the parent turn's checkpoint
-message. Spawn rows show the reported subagent model and reasoning effort, while a count-labeled
-Subagents dropdown between the composer Worktree and branch controls lists every run and opens its
-transcript directly. Its label contracts from `N Subagents` to `N Sub` with the available composer
+the complete, unchanged spawn prompt is synthesized as the transcript's first user message.
+
+Current Codex multi-agent v2 events can omit the spawn prompt and inline model or reasoning effort.
+After child activity registers the thread, the runtime makes one bounded metadata-only
+`thread/resume` request with turn history excluded and propagates any returned model and effort
+through the native lifecycle. Newer child settings and reroutes remain authoritative over that
+snapshot. When a value is still missing, the transcript does not invent it and labels absent model
+metadata unavailable. Claude and legacy rich Codex collaboration events retain the complete
+metadata. Child plan activity cannot replace the parent plan, and child assistant messages cannot
+become the parent turn's checkpoint message. Spawn rows show the reported subagent model and
+reasoning effort, while a count-labeled Subagents dropdown between the composer Worktree and branch
+controls lists every run and opens its transcript directly. Its label contracts from `N Subagents`
+to `N Sub` with the available composer
 width. The aggregate label and each menu item's bot icon reflect completed, working, and failed
 states; active work breathes, while terminal errors remain static. The composer context strip keeps
 the same left-aligned workspace group and right-aligned subagent/branch group at every viewport
@@ -205,11 +200,18 @@ attributed through `agentId` render inside their subagent transcript while remai
 the parent timeline. Claude output without a parent Task identifier remains in the main transcript.
 
 Projection migration `040_ProjectionSubagentIds` adds durable correlation columns for messages and
-activities. Migration `046_ReconcileForkMainMigrationHistory` repairs databases whose deployed
-pre-sync `036`–`040` ledger skipped the current checkpoint and subagent migrations. Upstream native
-`task.*` events remain the sole Codex lifecycle and Agents-panel status
+activities. Upstream native `task.*` events remain the sole Codex lifecycle and Agents-panel status
 authority; child message deltas use the same native agent/thread identity only to populate the
 separate transcript. Child thread, turn, name, token, and plan chatter cannot mutate the parent.
+Codex app-server builds that report a spawned or resumed child only through the completed
+`collabAgentToolCall.receiverThreadIds` provisionally register each non-sender receiver, emit the
+native child lifecycle, and scope its subsequent tool and assistant items to that child. Each child
+tool keeps its native started/completed rows and complete output alongside task progress. Resume
+reactivates an existing child, while later thread-start or subagent-activity metadata enriches the
+identity without restarting a settled task. Only root-owned routing items can provision children,
+so nested child activity and child-to-root input cannot suppress or pollute the root transcript.
+Upstream `sourceActivityKind` semantics and normal-tool collapsing apply to ordinary work-log rows. Fork-owned subagent lifecycle rows remain visible and clickable instead of collapsing away, preserving transcript navigation and native child attribution.
+
 The main timeline names started, messaged, resumed, waited, stopped,
 interrupted, failed, and finished subagent operations instead of grouping them under a generic
 task label. Only spawn/resume events can establish child routing, so a child message sent back to
@@ -220,7 +222,8 @@ unchanged.
 
 **Implementation evidence:** `packages/contracts/src/{provider,providerRuntime,orchestration}.ts`,
 `apps/server/src/provider/Layers/{CodexSessionRuntime,CodexAdapter,ClaudeAdapter,ProviderSessionReaper}.ts`,
-`apps/server/src/orchestration/`, `apps/server/src/persistence/Migrations/{040_ProjectionSubagentIds,046_ReconcileForkMainMigrationHistory}.ts`,
+`apps/server/src/provider/Layers/CodexCollabRuntime.integration.test.ts`,
+`apps/server/src/orchestration/`, `apps/server/src/persistence/Migrations/040_ProjectionSubagentIds.ts`,
 and `apps/web/src/components/{BranchToolbar,ChatView,RightPanelTabs}.tsx`,
 `apps/web/src/components/BranchToolbar.logic.ts`,
 `apps/web/src/components/chat/{MessagesTimeline,SubagentPanel}.tsx`, `apps/web/src/session-logic.ts`,
@@ -235,20 +238,26 @@ transition. The spawn row, complete prompt where supplied, separate child transc
 status,
 status-aware dropdown, invariant context-strip grouping across the former mobile breakpoint, and
 absent composer were confirmed in the live client.
+The receiver-only Codex v2 path is covered by a focused runtime integration replay that verifies
+the synthesized spawn/resume lifecycle, late metadata ordering, parent-route isolation, and
+child-scoped tool and assistant items. Adapter and ingestion regressions preserve each child tool's
+full native lifecycle and terminal output through projection. The 2026-09-01 integration added
+coverage for the single bounded metadata lookup, newer child settings and reroutes, and model and
+effort propagation through every task event.
 
-**Last updated:** 2026-08-19
+**Last updated:** 2026-09-01
 
 ### DL019 — Desktop backend continuity and owned process-tree cleanup
 
-Closing the last desktop window leaves Electron's main process and local T3 backend running. Launching the desktop app again activates or recreates the window against that existing backend, while explicit quit, update, and signal shutdown paths retain their normal cleanup semantics. This is intentionally process-local continuity rather than a detached provider daemon: an Electron main-process crash or OS-forced termination still ends the backend.
+Closing the last desktop window leaves Electron's main process and local T3 backend running. A native OS tray or status item keeps the app discoverable, opens or activates the window, and shows a live count of threads with active foreground or background work. Launching the desktop app again activates or recreates the window against that existing backend, while explicit quit terminates the backend through the owned lifecycle and update and signal shutdown paths retain their normal cleanup semantics. Explicit quit now ignores activation while shutdown is underway and destroys renderer windows before backend cleanup, adopting upstream's cleanup ordering without changing the fork's last-window policy. This is intentionally process-local continuity rather than a detached provider daemon: an Electron main-process crash or OS-forced termination still ends the backend.
 
 On Windows, the standalone service launcher terminates the known server PID and its descendants during stop, update, and fatal shutdown. This prevents launcher-owned provider processes from surviving as orphaned Codex writers without scanning or killing processes by name; direct-child signaling remains the fallback when process-tree termination fails.
 
-**Implementation evidence:** `apps/desktop/src/app/DesktopLifecycle.ts` and `apps/server/src/serviceLauncher.ts`.
+**Implementation evidence:** desktop lifecycle and native tray/status-item modules and their focused tests under `apps/desktop/src/`, dedicated macOS template-image assets and packaging checks, `apps/server/src/orchestration/http.ts`, `apps/server/src/orchestration/Layers/ProjectionSnapshotQuery.ts`, `packages/contracts/src/environmentHttp.ts`, and `apps/server/src/serviceLauncher.ts`.
 
-**Recorded validation:** focused desktop lifecycle and Windows process-tree integration tests, `vp check`, `vp run typecheck`, and `git diff --check`.
+**Recorded validation:** focused desktop tray, lifecycle, running-count projection, packaging, and Windows process-tree integration tests; Windows notification-area runtime verification of the count, open, and graceful quit controls; `vp check`; `vp run typecheck`; and `git diff --check`. The 2026-09-01 merge-focused desktop and server suites reran tray continuity and running-count behavior with upstream activity-liveness fixes.
 
-**Last updated:** 2026-08-10
+**Last updated:** 2026-09-01
 
 ### DL020 — Provider turns survive stalled checkpoint captures
 
@@ -264,13 +273,13 @@ Checkpoint workers also reclaim expired leases while the server remains running,
 
 ### DL021 — Clickable Windows file links in thread Markdown
 
-Thread Markdown preserves local Windows drive-letter destinations through URL sanitization and resolves the encoded backslash form emitted by the Markdown parser. These links open through the existing file chip behavior instead of rendering as inert anchors.
+Thread Markdown preserves local Windows drive-letter destinations through URL sanitization and resolves the encoded backslash form emitted by the Markdown parser. These links open through the existing file chip behavior instead of rendering as inert anchors. This coexists with upstream workspace images, spaced-folder command-click handling, contrast-aware annotation styling, and full-path link tooltips.
 
 **Implementation evidence:** `apps/web/src/components/ChatMarkdown.tsx` and `apps/web/src/markdown-links.test.ts`.
 
 **Recorded validation:** focused Markdown link tests, an isolated paired web-client pass with a drive-letter link in both user and assistant messages, `vp check`, and `vp run typecheck`.
 
-**Last updated:** 2026-08-15
+**Last updated:** 2026-08-24
 
 ### DL022 — Ephemeral zrok public sharing from Connection Settings
 
@@ -286,28 +295,200 @@ An active zrok endpoint is merged into the advertised endpoint list and is the a
 
 **Last updated:** 2026-08-16
 
-### DL023 — Provider-neutral prompt suggestions
+### DL023 — Environment-scoped agent thread tools
 
-The fork's text-generation SPI can produce one concise next-user prompt, or no suggestion when no safe and useful continuation exists. Requests are routed by provider instance and use the existing text-generation model selection across Codex, Claude, Cursor, Grok, and OpenCode; Gemini models configured through OpenCode inherit the same operation. Prompt context and returned text are bounded, preserve Unicode, and use nullable structured output. A server setting enables prompt suggestions by default without introducing another model picker.
+Codex, Claude Code, Cursor, Grok, and OpenCode agents can create, list, read, message, and wait
+on durable T3 threads in their current environment. These threads are user-visible conversations,
+distinct from the providers' internal subagents. New work can stay in the current checkout or use
+a new Git worktree. The caller's permission mode applies to a new thread, while a message sent to
+an existing thread keeps that thread's mode.
 
-Accepted successful top-level turn completions persist a source-turn-keyed generation request only after assistant output has finalized. A drainable provider-command worker builds a bounded main-thread transcript, generates outside the active agent session, resumes interrupted durable requests after restart, and correlates completion to the same settled turn so late results cannot overwrite newer work. Failed or empty generation clears the pending state without affecting the agent turn. Subagent, failed, stale, approval/user-input, empty-result, and actionable-plan completions are excluded, and any new user message clears the prior suggestion.
+The tools share the server-owned provider MCP credential. They cannot access another environment,
+and a thread cannot message itself. Lists default to 50 threads and cap at 200. Reads default to
+10 turns, hide output, and cap at 50 turns and 20,000 characters per item. Wait targets are
+limited to eight threads and five minutes. A failed worktree bootstrap closes its setup terminal,
+deletes the durable thread, removes the worktree when safe, and then removes its generated branch.
+Every successful `thread.create`, including bootstrap creation, now drains deletion cleanup through
+the create event's sequence before setup or later dispatch continues. The shared
+`ThreadCommandDispatcher` owns this fence, so web, mobile, RPC, and agent-tool creation cannot race
+an older deletion reactor that is still removing the reused thread or worktree.
 
-**Implementation evidence:** `apps/server/src/textGeneration/{TextGeneration,TextGenerationPrompts,TextGenerationUtils,CodexTextGeneration,ClaudeTextGeneration,CursorTextGeneration,GrokTextGeneration,OpenCodeTextGeneration}.ts`, `apps/server/src/orchestration/{decider,projector}.ts`, `apps/server/src/orchestration/Layers/{ProviderRuntimeIngestion,ProviderCommandReactor,ProjectionPipeline,ProjectionSnapshotQuery}.ts`, migration `047_ProjectionThreadPromptSuggestions`, and `packages/contracts/src/{orchestration,settings}.ts`.
+**Implementation evidence:** `packages/contracts/src/threadTools.ts`,
+`apps/server/src/mcp/{McpHttpServer,McpSessionRegistry,toolkits/threads}/`,
+`apps/server/src/orchestration/{ThreadCommandDispatcher,Layers/ThreadDeletionReactor,Services/ThreadDeletionReactor}.ts`,
+and the existing product MCP provider integration.
 
-Desktop/web renders the durable suggestion as an empty-composer ghost prompt. Tab, Right Arrow,
-or the accessible inline action fills the draft without sending it; typing, stale turns, menus,
-approvals, user-input requests, and actionable plans suppress it. General settings exposes the
-default-on toggle and discloses the additional background AI request.
+**Recorded validation:** focused thread-tool contract, MCP, dispatcher, and Codex developer
+instruction tests, plus `vp check` and `vp run typecheck`. Dispatcher coverage verifies the
+deletion drain for direct and bootstrapped creation and preserves cleanup order on failed setup.
 
-**Recorded validation:** focused text-generation prompt, routing, sanitization, settings contract, completion eligibility, durable projection/migration, bounded Thai transcript, background success/failure, and persistence/snapshot tests; server and contracts typechecks.
+**Last updated:** 2026-09-01
 
-**Last updated:** 2026-08-21
+### DL024 — Progressive multi-environment usage
+
+The web Usage page shows totals as soon as one environment reports them. A device progress strip
+keeps the remaining scans visible, and the page updates the merged totals as later results arrive.
+Mobile already follows the same progressive behavior.
+
+**Implementation evidence:** `apps/web/src/components/usage/UsagePage.tsx`,
+`apps/web/src/components/usage/UsagePage.test.tsx`, and `docs/user/usage.md`.
+
+**Recorded validation:** focused Usage page regression coverage, an isolated two-environment
+browser pass that displayed first-host totals while the second host was still scanning,
+`vp check`, and `vp run typecheck`.
+
+**Last updated:** 2026-08-25
+
+### DL025 — Cross-platform service launcher durability
+
+The service launcher keeps file fsync on writable handles before durable state replacement and database backup or restore. It also routes state replacement through the shared directory-sync path. Windows skips directory fsync because Node rejects it with `EPERM`; platforms that support directory fsync retain it.
+
+**Implementation evidence:** `apps/server/src/serviceLauncher.ts`, `apps/server/src/serviceLauncher.test.ts`, and `docs/internals/server-updates.md`.
+
+**Recorded validation:** focused service-launcher persistence, update, rollback, and Windows replacement tests under Node `24.13.1`; `vp check`; and `vp run typecheck`.
+
+**Last updated:** 2026-08-30
+
+### DL026 — Per-instance API gateway model catalogs
+
+Codex and Claude provider instances can declare a compatible API gateway in the add-instance
+wizard or provider settings. The server fetches Codex, Anthropic, or OpenAI model catalogs with a
+provider-environment credential reference, normalizes model context and reasoning metadata, and
+caches the last successful response per instance. The gateway form accepts opaque API keys in a
+password field and stores them through the sensitive provider environment path under a generated
+safe variable name. It also migrates invalid key values written by the earlier variable-name field.
+Catalog failure retains cached or provider models and does not make an otherwise healthy provider
+unavailable.
+
+Models carry usable context, theoretical maximum context, maximum output, and metadata provenance.
+Every visible model accepts manual display, context, output, and reasoning overrides; manual values
+win over gateway and harness metadata. The Models information tooltip shows every known value
+without inventing missing metadata.
+
+The gateway controls remain part of upstream's split provider settings editor. Existing opaque
+credentials survive settings refreshes, and the UI replaces or removes a stored key without
+round-tripping its value through provider snapshots.
+
+Codex receives a managed Responses API provider, Codex-format `model_catalog_json`, selected
+reasoning effort, and a per-model `model_context_window`. Its adapter normalizes the configured
+gateway path to end in `/v1`, so users can enter the gateway origin without knowing Codex's URL
+joining rules. Claude receives its gateway environment, gateway discovery flag, selected reasoning
+effort, and a context-aware plain or `[1m]` model ID. Metadata with no matching harness control
+remains informational.
+
+**Implementation evidence:** `packages/contracts/src/{model,server,settings}.ts`,
+`apps/server/src/provider/GatewayModelCatalog.ts`,
+`apps/server/src/provider/{Drivers,Layers}/`,
+`apps/server/src/textGeneration/ClaudeTextGeneration.ts`,
+`apps/web/src/components/settings/{AddProviderInstanceDialog,CompatibleApiGatewaySection,CustomModelMetadataDialog,ProviderInstanceCard,ProviderModelsSection,ProviderSettingsPanel}.tsx`,
+and `apps/web/src/components/settings/providerModelDetails.ts`.
+
+**Recorded validation:** focused gateway parsing and cache tests, Codex and Claude provider relay
+tests, settings and server contract tests, provider-settings component tests, `vp check`,
+`vp run typecheck`, and integrated web verification of gateway configuration, custom model metadata,
+and model-detail tooltips.
+
+**Last updated:** 2026-09-01
+
+### DL027 — Remote editor links select the server account
+
+Remote open-in-editor targets advertise the operating-system account running the
+server when it can be resolved. The web client includes that account inside the
+VS Code Remote-SSH authority (`ssh-remote+user@host`), so Windows clients do not
+fall back to their local username. Windows AD accounts use `USERDOMAIN\\username`
+only when `USERDNSDOMAIN` confirms a domain and the name is not the local
+computer/workgroup. Local accounts use the unqualified username. Systems that
+cannot resolve an account omit the field and retain host-only behavior.
+Desktop-managed SSH aliases remain authoritative and continue to omit the
+advertised account. The username field is optional for compatibility with older
+server configurations.
+
+**Implementation evidence:** `packages/shared/src/hostProcess.ts`,
+`packages/contracts/src/editor.ts`, `apps/server/src/environment/RemoteOpenTargets.ts`,
+`apps/web/src/remoteOpen.ts`, `apps/web/src/components/chat/OpenInPicker.tsx`, and
+`apps/desktop/src/electron/ElectronShell.test.ts`.
+
+**Recorded validation:** focused contract, server target discovery, web remote-open,
+and Electron shell tests.
+
+**Last updated:** 2026-09-01
+
+### DL028 — Provider-neutral next-prompt suggestions
+
+After an eligible completed turn, the server asks the configured text-generation provider for one
+short next prompt. Web and mobile show it only in an empty, unblocked composer; accepting it fills
+the draft without sending, and typing dismisses it for that turn. The feature supports every
+text-generation adapter and can be disabled in settings.
+
+**Implementation evidence:** `apps/server/src/textGeneration/`,
+`apps/server/src/orchestration/`, `apps/web/src/components/chat/`,
+`apps/mobile/src/features/threads/`, and `packages/contracts/src/orchestration.ts`.
+
+**Recorded validation:** focused prompt-generation, orchestration, web, and mobile tests.
+
+**Last updated:** 2026-09-02
 
 ## Merge History
 
 This is an append-only historical decision record. It provides context for integrations but never, by itself, establishes an ongoing fork divergence; use the current Divergence Log for that determination.
 
 Don't forget to update the `base` tag after each merge to track the latest shared base with upstream/main.
+
+### 2026-09-02 — Merge upstream/main into local customizations
+
+**Merge commit:** this merge commit
+**Parents:** `11e2f164d66d1103e7d82ad9361f19d763bb3599` (local fork) and `12d6607d0d9ece9c43af7cebfaf8b2bde7cda7e2` (upstream/main)
+
+The integration adopted upstream's current attachment, OpenCode server ownership, mobile composer,
+sidebar, and context-compaction architecture while retaining the fork's prompt suggestions,
+subscription quota display, ten-pane workspace layout, thread filters, and existing durability and
+Windows safeguards. The fork prompt migration moved to idempotent migration `050` to avoid the
+upstream `046`–`049` ledger.
+
+### 2026-09-01 — Merge upstream/main into main
+
+**Merge commit:** this merge commit
+**Parents:** `51acfe8775be51bf6937c2c998e5770bd52e2515` (fork) and `0bfb6df34b26dfe0162db6c09dca00bc8c5a5ec4` (upstream/main)
+
+The integration made these semantic choices:
+
+- **Providers and credentials:** preserved the fork's patched and pinned Claude SDK, Claude and Codex subscription usage, per-instance API gateway catalogs, normalized Codex Responses URL, and opaque gateway credential UI. Adopted upstream OpenCode ownership, child approvals and stops, provider catalog refresh, project-default model handling, and the split provider settings editor.
+- **Checkpoints and subagents:** retained durable checkpoint navigation, child-scoped transcripts, receiver-only Codex routing, parent transcript isolation, and bounded root collaboration waits. Adopted upstream Codex child model lookup and kept newer child settings and reroutes authoritative.
+- **Thread lifecycle and remote access:** retained zrok sharing, environment-scoped thread tools, tray-backed desktop continuity, and liveness-aware running-thread counts. Centralized the post-create deletion drain in `ThreadCommandDispatcher`, so every thread creation waits for older deletion cleanup before bootstrap work continues.
+- **Preview:** retained debugger reattachment, bounded native control work, stale-host quarantine, URL readiness, `LoadFailed` propagation, and same-tab recovery while adopting upstream preview recording, popup, battery, and agent-created-thread fixes.
+- **Web and mobile:** adopted upstream generalized web attachments, mobile upload and file sharing, native image, PDF, and video preview, environment themes, composer and activity presentation changes, settings search, pull-request filters, and Expo 57 with React Native 0.86.3. Fork split workspaces, checkpoint controls, subagent navigation, and Windows file links remain composed with those changes.
+- **Authentication, analytics, and performance:** adopted upstream DPoP diagnostics and replay handling, connected-client analytics, bounded activity payload loading, reduced full tool-output hydration, lower idle CPU use, and provider event-listener cleanup.
+- **Post-merge QA:** merge-focused validation passed 403 server and contracts tests, 548 web tests, 26 mobile tests, and scoped lint and typechecks. Repository-wide `vp check`, `vp run typecheck`, and `vp run lint:mobile` passed. An isolated paired web client verified the merged draft composer, provider subscription and gateway settings, opaque-secret handling, and environment themes through Chrome CDP with no browser exceptions. Representative mobile emulator verification was unavailable because this Linux host has no Android SDK or ADB and cannot run iOS Simulator tooling.
+
+### 2026-08-28 — Merge upstream/main into main
+
+**Merge commit:** this merge commit
+**Parents:** `f3caafe741e9ca21d48788803a9e202c97d6d1ce` (fork) and `f6f2be32d8bc072e87753e41ad77c7c67e8b0b95` (upstream/main)
+
+The integration made these semantic choices:
+
+- **Persistence migrations:** kept deployed fork migrations `036` through `047` in place and assigned upstream linked-pull-request and unsettled-thread migrations to `048` and `049`, with schema guards and ledger coverage.
+- **Providers and orchestration:** adopted upstream approval, interrupt, session recovery, Codex 0.150, Claude, and Grok fixes while retaining checkpoint barriers, receiver-only Codex child routing, child transcript isolation, and environment-scoped durable thread tools.
+- **Git and thread startup:** retained existing-worktree selection and the fork's cleanup-aware shared thread dispatcher, then added upstream missing-worktree recreation, push-base protection, worktree pruning, and submodule initialization.
+- **Web and mobile:** adopted uploads, HEIC conversion, file reveal, linked pull requests, settle restoration, usage sorting and filtering, and current layout fixes while retaining split-pane composer ownership, checkpoint navigation, clickable subagent transcripts, and progressive multi-environment usage.
+- **Desktop and packaging:** retained tray-backed backend continuity, Windows process and Claude safeguards, and lockfile-free patch pinning while adopting upstream macOS signing, preview release, Clerk, and dependency-staging changes.
+- **Post-merge QA:** conflict and regression suites passed, including migrations `048` and `049`, Git and provider integration, progressive usage, desktop packaging, and the transfer-budget test rerun in isolation. `vp check`, `vp run typecheck`, `vp run lint:mobile`, and `git diff --check` passed. An isolated paired web client rendered progressive usage and the merged draft composer. Mobile emulator verification was unavailable because this Windows host has no Android SDK or ADB.
+
+### 2026-08-24 — Merge upstream/main into main
+
+**Merge commit:** this merge commit
+**Parents:** `2382ae6d4824f4eea30d96404f7b22df5309c05e` (fork) and `b4be33f0747445f1c9df126e932c7b9792f322d5` (upstream/main)
+
+The integration made these semantic choices:
+
+- **Persistence migrations:** preserved deployed fork migrations `036`–`045`, added idempotent migration `046` to reconcile databases that previously followed upstream through `041`, and assigned upstream auth-session client metadata to `047`.
+- **Providers and orchestration:** adopted upstream feedback upload, hard-stop handling, lifecycle identity, liveness, mixed-tool failure, and terminal-state fixes while retaining fork checkpoint navigation, provider health behavior, receiver-only Codex child routing, Claude child persistence, and parent transcript isolation.
+- **Tool and subagent UI:** adopted upstream work-log source semantics and collapsing for ordinary tools while retaining visible, clickable fork subagent rows, transcript actions, native lifecycle metadata, and split-pane/right-panel ownership.
+- **Composer and Markdown:** combined upstream skill menus, background thread creation, draft recovery, workspace images, link tooltips, and appearance contrast with fork checkpoint commands, prompt preservation, workspace context, and Windows drive-letter links.
+- **Desktop and preview:** retained last-window backend continuity and bounded preview automation recovery while adopting upstream explicit-quit cleanup, activation guard, hidden-preview throttling, and current updater behavior.
+- **Git, dependencies, and packaging:** kept existing-worktree selection, patched Claude SDK pinning, native binary exclusions, and zrok sharing alongside upstream remote default-branch, pull-request association, Clerk, release, and package updates.
+- **Repository cleanup:** adopted upstream removal of obsolete plans, PR assets, preview loading helpers, marketing architecture helpers, and superseded skill-presentation helpers.
+- **Post-merge QA:** focused conflict and regression suites passed, including the upstream-ledger migration through `047`, provider/orchestration contracts, web/mobile timeline behavior, desktop lifecycle/preview, and the rebaselined per-snapshot transfer budget. `vp check`, `vp run typecheck`, and `vp run lint:mobile` passed on Node `24.13.1`; the mobile wrapper skipped unavailable SwiftLint, ktlint, and detekt binaries. An isolated paired web client rendered the merged command/skill UI, created a real thread, and received a provider response. Representative mobile emulator verification was unavailable because this Windows host has no Android SDK or ADB and cannot run iOS Simulator tooling.
 
 ### 2026-08-17 — Merge upstream/main into main
 

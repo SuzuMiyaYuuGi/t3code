@@ -8,6 +8,7 @@ import {
   ProviderDriverKind,
   type EnvironmentId,
   type ProviderInstanceConfig,
+  type ProviderInstanceEnvironmentVariable,
 } from "@t3tools/contracts";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
@@ -36,6 +37,12 @@ import {
   type WizardNavigation,
 } from "./AddProviderInstanceDialog.logic";
 import { AddProviderInstanceWizardSteps } from "./AddProviderInstanceWizardSteps";
+import {
+  CompatibleApiGatewaySection,
+  hasApiGatewayValidationErrors,
+  readApiGatewayDraft,
+  validateApiGatewayDraft,
+} from "./CompatibleApiGatewaySection";
 
 const PROVIDER_ACCENT_SWATCHES = [
   "#2563eb",
@@ -139,6 +146,9 @@ export function AddProviderInstanceDialog({
   // Driver-specific config drafts keyed by driver so toggling between drivers
   // during the same dialog session does not lose in-progress input.
   const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>({});
+  const [environmentByDriver, setEnvironmentByDriver] = useState<
+    Record<string, ReadonlyArray<ProviderInstanceEnvironmentVariable>>
+  >({});
   // Errors are suppressed until the user has tried to submit once. After that
   // they update live so fixing the problem clears the message in place.
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
@@ -154,12 +164,19 @@ export function AddProviderInstanceDialog({
     () => deriveProviderSettingsFields(driverOption),
     [driverOption],
   );
+  const supportsApiGateway =
+    driver === ProviderDriverKind.make("codex") ||
+    driver === ProviderDriverKind.make("claudeAgent");
   const instanceIdError = validateInstanceId(instanceId, existingIds);
   const showInstanceIdError = hasAttemptedSubmit && instanceIdError !== null;
   const previewLabel = label.trim() || `${driverOption.label} Workspace`;
   const wizardStepSummaries = [driverOption.label, previewLabel, null] as const;
 
   const configDraft = configByDriver[driver] ?? EMPTY_CONFIG_DRAFT;
+  const environmentDraft = environmentByDriver[driver] ?? [];
+  const hasInvalidApiGateway =
+    supportsApiGateway &&
+    hasApiGatewayValidationErrors(validateApiGatewayDraft(readApiGatewayDraft(configDraft)));
   const setConfigDraft = (config: Record<string, unknown> | undefined) => {
     setConfigByDriver((existing) => {
       const next = { ...existing };
@@ -170,6 +187,13 @@ export function AddProviderInstanceDialog({
       }
       return next;
     });
+  };
+  const setGatewayDraft = (
+    config: Record<string, unknown>,
+    environment: ReadonlyArray<ProviderInstanceEnvironmentVariable>,
+  ) => {
+    setConfigDraft(config);
+    setEnvironmentByDriver((existing) => ({ ...existing, [driver]: environment }));
   };
 
   const applyWizardNavigation = (navigation: WizardNavigation) => {
@@ -189,7 +213,7 @@ export function AddProviderInstanceDialog({
 
   const handleSave = () => {
     setHasAttemptedSubmit(true);
-    if (instanceIdError !== null) return;
+    if (instanceIdError !== null || hasInvalidApiGateway) return;
 
     const config = configByDriver[driver] ?? {};
     const hasConfig = Object.keys(config).length > 0;
@@ -200,6 +224,7 @@ export function AddProviderInstanceDialog({
       enabled: true,
       ...(label.trim().length > 0 ? { displayName: label.trim() } : {}),
       ...(normalizedAccentColor ? { accentColor: normalizedAccentColor } : {}),
+      ...(environmentDraft.length > 0 ? { environment: environmentDraft } : {}),
       ...(hasConfig ? { config } : {}),
     };
     // `ProviderInstanceId.make` revalidates the slug; we've already checked
@@ -394,8 +419,8 @@ export function AddProviderInstanceDialog({
                 </span>
               </div>
 
-              {driverSettingsFields.length > 0 ? (
-                <div className={cn("grid gap-4", wizardStep !== 2 && "hidden")}>
+              <div className={cn("grid gap-4", wizardStep !== 2 && "hidden")}>
+                {driverSettingsFields.length > 0 ? (
                   <ProviderSettingsForm
                     definition={driverOption}
                     value={configDraft}
@@ -403,14 +428,22 @@ export function AddProviderInstanceDialog({
                     variant="dialog"
                     onChange={setConfigDraft}
                   />
-                </div>
-              ) : wizardStep === 2 ? (
-                <div className="grid gap-2">
+                ) : null}
+                {supportsApiGateway ? (
+                  <CompatibleApiGatewaySection
+                    value={configDraft}
+                    environment={environmentDraft}
+                    idPrefix={`add-provider-${driver}`}
+                    variant="dialog"
+                    onChange={setGatewayDraft}
+                  />
+                ) : null}
+                {driverSettingsFields.length === 0 && !supportsApiGateway ? (
                   <p className="text-sm text-muted-foreground">
                     This driver has no required configuration. You can add the instance now.
                   </p>
-                </div>
-              ) : null}
+                ) : null}
+              </div>
             </AnimatedHeight>
           </div>
 
@@ -433,7 +466,7 @@ export function AddProviderInstanceDialog({
                 Next
               </Button>
             ) : (
-              <Button size="sm" onClick={handleSave}>
+              <Button size="sm" onClick={handleSave} disabled={hasInvalidApiGateway}>
                 Add instance
               </Button>
             )}

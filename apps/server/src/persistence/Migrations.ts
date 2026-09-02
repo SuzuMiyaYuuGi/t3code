@@ -58,8 +58,11 @@ import Migration0042 from "./Migrations/042_ProjectionTurnsKeysetIndex.ts";
 import Migration0043 from "./Migrations/043_ProjectionThreadsPinOrderKey.ts";
 import Migration0044 from "./Migrations/044_ProjectionProjectsDefaultThreadEnvMode.ts";
 import Migration0045 from "./Migrations/045_ProjectionProjectFaviconPath.ts";
-import Migration0046 from "./Migrations/046_ReconcileForkMainMigrationHistory.ts";
-import Migration0047 from "./Migrations/047_ProjectionThreadPromptSuggestions.ts";
+import Migration0046 from "./Migrations/046_ReconcileUpstream41History.ts";
+import Migration0047 from "./Migrations/047_AuthSessionClientConnection.ts";
+import Migration0048 from "./Migrations/048_ProjectionThreadLinkedPullRequest.ts";
+import Migration0049 from "./Migrations/049_ProjectionThreadsUnsettledAt.ts";
+import Migration0050 from "./Migrations/050_ProjectionThreadPromptSuggestions.ts";
 
 /**
  * Migration loader with all migrations defined inline.
@@ -117,8 +120,11 @@ export const migrationEntries = [
   [43, "ProjectionThreadsPinOrderKey", Migration0043],
   [44, "ProjectionProjectsDefaultThreadEnvMode", Migration0044],
   [45, "ProjectionProjectFaviconPath", Migration0045],
-  [46, "ReconcileForkMainMigrationHistory", Migration0046],
-  [47, "ProjectionThreadPromptSuggestions", Migration0047],
+  [46, "ReconcileUpstream41History", Migration0046],
+  [47, "AuthSessionClientConnection", Migration0047],
+  [48, "ProjectionThreadLinkedPullRequest", Migration0048],
+  [49, "ProjectionThreadsUnsettledAt", Migration0049],
+  [50, "ProjectionThreadPromptSuggestions", Migration0050],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
