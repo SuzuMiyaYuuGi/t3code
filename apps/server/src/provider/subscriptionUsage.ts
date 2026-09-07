@@ -18,7 +18,10 @@ import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import type { ServerProviderUsage, ServerProviderUsageWindow } from "@t3tools/contracts";
+import type {
+  ServerProviderSubscriptionUsageWindow,
+  ServerProviderUsage,
+} from "@t3tools/contracts";
 
 const FETCH_TIMEOUT_MS = 10_000;
 
@@ -35,7 +38,10 @@ function toIsoOrNull(value: unknown): string | null {
   return null;
 }
 
-function makeWindow(usedPercent: unknown, resetsAt: unknown): ServerProviderUsageWindow | null {
+function makeWindow(
+  usedPercent: unknown,
+  resetsAt: unknown,
+): ServerProviderSubscriptionUsageWindow | null {
   if (typeof usedPercent !== "number" || !Number.isFinite(usedPercent)) return null;
   return {
     usedPercent: Math.max(0, Math.min(100, usedPercent)),
@@ -116,7 +122,7 @@ export function mapCodexUsageResponse(body: Record<string, unknown>): ServerProv
   }
 
   const windows = [primary, secondary] as const;
-  const windowForDuration = (duration: number): ServerProviderUsageWindow | null => {
+  const windowForDuration = (duration: number): ServerProviderSubscriptionUsageWindow | null => {
     const source = windows.find((window) => windowDurationSeconds(window) === duration);
     return source ? makeWindow(source["used_percent"], source["reset_at"]) : null;
   };
