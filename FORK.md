@@ -6,7 +6,7 @@ Git repository cache keys use Node's native `realpath` so Windows long paths and
 
 ## Divergence Log
 
-This is a current-state record only. Each entry describes a surviving difference between `HEAD` and the latest shared base, determined with `git merge-base HEAD upstream/main` (currently `b0c03c3c3`, the upstream parent of the 2026-09-07 merge). A feature adopted from upstream is not a divergence merely because it was involved in a merge.
+This is a current-state record only. Each entry describes a surviving difference between `HEAD` and the latest shared base, determined with `git merge-base HEAD upstream/main` (currently `12efb3f9c`, the upstream parent of the 2026-09-09 merge). A feature adopted from upstream is not a divergence merely because it was involved in a merge.
 
 Keep stable IDs when updating this section; gaps are intentional. When upstream absorbs a difference, remove or rewrite the entry rather than preserving chronology here. Update its behavior, implementation evidence, and validation when the surviving difference changes.
 
@@ -572,11 +572,31 @@ The prompt-suggestion projection uses idempotent migration `058`, after the upst
 
 **Last updated:** 2026-09-07
 
+### DL035 — Model search within the selected group
+
+The shared web and desktop model picker searches only the selected provider instance or Favorites.
+An All providers group searches across available instances. The group rail stays visible during
+search, and switching groups preserves the query. Provider and continuation restrictions still apply.
+
+**Implementation evidence:** `apps/web/src/components/chat/ModelPickerContent.tsx`,
+`ModelPickerSidebar.tsx`, and `ModelPickerContent.test.ts`.
+
+**Last updated:** 2026-09-07
+
 ## Merge History
 
 This is an append-only historical decision record. It provides context for integrations but never, by itself, establishes an ongoing fork divergence; use the current Divergence Log for that determination.
 
 Don't forget to update the `base` tag after each merge to track the latest shared base with upstream/main.
+
+### 2026-09-09 — Merge upstream/main into local customizations
+
+**Merge commit:** this merge commit
+**Parents:** `a7af9efe2d71be01f3bd73eac4948b1212939a74` (local fork) and `12efb3f9c6ef0fb4e42cab26b4489bb7a7e2792e` (upstream/main)
+
+- Adopted upstream's provider-scoped model search and explicit All providers group while retaining all fork customizations.
+- Renumbered the incoming divergence record to `DL035` to preserve the fork's existing stable IDs.
+- Validation passed all 20 focused model-picker tests, `vp check`, `vp run typecheck`, and `git diff --check`. Existing repository lint and Effect suggestions remain warnings only.
 
 ### 2026-09-07 — Merge upstream/main into local customizations
 
