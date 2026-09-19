@@ -955,6 +955,7 @@ interface ComposerPromptEditorProps {
   promptSuggestion?: string | undefined;
   onAcceptPromptSuggestion?: (() => boolean) | undefined;
   onRemoveTerminalContext?: ((contextId: string) => void) | undefined;
+  ghostText?: string | null;
   containerClassName?: string;
   className?: string;
   placeholderClassName?: string;
@@ -1723,6 +1724,7 @@ function ComposerPromptEditorInner({
   promptSuggestion,
   onAcceptPromptSuggestion,
   onRemoveTerminalContext,
+  ghostText,
   containerClassName,
   className,
   placeholderClassName,
@@ -2160,7 +2162,17 @@ function ComposerPromptEditorInner({
                       placeholderClassName,
                     )}
                   >
-                    {placeholder}
+                    {ghostText ? (
+                      <span
+                        className="text-muted-foreground/60"
+                        data-testid="composer-ghost-text"
+                        aria-hidden="true"
+                      >
+                        {ghostText}
+                      </span>
+                    ) : (
+                      placeholder
+                    )}
                   </div>
                 )
               }
@@ -2202,6 +2214,7 @@ export function ComposerPromptEditor({
   promptSuggestion,
   onAcceptPromptSuggestion,
   onRemoveTerminalContext,
+  ghostText,
   containerClassName,
   className,
   placeholderClassName,
@@ -2258,6 +2271,7 @@ export function ComposerPromptEditor({
           {...(onAcceptPromptSuggestion ? { onAcceptPromptSuggestion } : {})}
           {...(terminalContexts !== undefined ? { terminalContexts } : {})}
           {...(onRemoveTerminalContext ? { onRemoveTerminalContext } : {})}
+          {...(ghostText === undefined ? {} : { ghostText })}
           {...(containerClassName ? { containerClassName } : {})}
           onChange={onChange}
           {...(onVisibleSelectionChange ? { onVisibleSelectionChange } : {})}
