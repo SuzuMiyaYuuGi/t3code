@@ -1,13 +1,14 @@
 import type { AssistantCitation } from "@t3tools/contracts";
 import { collectAssistantCitations } from "@t3tools/shared/assistantCitations";
-import {
-  INLINE_TERMINAL_CONTEXT_PLACEHOLDER,
-  type TerminalContextDraft,
-} from "./lib/terminalContext";
+import { collectComposerContextReferences } from "@t3tools/shared/composerContextReferences";
 import {
   collectComposerInlineTokens,
   type ComposerInlineToken,
 } from "@t3tools/shared/composerInlineTokens";
+import {
+  INLINE_TERMINAL_CONTEXT_PLACEHOLDER,
+  type TerminalContextDraft,
+} from "./lib/terminalContext";
 
 export type ComposerPromptSegment =
   | {
@@ -29,6 +30,13 @@ export type ComposerPromptSegment =
       source: string;
     }
   | {
+      type: "context-reference";
+      kind: string;
+      contextId: string;
+      label: string;
+      source: string;
+    }
+  | {
       type: "terminal-context";
       context: TerminalContextDraft | null;
     };
@@ -47,68 +55,38 @@ function pushTextSegment(segments: ComposerPromptSegment[], text: string): void 
   segments.push({ type: "text", text });
 }
 
-function forEachPromptSegmentSlice(
-  prompt: string,
-  visitor: (
-    slice:
-      | {
-          type: "text";
-          text: string;
-          promptOffset: number;
-        }
-      | {
-          type: "terminal-context";
-          promptOffset: number;
-        },
-  ) => boolean | void,
-): boolean {
-  let textCursor = 0;
-
-  for (let index = 0; index < prompt.length; index += 1) {
-    if (prompt[index] !== INLINE_TERMINAL_CONTEXT_PLACEHOLDER) {
-      continue;
-    }
-
-    if (
-      index > textCursor &&
-      visitor({
-        type: "text",
-        text: prompt.slice(textCursor, index),
-        promptOffset: textCursor,
-      }) === true
-    ) {
-      return true;
-    }
-    if (visitor({ type: "terminal-context", promptOffset: index }) === true) {
-      return true;
-    }
-    textCursor = index + 1;
-  }
-
-  if (
-    textCursor < prompt.length &&
-    visitor({
-      type: "text",
-      text: prompt.slice(textCursor),
-      promptOffset: textCursor,
-    }) === true
-  ) {
-    return true;
-  }
-
-  return false;
-}
-
 function forEachPromptTextSlice(
   prompt: string,
   visitor: (text: string, promptOffset: number) => boolean | void,
 ): boolean {
-  return forEachPromptSegmentSlice(prompt, (slice) => {
-    if (slice.type !== "text") {
-      return false;
+  return prompt.length > 0 && visitor(prompt, 0) === true;
+}
+
+function forEachPromptSegmentSlice(
+  prompt: string,
+  visitor: (
+    slice:
+      | { type: "text"; text: string; promptOffset: number }
+      | { type: "terminal-context"; promptOffset: number },
+  ) => boolean | void,
+): boolean {
+  let textCursor = 0;
+  for (let index = 0; index < prompt.length; index += 1) {
+    if (prompt[index] !== INLINE_TERMINAL_CONTEXT_PLACEHOLDER) continue;
+    if (
+      index > textCursor &&
+      visitor({ type: "text", text: prompt.slice(textCursor, index), promptOffset: textCursor }) ===
+        true
+    ) {
+      return true;
     }
-    return visitor(slice.text, slice.promptOffset);
-  });
+    if (visitor({ type: "terminal-context", promptOffset: index }) === true) return true;
+    textCursor = index + 1;
+  }
+  return (
+    textCursor < prompt.length &&
+    visitor({ type: "text", text: prompt.slice(textCursor), promptOffset: textCursor }) === true
+  );
 }
 
 function forEachMentionMatch(
@@ -134,15 +112,19 @@ function forEachMentionMatch(
 export function collectComposerPromptInlineTokens(text: string) {
   const tokens = collectComposerInlineTokens(text);
   const citations = collectAssistantCitations(text);
-  if (citations.length === 0) return tokens;
+  const references = collectComposerContextReferences(text);
+  if (citations.length === 0 && references.length === 0) return tokens;
 
-  // An unfinished @ mention can otherwise consume the start of a citation's label.
+  // An unfinished @ mention can otherwise consume the start of a link label.
+  const links = [
+    ...citations.map((match) => ({ ...match, type: "citation" as const })),
+    ...references.map((match) => ({ ...match, type: "context-reference" as const })),
+  ];
   return [
     ...tokens.filter(
-      (token) =>
-        !citations.some((citation) => token.start < citation.end && token.end > citation.start),
+      (token) => !links.some((link) => token.start < link.end && token.end > link.start),
     ),
-    ...citations.map((match) => ({ ...match, type: "citation" as const })),
+    ...links,
   ].sort((left, right) => left.start - right.start);
 }
 
@@ -165,6 +147,14 @@ function splitPromptTextIntoComposerSegments(text: string): ComposerPromptSegmen
 
     if (match.type === "citation") {
       segments.push({ type: "citation", citation: match.citation, source: match.source });
+    } else if (match.type === "context-reference") {
+      segments.push({
+        type: "context-reference",
+        kind: match.kind,
+        contextId: match.contextId,
+        label: match.label,
+        source: match.source,
+      });
     } else if (match.type === "mention") {
       segments.push({
         type: "mention",
@@ -223,10 +213,7 @@ export function splitPromptIntoComposerSegments(
   prompt: string,
   terminalContexts: ReadonlyArray<TerminalContextDraft> = [],
 ): ComposerPromptSegment[] {
-  if (!prompt) {
-    return [];
-  }
-
+  if (!prompt) return [];
   const segments: ComposerPromptSegment[] = [];
   let terminalContextIndex = 0;
   forEachPromptSegmentSlice(prompt, (slice) => {
@@ -234,7 +221,6 @@ export function splitPromptIntoComposerSegments(
       segments.push(...splitPromptTextIntoComposerSegments(slice.text));
       return false;
     }
-
     segments.push({
       type: "terminal-context",
       context: terminalContexts[terminalContextIndex] ?? null,
@@ -242,6 +228,5 @@ export function splitPromptIntoComposerSegments(
     terminalContextIndex += 1;
     return false;
   });
-
   return segments;
 }

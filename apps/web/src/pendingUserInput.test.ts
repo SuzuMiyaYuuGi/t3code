@@ -2,7 +2,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildPendingUserInputAnswers,
-  buildPendingUserInputResumeMessage,
   countAnsweredPendingUserInputQuestions,
   derivePendingUserInputProgress,
   resolvePendingUserInputAnswer,
@@ -304,23 +303,21 @@ describe("pending user input question progress", () => {
   });
 });
 
-describe("buildPendingUserInputResumeMessage", () => {
+it("accepts attachment-only answers after every upload finishes", () => {
   const questions = [
-    { id: "q1", header: "Docker", question: "Restart Docker?", options: [], multiSelect: false },
-    { id: "q2", header: "Tests", question: "Which tests?", options: [], multiSelect: true },
+    { id: "spec", header: "Spec", question: "Provide a spec", options: [], multiSelect: false },
   ];
-  const header =
-    "Continuing after the app restarted: the previous session ended before this could be answered.";
-
-  it("restates every answered question so a fresh turn carries the answer", () => {
-    expect(
-      buildPendingUserInputResumeMessage(questions, { q1: "restart it", q2: ["unit", "e2e"] }),
-    ).toBe(`${header}\n\nRestart Docker?\n→ restart it\n\nWhich tests?\n→ unit, e2e`);
+  expect(buildPendingUserInputAnswers(questions, { spec: { attachmentCount: 1 } })).toEqual({
+    spec: "",
   });
-
-  it("asks the agent to continue when nothing was answered", () => {
-    expect(buildPendingUserInputResumeMessage(questions, { q2: "   " })).toBe(
-      `${header}\n\nPick up where you left off.`,
-    );
-  });
+  expect(
+    buildPendingUserInputAnswers(questions, {
+      spec: { attachmentCount: 1, attachmentsBlocked: true },
+    }),
+  ).toBeNull();
+  expect(
+    buildPendingUserInputAnswers([{ ...questions[0]!, allowCustomAnswer: false }], {
+      spec: { attachmentCount: 1 },
+    }),
+  ).toBeNull();
 });
