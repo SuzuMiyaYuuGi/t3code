@@ -23,8 +23,6 @@ import type {
   RuntimeMode,
   ServerConfig as T3ServerConfig,
   ThreadId,
-  ThreadPromptSuggestion,
-  TurnId,
   UsageLimitsReport,
   UserInputQuestion,
 } from "@t3tools/contracts";
@@ -106,15 +104,14 @@ import {
   COMPOSER_TRANSITION_DURATION_MS,
   ThreadComposer,
 } from "./ThreadComposer";
+import type { MobilePromptSuggestion } from "./promptSuggestionPresentation";
 import { ThreadFeed } from "./ThreadFeed";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-live-follow";
 
 export interface ThreadDetailScreenProps {
   readonly selectedThread: OrchestrationThreadShell;
-  readonly promptSuggestion?: ThreadPromptSuggestion | null;
-  readonly promptSuggestionsEnabled?: boolean;
-  readonly latestCompletedTurnId?: TurnId | null;
+  readonly promptSuggestion?: MobilePromptSuggestion | null;
   readonly contentPresentation: ThreadContentPresentation;
   readonly screenTone: StatusTone;
   readonly connectionError: string | null;
@@ -1042,8 +1039,6 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                     environmentLabel={props.environmentLabel}
                     selectedThread={props.selectedThread}
                     promptSuggestion={props.promptSuggestion}
-                    promptSuggestionsEnabled={props.promptSuggestionsEnabled}
-                    latestCompletedTurnId={props.latestCompletedTurnId}
                     hasCompactableConversation={hasCompactableConversation && !props.isCompacting}
                     serverConfig={props.serverConfig}
                     queueCount={props.selectedThreadQueueCount}

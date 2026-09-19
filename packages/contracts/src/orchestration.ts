@@ -684,22 +684,6 @@ export const ThreadTitleRegeneration = Schema.Struct({
 });
 export type ThreadTitleRegeneration = typeof ThreadTitleRegeneration.Type;
 
-export const ThreadPromptSuggestion = Schema.Union([
-  Schema.Struct({
-    status: Schema.Literal("generating"),
-    sourceTurnId: TurnId,
-    requestedAt: IsoDateTime,
-  }),
-  Schema.Struct({
-    status: Schema.Literal("ready"),
-    sourceTurnId: TurnId,
-    suggestion: TrimmedNonEmptyString,
-    requestedAt: IsoDateTime,
-    generatedAt: IsoDateTime,
-  }),
-]);
-export type ThreadPromptSuggestion = typeof ThreadPromptSuggestion.Type;
-
 /**
  * Legacy single-PR link. Still emitted as the thread's derived current pull
  * request (see `@t3tools/shared/threadPullRequests`) so clients from before
@@ -837,8 +821,6 @@ export const OrchestrationThread = Schema.Struct({
   activeOrderKey: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   // Pending-only state. Optional so older servers remain compatible.
   titleRegeneration: Schema.optional(Schema.NullOr(ThreadTitleRegeneration)),
-  // Optional so clients with cached snapshots from older servers keep decoding.
-  promptSuggestion: Schema.optional(Schema.NullOr(ThreadPromptSuggestion)),
   deletedAt: Schema.NullOr(IsoDateTime),
   messages: Schema.Array(OrchestrationMessage),
   proposedPlans: Schema.Array(OrchestrationProposedPlan).pipe(
@@ -1640,14 +1622,6 @@ const ThreadPromptSuggestionRequestCommand = Schema.Struct({
   createdAt: IsoDateTime,
 });
 
-const ThreadPromptSuggestionCompleteCommand = Schema.Struct({
-  type: Schema.Literal("thread.prompt-suggestion.complete"),
-  commandId: CommandId,
-  threadId: ThreadId,
-  sourceTurnId: TurnId,
-  suggestion: Schema.optional(TrimmedNonEmptyString),
-  createdAt: IsoDateTime,
-});
 /**
  * Server-owned compare-and-fire command for a due auto-resume schedule.
  * Stable schedule/message ids make a dispatch safely replayable after a
@@ -1710,7 +1684,6 @@ const InternalOrchestrationCommand = Schema.Union([
   ThreadCheckpointForwardHistoryAbandonCommand,
   ThreadTitleRegenerationCompleteCommand,
   ThreadPromptSuggestionRequestCommand,
-  ThreadPromptSuggestionCompleteCommand,
   ThreadAutoResumeFireCommand,
 ]);
 export type InternalOrchestrationCommand = typeof InternalOrchestrationCommand.Type;
@@ -1759,7 +1732,6 @@ export const OrchestrationEventType = Schema.Literals([
   "thread.turn-diff-completed",
   "thread.activity-appended",
   "thread.prompt-suggestion-requested",
-  "thread.prompt-suggestion-completed",
 ]);
 export type OrchestrationEventType = typeof OrchestrationEventType.Type;
 
@@ -1973,13 +1945,6 @@ export const ThreadPromptSuggestionRequestedPayload = Schema.Struct({
   threadId: ThreadId,
   sourceTurnId: TurnId,
   requestedAt: IsoDateTime,
-});
-
-export const ThreadPromptSuggestionCompletedPayload = Schema.Struct({
-  threadId: ThreadId,
-  sourceTurnId: TurnId,
-  suggestion: Schema.optional(TrimmedNonEmptyString),
-  completedAt: IsoDateTime,
 });
 
 export const ThreadTurnInterruptRequestedPayload = Schema.Struct({
@@ -2302,11 +2267,6 @@ export const OrchestrationEvent = Schema.Union([
     ...EventBaseFields,
     type: Schema.Literal("thread.prompt-suggestion-requested"),
     payload: ThreadPromptSuggestionRequestedPayload,
-  }),
-  Schema.Struct({
-    ...EventBaseFields,
-    type: Schema.Literal("thread.prompt-suggestion-completed"),
-    payload: ThreadPromptSuggestionCompletedPayload,
   }),
 ]);
 export type OrchestrationEvent = typeof OrchestrationEvent.Type;

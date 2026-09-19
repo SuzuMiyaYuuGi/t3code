@@ -1,4 +1,10 @@
-import type { ThreadId, ThreadPromptSuggestion, TurnId } from "@t3tools/contracts";
+import type { ThreadId, TurnId } from "@t3tools/contracts";
+
+/** The suggestion carried by the latest completed turn's settled assistant message. */
+export interface MobilePromptSuggestion {
+  readonly sourceTurnId: TurnId;
+  readonly suggestion: string;
+}
 
 /** Dismissals are keyed by thread so navigating away and back keeps them. */
 export type DismissedPromptSuggestionKey = `${ThreadId}:${TurnId}`;
@@ -18,11 +24,8 @@ export interface MobilePromptSuggestionPresentation {
 }
 
 export function deriveMobilePromptSuggestionPresentation(input: {
-  readonly enabled: boolean;
   readonly threadId: ThreadId;
-  readonly promptSuggestion: ThreadPromptSuggestion | null | undefined;
-  /** Latest completed turn, when the client knows it; a stale suggestion is hidden. */
-  readonly latestCompletedTurnId: TurnId | null | undefined;
+  readonly promptSuggestion: MobilePromptSuggestion | null | undefined;
   readonly dismissedKeys: ReadonlySet<string>;
   readonly draftMessage: string;
   readonly draftAttachmentCount: number;
@@ -34,11 +37,7 @@ export function deriveMobilePromptSuggestionPresentation(input: {
 }): MobilePromptSuggestionPresentation | null {
   const promptSuggestion = input.promptSuggestion;
   if (
-    !input.enabled ||
     !promptSuggestion ||
-    promptSuggestion.status !== "ready" ||
-    (input.latestCompletedTurnId != null &&
-      promptSuggestion.sourceTurnId !== input.latestCompletedTurnId) ||
     input.dismissedKeys.has(
       promptSuggestionDismissalKey(input.threadId, promptSuggestion.sourceTurnId),
     ) ||
@@ -64,10 +63,10 @@ export function deriveMobilePromptSuggestionPresentation(input: {
 export function shouldDismissPromptSuggestionOnDraftChange(input: {
   readonly currentDraft: string;
   readonly nextDraft: string;
-  readonly promptSuggestion: ThreadPromptSuggestion | null | undefined;
+  readonly promptSuggestion: MobilePromptSuggestion | null | undefined;
 }): boolean {
   return (
-    input.promptSuggestion?.status === "ready" &&
+    input.promptSuggestion != null &&
     input.nextDraft !== input.currentDraft &&
     input.nextDraft.length > 0
   );

@@ -858,8 +858,6 @@ function ThreadRouteContent(
         <ThreadDetailScreen
           selectedThread={selectedThreadWithDraftSettings ?? selectedThread}
           promptSuggestion={composer.promptSuggestion}
-          promptSuggestionsEnabled={composer.promptSuggestionsEnabled}
-          latestCompletedTurnId={composer.latestCompletedTurnId}
           contentPresentation={contentPresentation}
           screenTone={connectionTone(routeConnectionState)}
           connectionError={routeConnectionError}

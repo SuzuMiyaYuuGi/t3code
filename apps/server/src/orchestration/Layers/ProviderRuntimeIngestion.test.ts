@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as NodeChildProcess from "node:child_process";
 
 import {
+  type OrchestrationEvent,
   OrchestrationReadModel,
   ProviderDriverKind,
   ProviderRuntimeEvent,
@@ -58,7 +59,10 @@ import * as ThreadPlanProgress from "../ThreadPlanProgress.ts";
 import { ProviderRuntimeIngestionLive } from "./ProviderRuntimeIngestion.ts";
 import { AutoResumeReactor } from "../Services/AutoResumeReactor.ts";
 import { DEFAULT_THREAD_TITLE } from "../threadTitles.ts";
-import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
+import {
+  OrchestrationEngineService,
+  type OrchestrationEngineShape,
+} from "../Services/OrchestrationEngine.ts";
 import { ProviderRuntimeIngestionService } from "../Services/ProviderRuntimeIngestion.ts";
 import { ProjectionSnapshotQuery } from "../Services/ProjectionSnapshotQuery.ts";
 import { ServerConfig } from "../../config.ts";
@@ -233,6 +237,26 @@ async function waitForThread(
     return poll();
   };
   return poll();
+}
+
+function waitForEvents(
+  engine: OrchestrationEngineShape,
+  predicate: (events: ReadonlyArray<OrchestrationEvent>) => boolean,
+  timeoutMs = THREAD_STATE_TIMEOUT_MS,
+): Promise<ReadonlyArray<OrchestrationEvent>> {
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const deadline = (yield* Clock.currentTimeMillis) + timeoutMs;
+      for (;;) {
+        const events = Array.from(yield* Stream.runCollect(engine.readEvents(0)));
+        if (predicate(events)) return events;
+        if ((yield* Clock.currentTimeMillis) >= deadline) {
+          return yield* Effect.die(new Error("Timed out waiting for events"));
+        }
+        yield* Effect.yieldNow;
+      }
+    }),
+  );
 }
 
 describe("ProviderRuntimeIngestion", () => {
@@ -3577,21 +3601,16 @@ describe("ProviderRuntimeIngestion", () => {
       },
     });
 
-    const completedThread = await waitForThread(
+    await waitForThread(
       harness.readModel,
       (thread) =>
         thread.session?.status === "ready" &&
         thread.session?.activeTurnId === null &&
-        thread.promptSuggestion?.status === "generating" &&
         thread.messages.some(
           (message: ProviderRuntimeTestMessage) =>
             message.id === "assistant:item-complete-dedup" && !message.streaming,
         ),
     );
-    expect(
-      completedThread.messages.find((message) => message.id === "assistant:item-complete-dedup")
-        ?.streaming,
-    ).toBe(false);
 
     const events = await Effect.runPromise(
       Stream.runCollect(harness.engine.readEvents(0)).pipe(
@@ -3608,20 +3627,87 @@ describe("ProviderRuntimeIngestion", () => {
       );
     });
     expect(completionEvents).toHaveLength(1);
-    const assistantFinalizationIndex = events.findIndex(
-      (event) =>
-        event.type === "thread.message-sent" &&
-        event.payload.messageId === "assistant:item-complete-dedup" &&
-        event.payload.streaming === false,
-    );
-    const suggestionRequestIndex = events.findIndex(
-      (event) =>
-        event.type === "thread.prompt-suggestion-requested" &&
-        event.payload.sourceTurnId === "turn-complete-dedup",
-    );
-    expect(assistantFinalizationIndex).toBeGreaterThanOrEqual(0);
-    expect(suggestionRequestIndex).toBeGreaterThan(assistantFinalizationIndex);
   });
+
+  it.each([
+    ["cursor", true],
+    ["codex", false],
+  ])(
+    "requests a fallback prompt suggestion after a %s turn: %s",
+    async (providerName, expectsRequest) => {
+      const harness = await createHarness();
+      const now = "2026-01-01T00:00:00.000Z";
+      const provider = ProviderDriverKind.make(providerName);
+      const turnId = asTurnId(`turn-suggestion-${providerName}`);
+      const itemId = asItemId(`item-suggestion-${providerName}`);
+
+      harness.emit({
+        type: "turn.started",
+        eventId: asEventId(`evt-turn-started-suggestion-${providerName}`),
+        provider,
+        createdAt: now,
+        threadId: asThreadId("thread-1"),
+        turnId,
+      });
+      await waitForThread(
+        harness.readModel,
+        (thread) => thread.session?.status === "running" && thread.session?.activeTurnId === turnId,
+      );
+      harness.emit({
+        type: "content.delta",
+        eventId: asEventId(`evt-delta-suggestion-${providerName}`),
+        provider,
+        createdAt: now,
+        threadId: asThreadId("thread-1"),
+        turnId,
+        itemId,
+        payload: { streamKind: "assistant_text", delta: "done" },
+      });
+      harness.emit({
+        type: "turn.completed",
+        eventId: asEventId(`evt-turn-completed-suggestion-${providerName}`),
+        provider,
+        createdAt: now,
+        threadId: asThreadId("thread-1"),
+        turnId,
+        payload: { state: "completed" },
+      });
+      await waitForThread(
+        harness.readModel,
+        (thread) =>
+          thread.session?.status === "ready" &&
+          thread.session?.activeTurnId === null &&
+          thread.messages.some(
+            (message: ProviderRuntimeTestMessage) =>
+              message.id === `assistant:${itemId}` && !message.streaming,
+          ),
+      );
+
+      // The request is dispatched after the completion projects, so poll for it.
+      const events = await waitForEvents(harness.engine, (collected) =>
+        expectsRequest
+          ? collected.some((event) => event.type === "thread.prompt-suggestion-requested")
+          : true,
+      );
+      const finalizationIndex = events.findIndex(
+        (event) =>
+          event.type === "thread.message-sent" &&
+          event.payload.messageId === `assistant:${itemId}` &&
+          event.payload.streaming === false,
+      );
+      const requestIndex = events.findIndex(
+        (event) =>
+          event.type === "thread.prompt-suggestion-requested" &&
+          event.payload.sourceTurnId === turnId,
+      );
+      expect(finalizationIndex).toBeGreaterThanOrEqual(0);
+      if (expectsRequest) {
+        expect(requestIndex).toBeGreaterThan(finalizationIndex);
+      } else {
+        expect(requestIndex).toBe(-1);
+      }
+    },
+  );
 
   it("maps canonical request events into approval activities with requestKind", async () => {
     const harness = await createHarness();

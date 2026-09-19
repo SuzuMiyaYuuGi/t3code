@@ -821,6 +821,8 @@ export function useThreadOutboxDrain(): void {
           modelSelection: sendSettings.modelSelection,
           runtimeMode: sendSettings.runtimeMode,
           interactionMode: sendSettings.interactionMode,
+          // Mobile has no prompt-suggestion toggle; it is always on.
+          promptSuggestion: { enabled: true },
           createdAt: queuedMessage.createdAt,
         },
       });

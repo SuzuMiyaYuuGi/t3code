@@ -414,18 +414,18 @@ describe("ClientSettings proactive panels", () => {
 });
 
 describe("ClientSettings prompt suggestions", () => {
-  it("defaults to disabled and keeps the preference in the client settings", () => {
-    expect(decodeClientSettings({}).enablePromptSuggestion).toBe(false);
+  it("defaults to enabled and keeps the preference in the client settings", () => {
+    expect(decodeClientSettings({}).enablePromptSuggestion).toBe(true);
     expect(decodeClientSettings({}).promptSuggestionInstructions).toBe("");
 
     const settings = decodeClientSettings({
-      enablePromptSuggestion: true,
+      enablePromptSuggestion: false,
       promptSuggestionInstructions: " Suggest a focused next step. ",
     });
-    expect(settings.enablePromptSuggestion).toBe(true);
+    expect(settings.enablePromptSuggestion).toBe(false);
     expect(settings.promptSuggestionInstructions).toBe("Suggest a focused next step.");
     expect(encodeClientSettings(settings)).toMatchObject({
-      enablePromptSuggestion: true,
+      enablePromptSuggestion: false,
       promptSuggestionInstructions: "Suggest a focused next step.",
     });
   });
@@ -681,13 +681,6 @@ describe("ServerSettings.providerInstances (slice-2 invariant)", () => {
       model: "gpt-5.6-luna",
       options: [{ id: "reasoningEffort", value: "low" }],
     });
-  });
-
-  it("enables prompt suggestions by default and accepts an explicit patch", () => {
-    expect(DEFAULT_SERVER_SETTINGS.enablePromptSuggestions).toBe(true);
-    expect(
-      decodeServerSettingsPatch({ enablePromptSuggestions: false }).enablePromptSuggestions,
-    ).toBe(false);
   });
 
   it("defaults to an empty record so legacy configs without the key still decode", () => {

@@ -12,19 +12,11 @@ const threadId = ThreadId.make("thread-a");
 const otherThreadId = ThreadId.make("thread-b");
 const sourceTurnId = TurnId.make("turn-1");
 const thaiSuggestion = "ตรวจสอบผลทดสอบทั้งหมด แล้วแก้ไขกรณีที่ยังล้มเหลว";
-const readySuggestion = {
-  status: "ready" as const,
-  sourceTurnId,
-  suggestion: thaiSuggestion,
-  requestedAt: "2026-08-21T10:00:00.000Z",
-  generatedAt: "2026-08-21T10:00:01.000Z",
-};
+const readySuggestion = { sourceTurnId, suggestion: thaiSuggestion };
 
 const visibleInput = {
-  enabled: true,
   threadId,
   promptSuggestion: readySuggestion,
-  latestCompletedTurnId: sourceTurnId,
   dismissedKeys: new Set<string>(),
   draftMessage: "",
   draftAttachmentCount: 0,
@@ -69,34 +61,6 @@ describe("deriveMobilePromptSuggestionPresentation", () => {
     expect(deriveMobilePromptSuggestionPresentation({ ...visibleInput, ...override })).toBeNull();
   });
 
-  it("does not reserve space while generation is in progress", () => {
-    expect(
-      deriveMobilePromptSuggestionPresentation({
-        ...visibleInput,
-        promptSuggestion: {
-          status: "generating",
-          sourceTurnId,
-          requestedAt: "2026-08-21T10:00:00.000Z",
-        },
-      }),
-    ).toBeNull();
-  });
-
-  it("hides everything when the global setting is off", () => {
-    expect(
-      deriveMobilePromptSuggestionPresentation({ ...visibleInput, enabled: false }),
-    ).toBeNull();
-  });
-
-  it("hides a suggestion whose source turn is no longer the latest completed turn", () => {
-    expect(
-      deriveMobilePromptSuggestionPresentation({
-        ...visibleInput,
-        latestCompletedTurnId: TurnId.make("turn-9"),
-      }),
-    ).toBeNull();
-  });
-
   it("keeps a dismissed source turn hidden but shows a newer live suggestion", () => {
     const dismissedKeys = new Set([promptSuggestionDismissalKey(threadId, sourceTurnId)]);
     expect(deriveMobilePromptSuggestionPresentation({ ...visibleInput, dismissedKeys })).toBeNull();
@@ -106,7 +70,6 @@ describe("deriveMobilePromptSuggestionPresentation", () => {
       deriveMobilePromptSuggestionPresentation({
         ...visibleInput,
         dismissedKeys,
-        latestCompletedTurnId: nextTurnId,
         promptSuggestion: { ...readySuggestion, sourceTurnId: nextTurnId },
       })?.sourceTurnId,
     ).toBe(nextTurnId);
@@ -140,7 +103,7 @@ describe("shouldDismissPromptSuggestionOnDraftChange", () => {
     ).toBe(true);
   });
 
-  it("does not dismiss for a no-op, cleared draft, or generating state", () => {
+  it("does not dismiss for a no-op, cleared draft, or missing suggestion", () => {
     expect(
       shouldDismissPromptSuggestionOnDraftChange({
         currentDraft: "",
@@ -159,11 +122,7 @@ describe("shouldDismissPromptSuggestionOnDraftChange", () => {
       shouldDismissPromptSuggestionOnDraftChange({
         currentDraft: "",
         nextDraft: "x",
-        promptSuggestion: {
-          status: "generating",
-          sourceTurnId,
-          requestedAt: "2026-08-21T10:00:00.000Z",
-        },
+        promptSuggestion: null,
       }),
     ).toBe(false);
   });

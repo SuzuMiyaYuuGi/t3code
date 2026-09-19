@@ -66,6 +66,8 @@ export function buildProjectThreadStartTurnInput(spec: ProjectThreadStartTurnSpe
     titleSeed: title,
     runtimeMode: spec.runtimeMode,
     interactionMode: spec.interactionMode,
+    // Mobile has no prompt-suggestion toggle; it is always on.
+    promptSuggestion: { enabled: true },
     bootstrap: {
       createThread: {
         projectId: spec.projectId,

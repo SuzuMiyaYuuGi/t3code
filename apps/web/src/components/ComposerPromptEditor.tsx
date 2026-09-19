@@ -14,7 +14,6 @@ import {
 import type { TerminalContextDraft } from "../lib/terminalContext";
 import { INLINE_TERMINAL_CONTEXT_PLACEHOLDER } from "../lib/terminalContext";
 import { ComposerPendingTerminalContextChip } from "./chat/ComposerPendingTerminalContexts";
-import { ComposerPromptSuggestion } from "./chat/ComposerPromptSuggestion";
 import {
   COMPOSER_CONTEXT_CLIPBOARD_MIME,
   encodeComposerContextClipboardHtml,
@@ -952,8 +951,6 @@ interface ComposerPromptEditorProps {
   skills: ReadonlyArray<ServerProviderSkill>;
   disabled: boolean;
   placeholder: string;
-  promptSuggestion?: string | undefined;
-  onAcceptPromptSuggestion?: (() => boolean) | undefined;
   onRemoveTerminalContext?: ((contextId: string) => void) | undefined;
   ghostText?: string | null;
   containerClassName?: string;
@@ -1721,8 +1718,6 @@ function ComposerPromptEditorInner({
   disabled,
   placeholder,
   terminalContexts,
-  promptSuggestion,
-  onAcceptPromptSuggestion,
   onRemoveTerminalContext,
   ghostText,
   containerClassName,
@@ -2150,12 +2145,7 @@ function ComposerPromptEditorInner({
                 />
               }
               placeholder={
-                promptSuggestion && onAcceptPromptSuggestion ? (
-                  <ComposerPromptSuggestion
-                    suggestion={promptSuggestion}
-                    onAccept={onAcceptPromptSuggestion}
-                  />
-                ) : contextRecords.size > 0 ? null : (
+                contextRecords.size > 0 ? null : (
                   <div
                     className={cn(
                       "pointer-events-none absolute inset-0 leading-relaxed text-placeholder/75",
@@ -2211,8 +2201,6 @@ export function ComposerPromptEditor({
   disabled,
   placeholder,
   terminalContexts,
-  promptSuggestion,
-  onAcceptPromptSuggestion,
   onRemoveTerminalContext,
   ghostText,
   containerClassName,
@@ -2267,8 +2255,6 @@ export function ComposerPromptEditor({
           skills={skills}
           disabled={disabled}
           placeholder={placeholder}
-          {...(promptSuggestion !== undefined ? { promptSuggestion } : {})}
-          {...(onAcceptPromptSuggestion ? { onAcceptPromptSuggestion } : {})}
           {...(terminalContexts !== undefined ? { terminalContexts } : {})}
           {...(onRemoveTerminalContext ? { onRemoveTerminalContext } : {})}
           {...(ghostText === undefined ? {} : { ghostText })}

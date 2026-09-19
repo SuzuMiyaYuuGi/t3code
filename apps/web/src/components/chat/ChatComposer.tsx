@@ -1553,12 +1553,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   attachmentTargetKeyRef.current = attachmentTargetKey;
   const questionPreparations = useQuestionAttachmentPreparation((state) => state.counts);
   const prompt = composerDraft.prompt;
-  const visiblePromptSuggestion =
-    settings.enablePromptSuggestions &&
-    prompt.length === 0 &&
-    activeThread?.promptSuggestion?.status === "ready"
-      ? activeThread.promptSuggestion
-      : null;
   const composerImages = attachmentDraft.images;
   const composerFiles = attachmentDraft.files;
   // A question answer has no chips: its files live in the question draft and show in the
@@ -3543,10 +3537,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       setPrompt,
     ],
   );
-  const acceptPromptSuggestion = useCallback(() => {
-    if (!visiblePromptSuggestion || promptRef.current.length > 0) return false;
-    return applyPromptReplacement(0, 0, visiblePromptSuggestion.suggestion, { expectedText: "" });
-  }, [applyPromptReplacement, visiblePromptSuggestion]);
 
   const readComposerSnapshot = useCallback((): {
     value: string;
@@ -6722,8 +6712,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     buildContextClipboardFragment={buildContextClipboardFragment}
                     importContextFragment={importContextFragment}
                     terminalContexts={composerTerminalContexts}
-                    promptSuggestion={visiblePromptSuggestion?.suggestion}
-                    onAcceptPromptSuggestion={acceptPromptSuggestion}
                     onRemoveTerminalContext={removeComposerTerminalContextFromDraft}
                     skills={selectedProviderSkills}
                     ghostText={promptSuggestion.ghostText}

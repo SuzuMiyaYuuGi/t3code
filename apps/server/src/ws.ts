@@ -331,8 +331,6 @@ export function isThreadDetailEvent(event: OrchestrationEvent): event is Extract
       | "thread.message-sent"
       | "thread.proposed-plan-upserted"
       | "thread.activity-appended"
-      | "thread.prompt-suggestion-requested"
-      | "thread.prompt-suggestion-completed"
       | "thread.turn-diff-completed"
       | "thread.checkpoint-navigation-requested"
       | "thread.checkpoint-navigation-completed"
@@ -346,8 +344,6 @@ export function isThreadDetailEvent(event: OrchestrationEvent): event is Extract
     event.type === "thread.message-sent" ||
     event.type === "thread.proposed-plan-upserted" ||
     event.type === "thread.activity-appended" ||
-    event.type === "thread.prompt-suggestion-requested" ||
-    event.type === "thread.prompt-suggestion-completed" ||
     event.type === "thread.turn-diff-completed" ||
     event.type === "thread.checkpoint-navigation-requested" ||
     event.type === "thread.checkpoint-navigation-completed" ||

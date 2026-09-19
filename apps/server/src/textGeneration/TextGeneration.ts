@@ -77,6 +77,8 @@ export interface PromptSuggestionGenerationInput {
   cwd: string;
   /** Recent USER/ASSISTANT transcript. Providers receive at most the bounded prompt context. */
   conversation: string;
+  /** Extra user guidance for the suggestion (client `promptSuggestionInstructions`). */
+  instructions?: string;
   /** What model and provider to use for generation. */
   modelSelection: ModelSelection;
 }

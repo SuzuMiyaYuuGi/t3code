@@ -492,7 +492,6 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
           pinOrderKey: "gm",
           activeOrderKey: "hq",
           titleRegeneration: null,
-          promptSuggestion: null,
           deletedAt: null,
           messages: [
             {

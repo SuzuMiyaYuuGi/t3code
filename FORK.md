@@ -561,17 +561,35 @@ The sidebar can filter threads by provider, active state, and archive state with
 
 **Last updated:** 2026-09-07
 
-### DL034 — Provider-neutral next-prompt suggestions
+### DL034 — Prompt suggestions: agent-authored, with a text-generation fallback
 
-After an eligible completed turn, the server asks the configured text-generation provider for one short next prompt. Web and mobile show it only in an empty, unblocked composer; accepting it fills the draft without sending, and typing dismisses it for that turn. The feature supports every text-generation adapter and can be disabled in settings.
+The client setting `enablePromptSuggestion` (default on) controls prompt suggestions for
+the submitting client and travels with each turn request; `promptSuggestionInstructions`
+appends guidance. Codex and Claude receive Type-Delta's in-turn instruction and end their
+reply with a tagged one-line proposal, which `ProviderRuntimeIngestion` strips and carries as
+`suggestion` on the assistant message (migration `062`). For Cursor, Grok, OpenCode, and
+Antigravity — providers with no in-turn instruction — ingestion dispatches
+`thread.prompt-suggestion.request` after a settled top-level turn; `ProviderCommandReactor`
+remembers the client preference from the turn start, asks the text-generation provider once
+(with the same instructions), and re-completes the turn's assistant message with the result.
+Both paths land in the same message-level `suggestion`, so the web ghost text (Tab accepts,
+typing dismisses) and the mobile suggestion card read one source. Mobile has no toggle and
+always requests suggestions. The former thread-level projection, `enablePromptSuggestions`
+server setting, `ComposerPromptSuggestion` component, and `prompt-suggestion-completed`
+event were removed; migrations `063`/`064` remain so deployed databases keep migrating.
 
-The prompt-suggestion projection uses idempotent migration `063`, with reconciliation migration `064` covering deployed databases that recorded a conflicting fork slot `058`.
+**Implementation evidence:** `packages/shared/src/promptSuggestion.ts`,
+`packages/contracts/src/{settings,orchestration}.ts`,
+`apps/server/src/orchestration/Layers/{ProviderRuntimeIngestion,ProviderCommandReactor}.ts`,
+`apps/server/src/textGeneration/TextGenerationPrompts.ts`,
+`apps/web/src/components/chat/usePromptSuggestion.ts`, `apps/web/src/components/ComposerPromptEditor.tsx`,
+`apps/mobile/src/features/threads/promptSuggestionPresentation.ts`, and
+`apps/mobile/src/state/use-thread-composer-state.ts`.
 
-**Implementation evidence:** `apps/server/src/textGeneration/`, `apps/server/src/orchestration/`, `apps/server/src/persistence/Migrations/063_ProjectionThreadPromptSuggestions.ts`, `apps/server/src/persistence/Migrations/064_ReconcileMigration058History.ts`, `apps/web/src/components/chat/`, `apps/mobile/src/features/threads/`, and `packages/contracts/src/orchestration.ts`.
+**Recorded validation:** focused ingestion, reactor, projector, contracts, web composer, and mobile
+presentation tests; `vp run typecheck`.
 
-**Recorded validation:** focused prompt-generation, orchestration, migration, web, and mobile tests, `vp check`, and `vp run typecheck`.
-
-**Last updated:** 2026-09-07
+**Last updated:** 2026-09-20
 
 ### DL035 — Model search within the selected group
 
@@ -583,40 +601,6 @@ search, and switching groups preserves the query. Provider and continuation rest
 `ModelPickerSidebar.tsx`, and `ModelPickerContent.test.ts`.
 
 **Last updated:** 2026-09-07
-
-### DL034 — Prompt suggestion ghost text from the agent's own turn
-
-When the client setting `enablePromptSuggestion` is on (default off), Codex and Claude sessions
-receive a standing instruction to end each reply with a tagged one-line proposal for the user's
-next prompt. The agent writes it from its real context (repository instructions, memory, and the
-conversation so far); no separate model call, provider session, or transcript summary is made.
-`ProviderRuntimeIngestion` withholds any partial or open tag from streamed and buffered deltas,
-strips every tagged block at completion, and carries the sanitized text as `suggestion` on the
-assistant message through the decider, projector, client reducer, and SQLite projection
-(migration `062`). The web composer shows it as ghost text once the thread is idle and the
-composer is empty; Tab accepts it, typing dismisses it for that message, and a new message or
-thread resets it. Cursor, Grok, OpenCode, and Antigravity receive no instruction. Mobile has no
-toggle or ghost text. An optional `promptSuggestionInstructions` setting appends extra guidance to
-the built-in instruction. Both settings live under Settings → General → Prompt suggestion.
-They persist on the client and travel with turn requests to local or remote environments;
-server settings do not control them. Codex applies the submitting client's preference per
-turn. Claude pins the preference and instructions at its first session start in a thread,
-preserving them across session recovery and restarts. Each viewing client independently
-controls whether suggestions appear in its composer. See [prompt suggestions](docs/user/composer.md#prompt-suggestions).
-
-**Implementation evidence:** `packages/shared/src/promptSuggestion.ts`,
-`packages/contracts/src/{settings,orchestration,provider}.ts`,
-`apps/server/src/provider/Layers/{ProviderService,CodexSessionRuntime,ClaudeAdapter}.ts`,
-`apps/server/src/provider/CodexDeveloperInstructions.ts`,
-`apps/server/src/orchestration/Layers/ProviderRuntimeIngestion.ts`,
-`apps/server/src/orchestration/{decider,projector}.ts`,
-`apps/server/src/persistence/Migrations/062_ProjectionThreadMessageSuggestions.ts`,
-`packages/client-runtime/src/state/threadReducer.ts`,
-`apps/web/src/promptSuggestion.logic.ts`, `apps/web/src/components/chat/usePromptSuggestion.ts`,
-`apps/web/src/components/chat/ChatComposer.tsx`, `apps/web/src/components/ComposerPromptEditor.tsx`,
-and `apps/web/src/components/settings/SettingsPanels.tsx`.
-
-**Last updated:** 2026-09-16
 
 ## Merge History
 

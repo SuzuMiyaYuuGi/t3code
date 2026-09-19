@@ -327,6 +327,7 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
 
 export interface PromptSuggestionPromptInput {
   conversation: string;
+  instructions?: string | undefined;
 }
 
 const PROMPT_SUGGESTION_CONTEXT_LIMIT = 12_000;
@@ -406,6 +407,9 @@ export function buildPromptSuggestionPrompt(input: PromptSuggestionPromptInput) 
     "- Write as the user, not as the assistant.",
     "- Keep it concise: one message, at most 240 characters.",
     "- Return null when the conversation is awaiting the user's private information, a choice only they can make, or no useful follow-up is evident.",
+    ...(input.instructions?.trim()
+      ? ["", "Additional guidance for the suggestion:", input.instructions.trim()]
+      : []),
     "",
     "Recent conversation:",
     limitPromptSuggestionConversation(input.conversation),

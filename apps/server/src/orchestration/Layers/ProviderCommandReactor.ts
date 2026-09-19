@@ -167,24 +167,6 @@ export function formatPromptSuggestionConversation(
   return result;
 }
 
-export function collectInterruptedPromptSuggestionWork(
-  threads: ReadonlyArray<{
-    readonly id: ThreadId;
-    readonly deletedAt?: string | null | undefined;
-    readonly promptSuggestion?:
-      | { readonly status: "generating"; readonly sourceTurnId: TurnId }
-      | { readonly status: "ready"; readonly sourceTurnId: TurnId }
-      | null
-      | undefined;
-  }>,
-): ReadonlyArray<PromptSuggestionWork> {
-  return threads.flatMap((thread) =>
-    thread.deletedAt == null && thread.promptSuggestion?.status === "generating"
-      ? [{ threadId: thread.id, sourceTurnId: thread.promptSuggestion.sourceTurnId }]
-      : [],
-  );
-}
-
 type ThreadTitleMessage = {
   readonly role: "user" | "assistant" | "system";
   readonly text: string;
@@ -435,6 +417,9 @@ const make = Effect.gen(function* () {
     );
 
   const threadModelSelections = new Map<string, ModelSelection>();
+  // Client prompt-suggestion preference from the thread's latest turn start.
+  // ponytail: in-memory only; after a restart the fallback waits for the next turn.
+  const threadPromptSuggestionPreferences = new Map<string, PromptSuggestionPreference>();
   const preparedProviderMutationThreads = new Set<string>();
   const providerTurnDispatchSemaphores = new Map<string, Semaphore.Semaphore>();
 
@@ -1083,6 +1068,10 @@ const make = Effect.gen(function* () {
     if (input.modelSelection !== undefined) {
       threadModelSelections.set(input.threadId, input.modelSelection);
     }
+    threadPromptSuggestionPreferences.set(
+      input.threadId,
+      input.promptSuggestion ?? { enabled: false },
+    );
     const normalizedInput = toNonEmptyProviderInput(input.messageText);
     const normalizedAttachments = input.attachments ?? [];
     const activeSession = yield* providerService
@@ -1505,34 +1494,19 @@ const make = Effect.gen(function* () {
     processThreadTitleRegenerationSafely,
   );
 
-  const completePromptSuggestion = Effect.fn("completePromptSuggestion")(function* (
-    work: PromptSuggestionWork,
-    suggestion?: string,
-  ) {
-    yield* orchestrationEngine.dispatch({
-      type: "thread.prompt-suggestion.complete",
-      commandId: yield* serverCommandId("prompt-suggestion-complete"),
-      threadId: work.threadId,
-      sourceTurnId: work.sourceTurnId,
-      ...(suggestion !== undefined ? { suggestion } : {}),
-      createdAt: DateTime.formatIso(yield* DateTime.now),
-    });
-  });
+  // Fallback for providers that get no in-turn suggestion instruction: ask the
+  // text-generation provider once and attach the result to the turn's settled
+  // assistant message, the same field the agent-authored suggestion uses.
   const processPromptSuggestion = Effect.fn("processPromptSuggestion")(function* (
     work: PromptSuggestionWork,
   ) {
+    const preference = threadPromptSuggestionPreferences.get(work.threadId);
+    if (!preference?.enabled) return;
     const thread = yield* resolveThreadDetail(work.threadId);
-    if (
-      !thread ||
-      thread.promptSuggestion?.status !== "generating" ||
-      thread.promptSuggestion.sourceTurnId !== work.sourceTurnId
-    ) {
-      return;
-    }
+    if (!thread) return;
     const attention = yield* projectionSnapshotQuery
       .getThreadShellById(work.threadId)
       .pipe(Effect.map(Option.getOrUndefined));
-    const settings = yield* serverSettingsService.getSettings;
     const sourceTurnIsCurrentAndSettled =
       thread.latestTurn?.turnId === work.sourceTurnId &&
       thread.latestTurn.state === "completed" &&
@@ -1541,9 +1515,20 @@ const make = Effect.gen(function* () {
     const hasActionablePlan = thread.proposedPlans.some(
       (plan) => plan.turnId === work.sourceTurnId && plan.implementedAt === null,
     );
+    const message = thread.messages.findLast(
+      (entry) =>
+        entry.role === "assistant" &&
+        entry.turnId === work.sourceTurnId &&
+        entry.subagentId === undefined &&
+        !entry.streaming &&
+        entry.text.trim().length > 0,
+    );
     const conversation = formatPromptSuggestionConversation(thread.messages);
+    const userMessageCount = (messages: typeof thread.messages) =>
+      messages.filter((entry) => entry.role === "user").length;
     if (
-      !settings.enablePromptSuggestions ||
+      !message ||
+      message.suggestion !== undefined ||
       !sourceTurnIsCurrentAndSettled ||
       attention === undefined ||
       attention.hasPendingApprovals ||
@@ -1551,9 +1536,9 @@ const make = Effect.gen(function* () {
       hasActionablePlan ||
       conversation.length === 0
     ) {
-      yield* completePromptSuggestion(work);
       return;
     }
+    const settings = yield* serverSettingsService.getSettings;
     const project = yield* resolveProject(thread.projectId);
     const cwd =
       resolveThreadWorkspaceCwd({ thread, projects: project ? [project] : [] }) ?? process.cwd();
@@ -1561,33 +1546,37 @@ const make = Effect.gen(function* () {
       .generatePromptSuggestion({
         cwd,
         conversation,
+        ...(preference.instructions ? { instructions: preference.instructions } : {}),
         modelSelection: settings.textGenerationModelSelection,
       })
       .pipe(Effect.timeoutOption(PROMPT_SUGGESTION_GENERATION_TIMEOUT));
+    const suggestion = Option.isSome(generated) ? generated.value.suggestion : null;
+    if (!suggestion) return;
+    // Anything that arrived meanwhile (a new user message, a retry, a pending
+    // request) makes this result stale.
     const latest = yield* resolveThreadDetail(work.threadId);
     const latestAttention = yield* projectionSnapshotQuery
       .getThreadShellById(work.threadId)
       .pipe(Effect.map(Option.getOrUndefined));
-    const requestIsStillCorrelated =
-      latest?.promptSuggestion?.status === "generating" &&
-      latest.promptSuggestion.sourceTurnId === work.sourceTurnId;
-    if (!latest || !requestIsStillCorrelated) {
-      return;
-    }
     if (
-      latest.latestTurn?.turnId !== work.sourceTurnId ||
+      latest?.latestTurn?.turnId !== work.sourceTurnId ||
       latest.latestTurn.state !== "completed" ||
+      userMessageCount(latest.messages) !== userMessageCount(thread.messages) ||
       latestAttention === undefined ||
       latestAttention.hasPendingApprovals ||
-      latestAttention.hasPendingUserInput ||
-      Option.isNone(generated)
+      latestAttention.hasPendingUserInput
     ) {
-      // A newer turn/request or timeout makes this result stale. Correlated
-      // completion clears only this request and cannot erase a newer one.
-      yield* completePromptSuggestion(work);
       return;
     }
-    yield* completePromptSuggestion(work, generated.value.suggestion ?? undefined);
+    yield* orchestrationEngine.dispatch({
+      type: "thread.message.assistant.complete",
+      commandId: yield* serverCommandId("prompt-suggestion-complete"),
+      threadId: work.threadId,
+      messageId: message.id,
+      turnId: work.sourceTurnId,
+      suggestion,
+      createdAt: DateTime.formatIso(yield* DateTime.now),
+    });
   });
   const processPromptSuggestionSafely = Effect.fn("processPromptSuggestionSafely")(function* (
     work: PromptSuggestionWork,
@@ -1599,7 +1588,7 @@ const make = Effect.gen(function* () {
           threadId: work.threadId,
           sourceTurnId: work.sourceTurnId,
           cause: Cause.pretty(cause),
-        }).pipe(Effect.andThen(completePromptSuggestion(work).pipe(Effect.ignore)));
+        });
       }),
     );
   });
@@ -2382,10 +2371,6 @@ const make = Effect.gen(function* () {
         mutationCoordinator.cancelProviderMutation(threadId),
       ).pipe(Effect.asVoid),
     );
-    // Subscribe first: events published while the recovery snapshot is read
-    // remain buffered in this subscription. Recovery and live duplicates are
-    // harmless because prompt suggestion work is keyed and deduplicated.
-    const liveEventPull = yield* Stream.toPull(orchestrationEngine.streamDomainEvents);
     const interruptedTitleRegenerations = yield* findInterruptedThreadTitleRegenerations().pipe(
       Effect.catchCause((cause) => {
         if (Cause.hasInterruptsOnly(cause)) {
@@ -2396,18 +2381,6 @@ const make = Effect.gen(function* () {
           { cause: Cause.pretty(cause) },
         ).pipe(Effect.as([]));
       }),
-    );
-    const interruptedPromptSuggestions = (yield* projectionSnapshotQuery.getCommandReadModel().pipe(
-      Effect.catchCause((cause) => {
-        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
-        return Effect.logWarning(
-          "provider command reactor failed to find interrupted prompt suggestions",
-          { cause: Cause.pretty(cause) },
-        ).pipe(Effect.as({ threads: [] } as const));
-      }),
-    )).threads;
-    const interruptedPromptSuggestionWork = collectInterruptedPromptSuggestionWork(
-      interruptedPromptSuggestions,
     );
     const processEvent = Effect.fn("processEvent")(function* (event: OrchestrationEvent) {
       if (
@@ -2425,15 +2398,10 @@ const make = Effect.gen(function* () {
       }
     });
 
-    yield* forkParked(
-      liveEventPull.pipe(
-        Effect.flatMap((events) => Effect.forEach(events, processEvent, { discard: true })),
-        Effect.forever,
-      ),
-    );
-    yield* Effect.forEach(interruptedPromptSuggestionWork, enqueuePromptSuggestion, {
-      discard: true,
-    });
+    // Subscribe before returning, even while event handling waits for server activation.
+    const domainEvents = yield* orchestrationEngine.subscribeDomainEvents;
+    yield* forkParked(Stream.runForEach(domainEvents, processEvent));
+
     // The domain event stream is hot, so work pending before this reactor
     // starts cannot be resumed. Correlated completions only clear the request
     // captured here, leaving any newer request untouched.

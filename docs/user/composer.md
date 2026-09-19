@@ -107,9 +107,9 @@ memory. The action is available only when the provider supports rewind.
 
 ## Prompt suggestions
 
-On web and desktop, enable **Settings → General → Prompt suggestion** to show a
-proposed next message after the agent finishes. Press Tab to accept it, or type
-your own message. Suggestions are optional; the agent may leave one out.
+Prompt suggestions are on by default. **Settings → General → Prompt suggestion**
+shows a proposed next message after the agent finishes. Press Tab to accept it, or
+type your own message. Suggestions are optional; the agent may leave one out.
 
 The toggle and optional suggestion instructions are saved on this client. They
 follow your requests to local and remote environments without changing another
@@ -119,8 +119,10 @@ Codex uses the submitting client's preference for each turn. Claude keeps the
 preference and instructions used when its first session starts in a thread,
 including after reconnecting or restarting the session. Start a new thread to
 change Claude's suggestion behavior. Existing Claude sessions without a saved
-preference default to disabled when recovered. Other providers and the mobile
-app do not currently offer prompt suggestions.
+preference default to disabled when recovered. Cursor, Grok, OpenCode, and
+Antigravity get a suggestion from one extra background request to the text
+generation model after each completed turn. The mobile app always requests
+suggestions and shows them below the composer.
 
 ## Prompt stash
 

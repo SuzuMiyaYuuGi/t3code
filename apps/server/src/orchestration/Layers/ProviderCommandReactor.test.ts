@@ -208,7 +208,6 @@ describe("ProviderCommandReactor", () => {
     readonly unreadableHistory?: boolean;
     readonly titleRegenerationCompletionDispatchFailures?: number;
     readonly titleRegenerationBeforeStart?: "one" | "two";
-    readonly promptSuggestionBeforeStart?: boolean;
     readonly serverActivation?: Effect.Effect<void>;
     readonly beforeReadySessionDispatch?: () => Effect.Effect<void>;
     readonly beforeTurnStartDispatch?: () => Effect.Effect<void>;
@@ -727,17 +726,6 @@ describe("ProviderCommandReactor", () => {
         }),
       );
     }
-    if (input?.promptSuggestionBeforeStart === true) {
-      await Effect.runPromise(
-        engine.dispatch({
-          type: "thread.prompt-suggestion.request",
-          commandId: CommandId.make("cmd-prompt-suggestion-before-reactor-start"),
-          threadId: ThreadId.make("thread-1"),
-          sourceTurnId: TurnId.make("turn-before-reactor-start"),
-          createdAt: now,
-        }),
-      );
-    }
 
     scope = await Effect.runPromise(Scope.make("sequential"));
     await Effect.runPromise(
@@ -797,7 +785,25 @@ describe("ProviderCommandReactor", () => {
     harness: Awaited<ReturnType<typeof createHarness>>,
     turnId: TurnId,
     now: string,
+    preference: { enabled: boolean; instructions?: string } = { enabled: true },
   ) => {
+    // The client preference travels with the turn start; the reactor remembers it per thread.
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make(`cmd-${turnId}-turn-start`),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make(`user:${turnId}`),
+        role: "user",
+        text: "ช่วยแก้ไขให้หน่อย",
+        attachments: [],
+      },
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      runtimeMode: "approval-required",
+      promptSuggestion: preference,
+      createdAt: now,
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length >= 1);
     await harness.dispatch({
       type: "thread.session.set",
       commandId: CommandId.make(`cmd-${turnId}-running`),
@@ -5193,63 +5199,26 @@ describe("ProviderCommandReactor", () => {
     }),
   );
 
-  it("generates and durably completes a prompt suggestion for a settled source turn", async () => {
+  const findThreadMessage = async (
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    messageId: string,
+  ) =>
+    (await harness.readModel()).threads
+      .find((entry) => entry.id === ThreadId.make("thread-1"))
+      ?.messages.find((message) => message.id === messageId);
+
+  it("attaches a generated fallback suggestion to the settled assistant message", async () => {
     const harness = await createHarness();
     const now = "2026-08-21T00:00:00.000Z";
     const turnId = TurnId.make("turn-prompt-suggestion");
     harness.generatePromptSuggestion.mockReturnValue(
       Effect.succeed({ suggestion: "ตรวจสอบและรันชุดทดสอบทั้งหมด" }),
     );
+    await prepareSettledPromptSuggestionTurn(harness, turnId, now, {
+      enabled: true,
+      instructions: "Keep it short.",
+    });
 
-    await harness.dispatch({
-      type: "thread.session.set",
-      commandId: CommandId.make("cmd-prompt-running"),
-      threadId: ThreadId.make("thread-1"),
-      session: {
-        threadId: ThreadId.make("thread-1"),
-        status: "running",
-        providerName: "codex",
-        providerInstanceId: ProviderInstanceId.make("codex_work"),
-        runtimeMode: "approval-required",
-        activeTurnId: turnId,
-        lastError: null,
-        updatedAt: now,
-      },
-      createdAt: now,
-    });
-    await harness.dispatch({
-      type: "thread.message.assistant.delta",
-      commandId: CommandId.make("cmd-prompt-assistant-delta"),
-      threadId: ThreadId.make("thread-1"),
-      messageId: MessageId.make("assistant:prompt-suggestion"),
-      delta: "แก้ไขเรียบร้อยแล้ว",
-      turnId,
-      createdAt: now,
-    });
-    await harness.dispatch({
-      type: "thread.message.assistant.complete",
-      commandId: CommandId.make("cmd-prompt-assistant-complete"),
-      threadId: ThreadId.make("thread-1"),
-      messageId: MessageId.make("assistant:prompt-suggestion"),
-      turnId,
-      createdAt: now,
-    });
-    await harness.dispatch({
-      type: "thread.session.set",
-      commandId: CommandId.make("cmd-prompt-ready"),
-      threadId: ThreadId.make("thread-1"),
-      session: {
-        threadId: ThreadId.make("thread-1"),
-        status: "ready",
-        providerName: "codex",
-        providerInstanceId: ProviderInstanceId.make("codex_work"),
-        runtimeMode: "approval-required",
-        activeTurnId: null,
-        lastError: null,
-        updatedAt: now,
-      },
-      createdAt: now,
-    });
     await harness.dispatch({
       type: "thread.prompt-suggestion.request",
       commandId: CommandId.make("cmd-prompt-request"),
@@ -5260,50 +5229,38 @@ describe("ProviderCommandReactor", () => {
     await harness.drain();
 
     expect(harness.generatePromptSuggestion).toHaveBeenCalledTimes(1);
+    expect(harness.generatePromptSuggestion.mock.calls[0]?.[0]).toMatchObject({
+      instructions: "Keep it short.",
+    });
     expect(harness.generatePromptSuggestion.mock.calls[0]?.[0].conversation).toContain(
       "แก้ไขเรียบร้อยแล้ว",
     );
-    const thread = (await harness.readModel()).threads.find(
-      (entry) => entry.id === ThreadId.make("thread-1"),
-    );
-    expect(thread?.promptSuggestion).toMatchObject({
-      status: "ready",
-      sourceTurnId: turnId,
+    expect(await findThreadMessage(harness, `assistant:${turnId}`)).toMatchObject({
+      streaming: false,
+      text: "แก้ไขเรียบร้อยแล้ว",
       suggestion: "ตรวจสอบและรันชุดทดสอบทั้งหมด",
     });
   });
 
-  it("clears durable generating state when prompt suggestion generation fails", async () => {
+  it("skips the fallback when the client preference is off", async () => {
     const harness = await createHarness();
     const now = "2026-08-21T00:00:00.000Z";
-    const turnId = TurnId.make("turn-prompt-failure");
-    await prepareSettledPromptSuggestionTurn(harness, turnId, now);
+    const turnId = TurnId.make("turn-prompt-disabled");
+    await prepareSettledPromptSuggestionTurn(harness, turnId, now, { enabled: false });
 
     await harness.dispatch({
       type: "thread.prompt-suggestion.request",
-      commandId: CommandId.make("cmd-prompt-failure-request"),
+      commandId: CommandId.make("cmd-prompt-disabled-request"),
       threadId: ThreadId.make("thread-1"),
       sourceTurnId: turnId,
       createdAt: now,
     });
     await harness.drain();
 
-    expect(harness.generatePromptSuggestion).toHaveBeenCalledTimes(1);
-    const thread = (await harness.readModel()).threads.find(
-      (entry) => entry.id === ThreadId.make("thread-1"),
+    expect(harness.generatePromptSuggestion).not.toHaveBeenCalled();
+    expect(await findThreadMessage(harness, `assistant:${turnId}`)).not.toHaveProperty(
+      "suggestion",
     );
-    expect(thread?.promptSuggestion).toBeNull();
-  });
-
-  it("recovers actual prompt suggestion work that predates reactor startup", async () => {
-    const harness = await createHarness({ promptSuggestionBeforeStart: true });
-
-    await harness.drain();
-
-    const thread = (await harness.readModel()).threads.find(
-      (entry) => entry.id === ThreadId.make("thread-1"),
-    );
-    expect(thread?.promptSuggestion).toBeNull();
   });
 
   it("discards an in-flight result when a pending approval arrives", async () => {
@@ -5344,13 +5301,12 @@ describe("ProviderCommandReactor", () => {
     await harness.runEffect(Deferred.succeed(generated, { suggestion: "stale suggestion" }));
     await harness.drain();
 
-    const thread = (await harness.readModel()).threads.find(
-      (entry) => entry.id === ThreadId.make("thread-1"),
+    expect(await findThreadMessage(harness, `assistant:${turnId}`)).not.toHaveProperty(
+      "suggestion",
     );
-    expect(thread?.promptSuggestion).toBeNull();
   });
 
-  it("clears in-flight generating state when a retry turn starts", async () => {
+  it("discards an in-flight result when a retry turn starts", async () => {
     const generated = Deferred.makeUnsafe<{ suggestion: string | null }>();
     const generationStarted = Deferred.makeUnsafe<void>();
     const harness = await createHarness();
@@ -5388,10 +5344,9 @@ describe("ProviderCommandReactor", () => {
     await harness.runEffect(Deferred.succeed(generated, { suggestion: "stale suggestion" }));
     await harness.drain();
 
-    const thread = (await harness.readModel()).threads.find(
-      (entry) => entry.id === ThreadId.make("thread-1"),
+    expect(await findThreadMessage(harness, `assistant:${turnId}`)).not.toHaveProperty(
+      "suggestion",
     );
-    expect(thread?.promptSuggestion).toBeNull();
   });
   effectIt.effect("stops a ready provider session after automatic settlement", () =>
     Effect.gen(function* () {

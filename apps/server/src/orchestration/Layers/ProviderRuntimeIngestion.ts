@@ -265,25 +265,30 @@ function normalizeProposedPlanMarkdown(planMarkdown: string | undefined): string
   return trimmed;
 }
 
+/** Providers that get the in-turn suggestion instruction; the rest use the text-generation fallback. */
+const IN_TURN_PROMPT_SUGGESTION_PROVIDERS: ReadonlySet<string> = new Set(["codex", "claudeAgent"]);
+
+/**
+ * Whether a settled turn should ask the reactor for a text-generation fallback
+ * suggestion. Only the thread shell is consulted here: the reactor loads the
+ * thread detail and skips turns whose assistant reply already carries one,
+ * has no text, or left an actionable plan.
+ */
 export function shouldRequestPromptSuggestion(input: {
   readonly lifecycleAccepted: boolean;
   readonly completedSuccessfully: boolean;
   readonly isTopLevel: boolean;
-  readonly enabled: boolean;
+  readonly provider: string;
   readonly hasPendingApprovals: boolean;
   readonly hasPendingUserInput: boolean;
-  readonly hasMeaningfulAssistantResult: boolean;
-  readonly hasActionablePlan: boolean;
 }): boolean {
   return (
     input.lifecycleAccepted &&
     input.completedSuccessfully &&
     input.isTopLevel &&
-    input.enabled &&
+    !IN_TURN_PROMPT_SUGGESTION_PROVIDERS.has(input.provider) &&
     !input.hasPendingApprovals &&
-    !input.hasPendingUserInput &&
-    input.hasMeaningfulAssistantResult &&
-    !input.hasActionablePlan
+    !input.hasPendingUserInput
   );
 }
 
@@ -1081,15 +1086,6 @@ const make = Effect.gen(function* () {
         Option.filter(description, (value) => value.length > 0).pipe(Option.getOrUndefined),
       ),
     );
-
-  const resolveThreadDetail = Effect.fn("resolveThreadDetail")(function* (
-    threadId: ThreadId,
-    activityKinds: ReadonlyArray<string> = [],
-  ) {
-    return yield* projectionSnapshotQuery
-      .getThreadDetailById(threadId, { activityKinds })
-      .pipe(Effect.map(Option.getOrUndefined));
-  });
 
   const resolveThreadShell = Effect.fn("resolveThreadShell")(function* (threadId: ThreadId) {
     return yield* projectionSnapshotQuery
@@ -2144,43 +2140,24 @@ const make = Effect.gen(function* () {
             updatedAt: now,
           });
 
-          const settings = yield* serverSettingsService.getSettings;
           const completedSuccessfully =
             event.type === "turn.completed" &&
             normalizeRuntimeTurnState(event.payload.state) === "completed";
           if (
             shouldApplyThreadLifecycle &&
             completedSuccessfully &&
-            event.subagentId === undefined &&
-            settings.enablePromptSuggestions
+            event.subagentId === undefined
           ) {
-            // Reload after all completion/finalization commands above have projected.
-            // Prompt generation never writes a hidden provider turn into this session.
-            const completedThread = yield* resolveThreadDetail(thread.id);
+            // Reload after the completion commands above have projected.
             const completedThreadShell = yield* resolveThreadShell(thread.id);
-            const hasMeaningfulAssistantResult =
-              completedThread?.messages.some(
-                (message) =>
-                  message.role === "assistant" &&
-                  message.turnId === turnId &&
-                  message.subagentId === undefined &&
-                  !message.streaming &&
-                  message.text.trim().length > 0,
-              ) ?? false;
-            const hasActionablePlan =
-              completedThread?.proposedPlans.some(
-                (plan) => plan.turnId === turnId && plan.implementedAt === null,
-              ) ?? false;
             if (
               shouldRequestPromptSuggestion({
                 lifecycleAccepted: shouldApplyThreadLifecycle,
                 completedSuccessfully,
                 isTopLevel: event.subagentId === undefined,
-                enabled: settings.enablePromptSuggestions,
+                provider: event.provider,
                 hasPendingApprovals: completedThreadShell?.hasPendingApprovals ?? true,
                 hasPendingUserInput: completedThreadShell?.hasPendingUserInput ?? true,
-                hasMeaningfulAssistantResult,
-                hasActionablePlan,
               })
             ) {
               yield* orchestrationEngine.dispatch({

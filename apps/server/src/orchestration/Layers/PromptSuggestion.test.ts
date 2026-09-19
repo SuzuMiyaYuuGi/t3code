@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ThreadId, TurnId } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts";
 import * as Duration from "effect/Duration";
 
 import {
-  collectInterruptedPromptSuggestionWork,
   formatPromptSuggestionConversation,
   PROMPT_SUGGESTION_GENERATION_TIMEOUT,
   promptSuggestionWorkerIndex,
@@ -28,37 +27,6 @@ describe("prompt suggestion conversation", () => {
     ]);
     expect(conversation.length).toBeLessThanOrEqual(12_000);
     expect(conversation).toContain("latest-");
-  });
-
-  it("resumes only durable generating requests after restart", () => {
-    expect(
-      collectInterruptedPromptSuggestionWork([
-        {
-          id: ThreadId.make("thread-generating"),
-          promptSuggestion: {
-            status: "generating",
-            sourceTurnId: TurnId.make("turn-generating"),
-          },
-        },
-        {
-          id: ThreadId.make("thread-ready"),
-          promptSuggestion: { status: "ready", sourceTurnId: TurnId.make("turn-ready") },
-        },
-        {
-          id: ThreadId.make("thread-deleted"),
-          deletedAt: "2026-08-21T00:00:00.000Z",
-          promptSuggestion: {
-            status: "generating",
-            sourceTurnId: TurnId.make("turn-deleted"),
-          },
-        },
-      ]),
-    ).toEqual([
-      {
-        threadId: ThreadId.make("thread-generating"),
-        sourceTurnId: TurnId.make("turn-generating"),
-      },
-    ]);
   });
 
   it("bounds generation and shards independent threads across workers", () => {

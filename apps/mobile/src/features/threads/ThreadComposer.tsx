@@ -14,7 +14,6 @@ import {
   type RuntimeMode,
   type ServerConfig as T3ServerConfig,
   type ThreadId,
-  type ThreadPromptSuggestion,
   type TurnId,
   type UsageLimitsReport,
 } from "@t3tools/contracts";
@@ -123,6 +122,7 @@ import {
 } from "./use-thread-settings-sheet-presentation";
 import {
   deriveMobilePromptSuggestionPresentation,
+  type MobilePromptSuggestion,
   promptSuggestionDismissalKey,
   shouldDismissPromptSuggestionOnDraftChange,
 } from "./promptSuggestionPresentation";
@@ -149,9 +149,7 @@ export interface ThreadComposerProps {
   readonly connectionError: string | null;
   readonly environmentLabel: string | null;
   readonly selectedThread: OrchestrationThreadShell;
-  readonly promptSuggestion?: ThreadPromptSuggestion | null;
-  readonly promptSuggestionsEnabled?: boolean;
-  readonly latestCompletedTurnId?: TurnId | null;
+  readonly promptSuggestion?: MobilePromptSuggestion | null;
   readonly hasCompactableConversation: boolean;
   readonly serverConfig: T3ServerConfig | null;
   readonly queueCount: number;
@@ -419,10 +417,8 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
     environmentLabel: props.environmentLabel,
   });
   const promptSuggestionPresentation = deriveMobilePromptSuggestionPresentation({
-    enabled: props.promptSuggestionsEnabled ?? true,
     threadId: props.selectedThread.id,
     promptSuggestion: props.promptSuggestion,
-    latestCompletedTurnId: props.latestCompletedTurnId,
     dismissedKeys: dismissedSuggestionKeys,
     draftMessage: props.draftMessage,
     draftAttachmentCount: props.draftAttachments.length,
@@ -435,7 +431,7 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   const handleChangeDraftMessage = useCallback(
     (value: string) => {
       if (
-        props.promptSuggestion?.status === "ready" &&
+        props.promptSuggestion &&
         shouldDismissPromptSuggestionOnDraftChange({
           currentDraft: props.draftMessage,
           nextDraft: value,
