@@ -602,6 +602,17 @@ search, and switching groups preserves the query. Provider and continuation rest
 
 **Last updated:** 2026-09-07
 
+### DL036 — Slash commands trigger mid-sentence
+
+`/` opens the command and skill menu as a whitespace-delimited token anywhere in the prompt
+(`fix this /rev`), the same rule `$skill` and `@path` already use, instead of only at the start
+of a line. A slash inside a path such as `src/foo` still does not trigger.
+
+**Implementation evidence:** `apps/web/src/composer-logic.ts` (`detectComposerTrigger`) and
+`composer-logic.test.ts`.
+
+**Last updated:** 2026-09-20
+
 ## Merge History
 
 This is an append-only historical decision record. It provides context for integrations but never, by itself, establishes an ongoing fork divergence; use the current Divergence Log for that determination.

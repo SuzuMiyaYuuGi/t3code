@@ -188,6 +188,18 @@ describe("detectComposerTrigger", () => {
     });
   });
 
+  it("detects a slash command token mid-sentence but not inside a path", () => {
+    const text = "แก้ไขพร้อมใช้สกิล /rev";
+    expect(detectComposerTrigger(text, text.length)).toEqual({
+      kind: "slash-command",
+      query: "rev",
+      rangeStart: "แก้ไขพร้อมใช้สกิล ".length,
+      rangeEnd: text.length,
+    });
+    const path = "look at src/comp";
+    expect(detectComposerTrigger(path, path.length)).toBeNull();
+  });
+
   it("detects $skill trigger at cursor", () => {
     const text = "Use $gh-fi";
     const trigger = detectComposerTrigger(text, text.length);
