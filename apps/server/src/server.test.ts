@@ -54,6 +54,8 @@ import {
 } from "@t3tools/shared/dpop";
 import { RELAY_HEALTH_REQUEST_TYP, RELAY_MINT_REQUEST_TYP } from "@t3tools/shared/relayJwt";
 import * as RelayClient from "@t3tools/shared/relayClient";
+import * as NetAddress from "effect/unstable/net/NetAddress";
+import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 import { assert, it } from "@effect/vitest";
 import { assertFailure, assertInclude, assertTrue } from "@effect/vitest/utils";
 import * as Clock from "effect/Clock";
@@ -117,7 +119,7 @@ import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as OrchestrationEngine from "./orchestration/Services/OrchestrationEngine.ts";
 import * as ThreadCommandDispatcher from "./orchestration/ThreadCommandDispatcher.ts";
 import {
-  OrchestrationListenerCallbackError,
+  OrchestrationCommandInvariantError,
   OrchestrationThreadSettleBlockedError,
 } from "./orchestration/Errors.ts";
 import * as ProjectionSnapshotQuery from "./orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -165,6 +167,9 @@ import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
+import * as GitHubCli from "./sourceControl/GitHubCli.ts";
+import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
+import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ManagementApiKeyService from "./auth/ManagementApiKeyService.ts";
@@ -572,7 +577,10 @@ const buildAppUnderTest = (options?: {
       traceMaxFiles: 10,
       otlpTracesUrl: undefined,
       otlpMetricsUrl: undefined,
-      otlpExportIntervalMs: 10_000,
+      otlpLogsUrl: undefined,
+      otlpTracesExport: DEFAULT_SIGNAL_EXPORT,
+      otlpMetricsExport: DEFAULT_SIGNAL_EXPORT,
+      otlpLogsExport: DEFAULT_SIGNAL_EXPORT,
       otlpServiceName: "t3-server",
       mode: "desktop",
       port: 0,
@@ -907,6 +915,12 @@ const buildAppUnderTest = (options?: {
       ),
     );
 
+    const sourceControlRepositoryServiceLayer = Layer.mock(
+      SourceControlRepositoryService.SourceControlRepositoryService,
+    )({
+      ...options?.layers?.sourceControlRepositoryService,
+    });
+
     const servedRoutesLayer = servedRoutesBaseLayer.pipe(
       Layer.provide(ThreadCommandDispatcher.ThreadCommandDispatcherLive),
       Layer.provide(gitManagerLayer),
@@ -914,11 +928,7 @@ const buildAppUnderTest = (options?: {
       Layer.provide(gitWorkflowLayer),
       Layer.provide(reviewLayer),
       Layer.provide(vcsProvisioningLayer),
-      Layer.provide(
-        Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({
-          ...options?.layers?.sourceControlRepositoryService,
-        }),
-      ),
+      Layer.provide(sourceControlRepositoryServiceLayer),
       Layer.provideMerge(vcsStatusBroadcasterLayer),
       Layer.provide(
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
@@ -1230,6 +1240,12 @@ const buildAppUnderTest = (options?: {
 
     const appLayer = appRuntimeLayer.pipe(
       Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provide(
+        ProjectCloneTracker.layer.pipe(Layer.provide(sourceControlRepositoryServiceLayer)),
+      ),
+      Layer.provide(WorktreeSetupTracker.layer),
+      Layer.provide(GitHubCli.layer),
+      Layer.provide(OtlpSerialization.layerJson),
       Layer.provide(workspaceAndProjectServicesLayer),
       Layer.provideMerge(FetchHttpClient.layer),
       Layer.provide(VcsProcess.layer),
@@ -1258,7 +1274,8 @@ const wsRpcProtocolLayer = (wsUrl: string, onMessage?: (message: string) => void
   const { cookie, url } = parseSessionCookieFromWsUrl(wsUrl);
   const webSocketConstructorLayer = Layer.succeed(
     Socket.WebSocketConstructor,
-    (socketUrl, protocols) => {
+    (socketUrl, options) => {
+      const protocols = typeof options === "string" || Array.isArray(options) ? options : undefined;
       const socket = new NodeSocket.NodeWS.WebSocket(
         socketUrl,
         protocols,
@@ -1321,7 +1338,7 @@ const appendSessionCookieToWsUrl = (url: string, sessionCookieHeader: string) =>
 const getHttpServerUrl = (pathname = "") =>
   Effect.gen(function* () {
     const server = yield* HttpServer.HttpServer;
-    const address = server.address as HttpServer.TcpAddress;
+    const address = server.address as NetAddress.InetAddress;
     return `http://127.0.0.1:${address.port}${pathname}`;
   });
 
@@ -1681,7 +1698,7 @@ const getWsServerUrl = (
 ) =>
   Effect.gen(function* () {
     const server = yield* HttpServer.HttpServer;
-    const address = server.address as HttpServer.TcpAddress;
+    const address = server.address as NetAddress.InetAddress;
     const baseUrl = `ws://127.0.0.1:${address.port}${pathname}`;
     if (options?.authenticated === false) {
       return baseUrl;
@@ -2082,7 +2099,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             return new Proxy(file, {
               get(target, key) {
                 if (key === "readAlloc") {
-                  return (size: FileSystem.SizeInput) => {
+                  return (size: number) => {
                     bodyReads += 1;
                     return target.readAlloc(size);
                   };
@@ -7340,8 +7357,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 Effect.flatMap(() =>
                   command.commandId === failedCommandId
                     ? Effect.fail(
-                        new OrchestrationListenerCallbackError({
-                          listener: "domain-event",
+                        new OrchestrationCommandInvariantError({
+                          commandType: command.type,
                           detail: "thread creation failed",
                         }),
                       )
@@ -10546,8 +10563,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               effects.push(`dispatch:${command.type}`);
               if (command.type === "thread.session.stop") {
                 return Effect.fail(
-                  new OrchestrationListenerCallbackError({
-                    listener: "domain-event",
+                  new OrchestrationCommandInvariantError({
+                    commandType: command.type,
                     detail: "simulated archive stop failure",
                   }),
                 );
@@ -10751,8 +10768,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               status: "started" as const,
               scriptId: "setup",
               scriptName: "Setup",
+              scriptCommand: "pnpm install",
               terminalId: "setup-setup",
               cwd: "/tmp/bootstrap-worktree",
+              async: false,
             }),
         );
 
@@ -11131,8 +11150,10 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             status: "started" as const,
             scriptId: "setup",
             scriptName: "Setup",
+            scriptCommand: "pnpm install",
             terminalId: "setup-setup",
             cwd: "/tmp/bootstrap-worktree",
+            async: false,
           }),
       );
       let setupActivityAppendAttempt = 0;
@@ -11151,8 +11172,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 setupActivityAppendAttempt += 1;
                 if (setupActivityAppendAttempt === 2) {
                   return Effect.fail(
-                    new OrchestrationListenerCallbackError({
-                      listener: "domain-event",
+                    new OrchestrationCommandInvariantError({
+                      commandType: command.type,
                       detail: "failed to append setup-script.started activity",
                     }),
                   );
@@ -11461,8 +11482,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               dispatchedCommands.push(command);
               if (command.type === "thread.delete") {
                 return Effect.fail(
-                  new OrchestrationListenerCallbackError({
-                    listener: "domain-event",
+                  new OrchestrationCommandInvariantError({
+                    commandType: command.type,
                     detail: "thread cleanup exploded",
                   }),
                 );
@@ -11925,14 +11946,14 @@ it.live(
 
       const report = formatTransferBudgetReport(runs);
       yield* Effect.logInfo(`\n${report}`);
-      const reportPath = yield* Config.string("T3CODE_TRANSFER_BUDGET_REPORT_PATH").pipe(
+      const reportPath = yield* Config.String("T3CODE_TRANSFER_BUDGET_REPORT_PATH").pipe(
         Config.option,
       );
       if (Option.isSome(reportPath)) {
         const fileSystem = yield* FileSystem.FileSystem;
         yield* fileSystem.writeFileString(reportPath.value, report);
       }
-      const resultPath = yield* Config.string("T3CODE_TRANSFER_BUDGET_RESULT_PATH").pipe(
+      const resultPath = yield* Config.String("T3CODE_TRANSFER_BUDGET_RESULT_PATH").pipe(
         Config.option,
       );
       if (Option.isSome(resultPath)) {

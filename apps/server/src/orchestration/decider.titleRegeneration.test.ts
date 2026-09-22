@@ -70,4 +70,22 @@ it.layer(NodeServices.layer)("title regeneration decider", (it) => {
       }
     }),
   );
+
+  it.effect("records manual ownership even when the title text does not change", () =>
+    Effect.gen(function* () {
+      const result = yield* decideOrchestrationCommand({
+        command: {
+          type: "thread.meta.update",
+          commandId: CommandId.make("manual-rename"),
+          threadId: ThreadId.make("thread-1"),
+          title: "Manual title",
+        },
+        readModel,
+      });
+      const event = Array.isArray(result) ? result[0] : result;
+      expect(event.payload).toMatchObject({
+        titleState: { source: "manual", version: "manual-rename", needsRefinement: false },
+      });
+    }),
+  );
 });

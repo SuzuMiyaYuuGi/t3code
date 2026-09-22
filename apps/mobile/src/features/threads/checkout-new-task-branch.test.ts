@@ -52,6 +52,10 @@ const switchRef: Parameters<typeof checkoutNewTaskBranch>[0]["switchRef"] = (req
     return { refName: stdout.trim() };
   });
 
+// Git checkouts honor core.autocrlf on Windows, so compare line endings loosely.
+const readText = async (...segments: ReadonlyArray<string>) =>
+  (await NodeFSP.readFile(NodePath.join(...segments), "utf8")).replaceAll("\r\n", "\n");
+
 describe("new-task branch checkout", () => {
   it("switches main to the older thread's feature branch before returning a selection", async () => {
     const result = await selectBranch(switchRef);
@@ -60,7 +64,7 @@ describe("new-task branch checkout", () => {
     expect(result.value.name).toBe("feature/a");
     expect(result.value.current).toBe(true);
     expect((await git("branch", "--show-current")).stdout.trim()).toBe("feature/a");
-    expect(await NodeFSP.readFile(NodePath.join(cwd, "file.txt"), "utf8")).toBe("feature\n");
+    expect(await readText(cwd, "file.txt")).toBe("feature\n");
   });
 
   it("does not release the selection while checkout is still pending", async () => {
@@ -90,9 +94,7 @@ describe("new-task branch checkout", () => {
     if (result._tag !== "Failure") throw new Error("Expected checkout to fail");
     expect(String(squashAtomCommandFailure(result))).toContain("would be overwritten");
     expect((await git("branch", "--show-current")).stdout.trim()).toBe("main");
-    expect(await NodeFSP.readFile(NodePath.join(cwd, "file.txt"), "utf8")).toBe(
-      "unsaved local changes\n",
-    );
+    expect(await readText(cwd, "file.txt")).toBe("unsaved local changes\n");
   });
 
   it("fails when the source project is unavailable instead of releasing a composer selection", async () => {
@@ -125,8 +127,6 @@ describe("new-task branch checkout", () => {
     if (result._tag !== "Success") throw new Error("Worktree selection failed");
     expect(result.value.worktreePath).toBe(worktreePath);
     expect((await git("branch", "--show-current")).stdout.trim()).toBe("main");
-    expect(await NodeFSP.readFile(NodePath.join(worktreePath, "file.txt"), "utf8")).toBe(
-      "feature\n",
-    );
+    expect(await readText(worktreePath, "file.txt")).toBe("feature\n");
   });
 });

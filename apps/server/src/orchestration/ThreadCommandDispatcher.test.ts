@@ -270,8 +270,10 @@ describe("ThreadCommandDispatcher", () => {
           status: "started" as const,
           scriptId: "setup",
           scriptName: "Setup",
+          scriptCommand: "pnpm install",
           terminalId: "setup-setup",
           cwd: "/repo/.worktrees/thread-1",
+          async: false,
         });
       };
 
@@ -500,8 +502,10 @@ describe("ThreadCommandDispatcher", () => {
               status: "started",
               scriptId: "setup",
               scriptName: "Setup",
+              scriptCommand: "pnpm install",
               terminalId: "setup-setup",
               cwd: "/repo/.worktrees/thread-1",
+              async: false,
             }),
           closeTerminal: () => {
             cleanupOrder.push("terminal");
@@ -556,8 +560,10 @@ describe("ThreadCommandDispatcher", () => {
               status: "started",
               scriptId: "setup",
               scriptName: "Setup",
+              scriptCommand: "pnpm install",
               terminalId: "setup-setup",
               cwd: "/repo/.worktrees/thread-1",
+              async: false,
             }),
           closeTerminal: () => {
             cleanupOrder.push("terminal");
@@ -605,8 +611,10 @@ describe("ThreadCommandDispatcher", () => {
               status: "started",
               scriptId: "setup",
               scriptName: "Setup",
+              scriptCommand: "pnpm install",
               terminalId: "setup-setup",
               cwd: "/repo/.worktrees/thread-1",
+              async: false,
             }),
           closeTerminal: () => {
             cleanupOrder.push("terminal");

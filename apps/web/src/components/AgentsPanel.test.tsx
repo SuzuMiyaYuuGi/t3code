@@ -1,7 +1,11 @@
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import type { AgentPanelModel } from "@t3tools/client-runtime/state/subagentRuntime";
+
+// The panel reaches the timeline, which pulls in the diff worker; this suite
+// only renders panel markup.
+vi.mock("./chat/MessagesTimeline", () => ({ MessagesTimeline: () => null }));
 
 import { AgentsPanel } from "./AgentsPanel";
 import { subagentPanelIsWorking, subagentPanelStatusLabel } from "./chat/SubagentPanel";

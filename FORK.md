@@ -6,7 +6,7 @@ Git repository cache keys use Node's native `realpath` so Windows long paths and
 
 ## Divergence Log
 
-This is a current-state record only. Each entry describes a surviving difference between `HEAD` and the latest shared base, determined with `git merge-base HEAD upstream/main` (currently `0e0ddaeed`, the upstream parent of the 2026-09-13 merge). A feature adopted from upstream is not a divergence merely because it was involved in a merge.
+This is a current-state record only. Each entry describes a surviving difference between `HEAD` and the latest shared base, determined with `git merge-base HEAD upstream/main` (updated by the latest sync merge). A feature adopted from upstream is not a divergence merely because it was involved in a merge.
 
 Keep stable IDs when updating this section; gaps are intentional. When upstream absorbs a difference, remove or rewrite the entry rather than preserving chronology here. Update its behavior, implementation evidence, and validation when the surviving difference changes.
 
@@ -42,7 +42,7 @@ Upstream owns the richer `usageLimits` data and the Usage page's Limits tab, inc
 
 **Recorded validation:** subscription-usage mapping tests, live Claude and Codex fetcher smoke tests, and contracts/server/web typecheck and lint coverage from the original feature.
 
-**Last updated:** 2026-09-05
+**Last updated:** 2026-09-21
 
 ### DL004 — Preview navigation and automation hardening
 
@@ -80,7 +80,7 @@ SQLite persists capture jobs, immutable checkpoint entries, timeline generations
 
 Fork migrations `036`–`038` establish durable checkpoint state. The reconciliation migrations retain compatibility with databases that used upstream's overlapping migration numbers. Existing fork history through `052_RemoveManagementApiKeyRuntimeModes` remains unchanged.
 
-Migration `053_ReconcileUpstream47History` repairs a database carrying upstream history through `047`, restoring fork checkpoint and subagent state skipped by the overlapping numbers. Fork management-key and auto-resume migrations remain at `050`–`052`. Incoming upstream behavior then runs as `054_ClearAutomaticProjectModelDefaults`, `055_ProjectionProjectsAutoPull`, `056_RepairAutomaticSettlementTimestamps`, and `057_ProjectionProjectIcon`, followed by branch pull requests, active ordering, linked pull-request collections, and composer message context in `058`–`061`. Schema checks keep these changes safe for both fork and upstream database histories.
+Migration `053_ReconcileUpstream47History` repairs a database carrying upstream history through `047`, restoring fork checkpoint and subagent state skipped by the overlapping numbers. Fork management-key and auto-resume migrations remain at `050`–`052`. Incoming upstream behavior then runs as `054`–`061`, with fork prompt suggestions at `062`, and the latest upstream title-state and pull-request-file tables at `063`–`064`. Migration `065_ReconcileBranchPullRequestHistory` repairs the known deployed-ID-58 collision idempotently before startup. Schema checks keep these changes safe for both fork and upstream database histories.
 
 Terminal provider events end the workspace mutation for their exact turn before local VCS status refresh, but the next provider turn remains behind a capture-finalization barrier until that full user/assistant/tool-call turn has been checkpointed and projected. Capture and mutation intervals are serialized instead of preempting one another, preventing normal provider turns from producing `workspace-mutated` checkpoints. A capture waiting for active work releases the worktree gate, so provider turns in other threads can join the same mutation cohort and share its next stable checkpoint boundary; an already-running capture and checkpoint navigation remain exclusive. Aborted turns and provider-turn handoff ownership retain the same exact-owner completion semantics. A stale lease with no active provider turn is recovered automatically; if ownership is ambiguous, the provider turn continues without checkpoint navigation instead of blocking the conversation. Failed mutation-blocked text messages expose a retry action that reuses the persisted user message when available or recreates an optimistic-only message without duplicating it in the UI.
 
@@ -314,7 +314,10 @@ Agents can also list the model choices exposed by currently selectable provider 
 optionally filtered by driver kind. Results keep provider-instance identity separate from the
 driver that runs it and include the current, legacy, and custom models shown in the product model
 picker. User-created instances that share a driver remain distinct, and runtime provider changes
-are reflected in later calls.
+are reflected in later calls. The MCP selection schema exposes only the canonical `instanceId`,
+model, and options fields. Tool descriptions direct agents to copy an exact instance and model pair
+from `list_models`, and create or message calls reject unknown, unavailable, or mismatched pairs
+before dispatching a provider turn.
 
 The tools share the server-owned provider MCP credential. They cannot access another environment,
 and a thread cannot message itself. Lists default to 50 threads and cap at 200. Reads default to
@@ -336,7 +339,7 @@ developer instruction tests, plus `vp check` and `vp run typecheck`. Dispatcher 
 the deletion drain for direct and bootstrapped creation and preserves cleanup order on failed
 setup.
 
-**Last updated:** 2026-09-02
+**Last updated:** 2026-09-21
 
 ### DL026 — Per-instance API gateway model catalogs
 
@@ -370,7 +373,11 @@ reasoning effort, and a per-model `model_context_window`. Its adapter normalizes
 gateway path to end in `/v1`, so users can enter the gateway origin without knowing Codex's URL
 joining rules. Claude receives its gateway environment, gateway discovery flag, selected reasoning
 effort, and a context-aware plain or `[1m]` model ID. Metadata with no matching harness control
-remains informational.
+remains informational. Authoritative gateway inventories also keep gateway-discovered custom rows
+available to the chat model picker, while stale manual rows remain scoped to the current settings.
+The generated Codex catalog is deep-merged from the configured Codex JSON, or the instance's
+native `models_cache.json` when no Codex JSON is configured, with explicit custom models appended
+by slug so nested native metadata is retained.
 
 **Implementation evidence:** `packages/contracts/src/{model,server,settings}.ts`,
 `apps/server/src/provider/GatewayModelCatalog.ts`,
@@ -380,12 +387,13 @@ remains informational.
 and `apps/web/src/components/settings/providerModelDetails.ts`.
 
 **Recorded validation:** focused gateway parsing and cache tests, Codex and Claude provider relay
-tests, settings and server contract tests, provider-settings component tests, `vp check`,
-`vp run typecheck`, and integrated web verification of gateway configuration, custom model metadata,
-and model-detail tooltips. The 2026-09-03 add-instance dialog scroll fix was verified in a browser at
-1000x720 and 390x700 with the gateway section expanded.
+tests, settings and server contract tests, provider-settings component tests, model-picker regression
+tests for authoritative gateway rows, `vp check`, `vp run typecheck`, and integrated web verification
+of gateway configuration, custom model metadata, and model-detail tooltips. The 2026-09-03
+add-instance dialog scroll fix was verified in a browser at 1000x720 and 390x700 with the gateway
+section expanded.
 
-**Last updated:** 2026-09-05
+**Last updated:** 2026-09-21
 
 ### DL027 — Remote editor links select the server account
 
@@ -582,7 +590,7 @@ event were removed; migrations `063`/`064` remain so deployed databases keep mig
 `packages/contracts/src/{settings,orchestration}.ts`,
 `apps/server/src/orchestration/Layers/{ProviderRuntimeIngestion,ProviderCommandReactor}.ts`,
 `apps/server/src/textGeneration/TextGenerationPrompts.ts`,
-`apps/web/src/components/chat/usePromptSuggestion.ts`, `apps/web/src/components/ComposerPromptEditor.tsx`,
+`apps/web/src/components/chat/usePromptSuggestion.ts`, `apps/web/src/components/ComposerPromptEditorTiptap.tsx`,
 `apps/mobile/src/features/threads/promptSuggestionPresentation.ts`, and
 `apps/mobile/src/state/use-thread-composer-state.ts`.
 
@@ -636,11 +644,66 @@ Claude `forkThread` adapter tests, web menu and branch-name tests, `vp run typec
 
 **Last updated:** 2026-09-22
 
+### DL038 — Inline terminal-context chips in the composer editor
+
+A captured terminal excerpt is a single placeholder character in the prompt and renders inside
+the editor as a chip at the caret, not as a separate strip. `splitPromptIntoComposerSegments`
+emits a `terminal-context` segment for each placeholder, the Tiptap document maps it to the
+atom node `composer-terminal-context`, and the chip renders the draft record through
+`ComposerPendingTerminalContextChip`. Deleting the chip (backspace, selection delete, cut)
+releases the draft record: the editor diffs the document's terminal ids on every change and
+reports the ones that disappeared, so no per-key handling is needed. Cursor arithmetic counts
+the chip as one character in every coordinate space.
+
+**Implementation evidence:** `apps/web/src/composer-editor-mentions.ts`,
+`apps/web/src/composer-rich-text-doc.ts`, `apps/web/src/composer-list-continuation.ts`,
+`apps/web/src/components/ComposerPromptEditorTiptap.tsx`, `apps/web/src/lib/terminalContext.ts`.
+
+**Recorded validation:** focused composer editor, rich-text-doc, and composer-logic tests;
+`vp run typecheck`.
+
+**Last updated:** 2026-09-22
+
 ## Merge History
 
 This is an append-only historical decision record. It provides context for integrations but never, by itself, establishes an ongoing fork divergence; use the current Divergence Log for that determination.
 
 Don't forget to update the `base` tag after each merge to track the latest shared base with upstream/main.
+
+### 2026-09-22 — Merge Type-Delta `main` (through `8df42a989`) into the fork
+
+**Merge commit:** this merge commit
+**Parents:** `fa5716d76` (fork) and `8df42a989` (Type-Delta main, which carries upstream `76cc9b08f1`)
+
+- Adopted Type-Delta's Tiptap composer as the single editor and retired the fork's Lexical
+  implementation, then ported the fork's editor features onto it: inline terminal-context chips
+  (new atom node `composer-terminal-context`, chip removal reported by diffing document ids) and
+  prompt-suggestion ghost text in the placeholder slot.
+- Restored fork surfaces that the incoming tree had reset to upstream wholesale: split-pane
+  `paneMode` in `ChatView`, the split workspace entry points (now in the shared
+  `ThreadRouteView` with the sidebar-drag drop workspace), sidebar split groups and split
+  context actions on top of upstream's unified drag-and-drop thread list, subagent work rows and
+  the subagent right-panel surface, checkpoint navigation (`/undo`, `/redo`) with its composer
+  commands, compact subscription meters in the chat header, machine name under the draft hero,
+  zrok share controls in Connections settings, the environment settings tabs, the `":all"` model
+  scope, WSL-scoped desktop bearer tokens, and the prompt-suggestion contract tests.
+- Kept the fork migration ledger authoritative: upstream's colliding migrations land at `063`–`065`
+  and `066_ReconcileForkMigrationHistory` idempotently repairs databases that recorded the fork's
+  suggestion migration in those slots.
+- Took upstream's side where both sides changed the same behavior: worktree-setup work-log
+  filtering, task-list drag boundaries, header action overflow menu, provider settings groups,
+  and the renamed `responseStreamingMode` setting.
+- Validation: `vp run -r typecheck`, `vp check`, and focused composer, sidebar, timeline,
+  migration, and thread-fork tests.
+
+### 2026-09-22 — Merge upstream/main into main
+
+**Merge commit:** this merge commit
+**Parents:** `7ff559cb7c` (fork) and `76cc9b08f1` (upstream/main)
+
+- Preserved the fork's durable checkpoints, sidecar navigation, split workspaces, Windows portability, provider credentials, preview safeguards, and compact subscription meters while absorbing the upstream web, mobile, desktop, provider, pull-request, and release updates.
+- Kept the deployed fork migration ledger authoritative. Upstream's colliding migrations `052`–`053` are appended as `063`–`064`; `065_ReconcileBranchPullRequestHistory` idempotently repairs databases that recorded the old fork suggestion migration at ID 58 before startup.
+- Validation for this sync includes the read-only migration collision audit (SQLite integrity, duplicate-ID, ledger-name, and required-column checks), conflict-marker scan, and `vp check`. The follow-up reconciliation restores the fork's worktree-list compatibility APIs alongside upstream worktree-setup subscriptions, adds the missing projection-checkpoint repository layer, and reconciles the Node-only server/provider contracts, title-state/user-append contracts, and provider streaming/runtime types. `vp check`, focused server/client-runtime/SSH typechecks, and the non-test server typecheck pass; the repository typecheck remains affected by unrelated upstream web contract drift and a resource-killed mobile worker. No live server restart was performed against the known stale worktree database.
 
 ### 2026-09-16 — Merge `feat/prompt-suggestion` into `main`
 
