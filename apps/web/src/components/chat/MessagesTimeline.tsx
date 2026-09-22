@@ -122,6 +122,7 @@ import {
   SmartphoneIcon,
   SquarePenIcon,
   TerminalIcon,
+  GitForkIcon,
   Undo2Icon,
   WrenchIcon,
   XIcon,
@@ -153,6 +154,8 @@ import {
   timelineContentOverflowsViewport,
 } from "./timelineScrollAnchoring";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { openThreadForkDialog } from "~/state/threadFork";
+import { readThreadShell } from "~/state/entities";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 import { inferEntryKindFromPath } from "../../pierre-icons";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
@@ -1781,6 +1784,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
             {typeof revertTurnCount === "number" && (
               <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
             )}
+            <ForkFromMessageButton messageId={row.message.id} />
             {resolvedContext.text && (
               <MessageCopyButton
                 // Structured paste needs the canonical links to retain their positions.
@@ -1856,6 +1860,40 @@ function RevertUserMessageButton({
         <Undo2Icon className="size-3" />
       </TooltipTrigger>
       <TooltipPopup side="top">Edit from here</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+/** Opens the fork dialog for a new thread that keeps history up to this message. */
+function ForkFromMessageButton({ messageId }: { messageId: MessageId }) {
+  const ctx = use(TimelineRowCtx);
+  const threadRef = ctx.threadRef;
+  if (!threadRef) return null;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              const thread = readThreadShell(threadRef);
+              openThreadForkDialog({
+                threadRef,
+                upToMessageId: messageId,
+                sourceTitle: thread?.title ?? "thread",
+                sourceBranch: thread?.branch ?? null,
+              });
+            }}
+            aria-label="Fork from here"
+          />
+        }
+      >
+        <GitForkIcon className="size-3" />
+      </TooltipTrigger>
+      <TooltipPopup side="top">Fork from here</TooltipPopup>
     </Tooltip>
   );
 }
@@ -1974,6 +2012,7 @@ function AssistantMessageMeta({
         showCopyButton={showCopyButton}
         streaming={copyStreaming}
       />
+      {!message.streaming && <ForkFromMessageButton messageId={message.id} />}
       {!message.streaming && (
         <Tooltip>
           <TooltipTrigger render={<p className="text-muted-foreground text-xs tabular-nums" />}>

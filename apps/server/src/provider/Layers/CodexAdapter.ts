@@ -2852,6 +2852,27 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     );
   };
 
+  // Same primitive rewind uses (thread/fork, then thread/rollback on the fork
+  // only), addressed by kept turn count instead of a native turn id.
+  const forkThread: NonNullable<CodexAdapterShape["forkThread"]> = (threadId, input) =>
+    Effect.gen(function* () {
+      const session = yield* requireSession(threadId);
+      const snapshot = yield* session.runtime.readThread;
+      const keepTurns = Math.max(0, Math.min(input.keepTurns, snapshot.turns.length));
+      const targetTurnId = keepTurns === 0 ? null : (snapshot.turns[keepTurns - 1]?.id ?? null);
+      const cursor = yield* session.runtime.prepareConversationCursor({
+        sourceNativeThreadId: snapshot.threadId,
+        targetTurnId,
+      });
+      return { resumeCursor: { threadId: cursor.nativeThreadId } };
+    }).pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "ProviderAdapterSessionNotFoundError"
+          ? cause
+          : mapCodexRuntimeError(threadId, "thread/fork", cause),
+      ),
+    );
+
   const conversationNavigation: NonNullable<CodexAdapterShape["conversationNavigation"]> = {
     prepareCursor: (threadId, checkpoint) => {
       const sourceNativeThreadId = readCodexNativeThreadId(checkpoint.binding);
@@ -3042,6 +3063,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     readThread,
     rollbackThread,
     conversationNavigation,
+    forkThread,
     uploadFeedback,
     respondToRequest,
     respondToUserInput,

@@ -134,6 +134,7 @@ import {
 } from "../state/entities";
 import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
 import { vcsEnvironment } from "../state/vcs";
+import { openThreadForkDialog } from "../state/threadFork";
 import { threadEnvironment } from "../state/threads";
 import { useEnvironmentQuery } from "../state/query";
 import { useAtomCommand } from "../state/use-atom-command";
@@ -4334,6 +4335,14 @@ export default function Sidebar() {
             return;
           case "unpin":
             attemptUnpin(threadRef);
+            return;
+          case "clone":
+            openThreadForkDialog({
+              threadRef,
+              upToMessageId: null,
+              sourceTitle: thread.title,
+              sourceBranch: thread.branch ?? null,
+            });
             return;
           case "rename":
             startThreadRename(threadRef, thread.title);

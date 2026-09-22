@@ -5338,6 +5338,172 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     },
   );
 
+  /**
+   * Fork the Claude transcript so that the first `retainedCount` turns survive.
+   * Shared by rewind (which then restarts this session on the fork) and thread
+   * forking (which hands the fork to a new T3 thread). The source session is
+   * never modified.
+   */
+  const forkClaudeHistory = Effect.fn("forkClaudeHistory")(function* (
+    context: ClaudeSessionContext,
+    threadId: ThreadId,
+    method: "thread/rollback" | "thread/fork",
+    resolveRetained: (boundaryCount: number) => number,
+  ) {
+    const sessionId = context.resumeSessionId;
+    if (!sessionId) {
+      return yield* new ProviderAdapterRequestError({
+        provider: PROVIDER,
+        method: method,
+        detail: "Claude session id is unavailable.",
+      });
+    }
+    const historyWorkerPath = yield* path
+      .fromFileUrl(
+        new URL(
+          import.meta.url.endsWith(".ts")
+            ? "../../claudeHistoryWorker.ts"
+            : "./claudeHistoryWorker.mjs",
+          import.meta.url,
+        ),
+      )
+      .pipe(Effect.mapError((cause) => toRequestError(threadId, method, cause)));
+    const runScopedHistoryCommand = async (
+      method: "getSessionMessages" | "forkSession",
+      args: object,
+      historySessionId = sessionId,
+    ) => {
+      // SDK history helpers read process.env. Isolate the provider's home instead
+      // of changing the server's environment while other providers are running.
+      const result = await Effect.runPromise(
+        spawnAndCollect(
+          process.execPath,
+          ChildProcess.make(
+            process.execPath,
+            [historyWorkerPath, method, historySessionId, encodeHistoryArgs(args)],
+            { env: { ...claudeEnvironment, ELECTRON_RUN_AS_NODE: "1" } },
+          ),
+        ).pipe(
+          Effect.timeout("30 seconds"),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        ),
+      );
+      if (result.code !== 0) throw new Error(result.stderr || "Claude history command failed.");
+      return result.stdout;
+    };
+    const readHistory = (historySessionId: string) =>
+      Effect.tryPromise({
+        try: async () => {
+          const readOptions = {
+            ...(context.session.cwd ? { dir: context.session.cwd } : {}),
+            includeSystemMessages: true,
+          };
+          if (options?.getSessionMessages)
+            return options.getSessionMessages(historySessionId, readOptions);
+          if (claudeEnvironment.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR) {
+            return getSessionMessages(historySessionId, readOptions);
+          }
+          return decodeSessionMessages(
+            await runScopedHistoryCommand("getSessionMessages", readOptions, historySessionId),
+          );
+        },
+        catch: (cause) => toRequestError(threadId, method, cause),
+      });
+    const messages = yield* readHistory(sessionId);
+    // Tool results are user-role messages too. Only human prompts begin a turn.
+    const turnStarts = messages.flatMap((message, index) => {
+      if (message.type !== "user" || message.parent_tool_use_id !== null) return [];
+      const body = message.message;
+      if (typeof body !== "object" || body === null || !("content" in body)) return [];
+      const content = body.content;
+      return typeof content === "string" ||
+        (Array.isArray(content) &&
+          content.some(
+            (part: unknown) =>
+              typeof part === "object" &&
+              part !== null &&
+              "type" in part &&
+              part.type !== "tool_result",
+          ))
+        ? [index]
+        : [];
+    });
+    if (messages.length === 0) {
+      return yield* new ProviderAdapterRequestError({
+        provider: PROVIDER,
+        method: method,
+        detail: "Claude session history is unavailable.",
+      });
+    }
+    const boundaries = [...context.turnStartMessageIds];
+    // Older cursors did not record native boundaries. Infer them only when
+    // their T3 turn count agrees; steers must never be treated as extra turns.
+    if (boundaries.every((id): boolean => id === null) && boundaries.length === turnStarts.length) {
+      boundaries.splice(0, boundaries.length, ...turnStarts.map((index) => messages[index]!.uuid));
+    }
+    const retainedCount = Math.max(
+      0,
+      Math.min(boundaries.length, resolveRetained(boundaries.length)),
+    );
+    const firstRemovedId = boundaries[retainedCount];
+    const firstRemoved = messages.findIndex((message) => message.uuid === firstRemovedId);
+    if (
+      boundaries.length === 0 ||
+      boundaries.some((id) => id === null) ||
+      (retainedCount > 0 && retainedCount < boundaries.length && firstRemoved < 1)
+    ) {
+      return yield* new ProviderAdapterRequestError({
+        provider: PROVIDER,
+        method: method,
+        detail:
+          "The exact Claude turn boundary is unavailable, possibly after compaction or recovery of older history. Start a new thread instead.",
+      });
+    }
+    // Keeping every turn forks the whole transcript; keeping none needs no fork.
+    const keepsAll = retainedCount === boundaries.length;
+    const rollbackAt = keepsAll
+      ? undefined
+      : retainedCount > 0
+        ? messages[firstRemoved - 1]?.uuid
+        : undefined;
+    const fork =
+      rollbackAt || keepsAll
+        ? yield* Effect.tryPromise({
+            try: async () => {
+              const forkOptions = {
+                ...(context.session.cwd ? { dir: context.session.cwd } : {}),
+                ...(rollbackAt ? { upToMessageId: rollbackAt } : {}),
+              };
+              if (options?.forkSession) return options.forkSession(sessionId, forkOptions);
+              if (claudeEnvironment.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR) {
+                return forkSession(sessionId, forkOptions);
+              }
+              return decodeHistoryFork(await runScopedHistoryCommand("forkSession", forkOptions));
+            },
+            catch: (cause) => toRequestError(threadId, method, cause),
+          })
+        : undefined;
+    const retainedBoundaries = boundaries.slice(0, retainedCount);
+    if (fork) {
+      const forkMessages = yield* readHistory(fork.sessionId);
+      if (forkMessages.length !== (keepsAll ? messages.length : firstRemoved)) {
+        return yield* new ProviderAdapterRequestError({
+          provider: PROVIDER,
+          method: method,
+          detail: "Claude fork history did not preserve the retained turn boundaries.",
+        });
+      }
+      // Native forks replace every UUID while preserving transcript order.
+      for (let index = 0; index < retainedBoundaries.length; index++) {
+        const messageIndex = messages.findIndex(
+          (message) => message.uuid === retainedBoundaries[index],
+        );
+        retainedBoundaries[index] = forkMessages[messageIndex]?.uuid ?? null;
+      }
+    }
+    return { fork, retainedCount, retainedBoundaries };
+  });
+
   const rollbackThread: ClaudeAdapterShape["rollbackThread"] = Effect.fn("rollbackThread")(
     function* (threadId, numTurns) {
       const context = yield* requireSession(threadId);
@@ -5361,155 +5527,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         });
         return yield* snapshotThread(yield* requireSession(threadId));
       }
-      const sessionId = context.resumeSessionId;
-      if (!sessionId) {
-        return yield* new ProviderAdapterRequestError({
-          provider: PROVIDER,
-          method: "thread/rollback",
-          detail: "Claude session id is unavailable.",
-        });
-      }
-      const historyWorkerPath = yield* path
-        .fromFileUrl(
-          new URL(
-            import.meta.url.endsWith(".ts")
-              ? "../../claudeHistoryWorker.ts"
-              : "./claudeHistoryWorker.mjs",
-            import.meta.url,
-          ),
-        )
-        .pipe(Effect.mapError((cause) => toRequestError(threadId, "thread/rollback", cause)));
-      const runScopedHistoryCommand = async (
-        method: "getSessionMessages" | "forkSession",
-        args: object,
-        historySessionId = sessionId,
-      ) => {
-        // SDK history helpers read process.env. Isolate the provider's home instead
-        // of changing the server's environment while other providers are running.
-        const result = await Effect.runPromise(
-          spawnAndCollect(
-            process.execPath,
-            ChildProcess.make(
-              process.execPath,
-              [historyWorkerPath, method, historySessionId, encodeHistoryArgs(args)],
-              { env: { ...claudeEnvironment, ELECTRON_RUN_AS_NODE: "1" } },
-            ),
-          ).pipe(
-            Effect.timeout("30 seconds"),
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          ),
-        );
-        if (result.code !== 0) throw new Error(result.stderr || "Claude history command failed.");
-        return result.stdout;
-      };
-      const readHistory = (historySessionId: string) =>
-        Effect.tryPromise({
-          try: async () => {
-            const readOptions = {
-              ...(context.session.cwd ? { dir: context.session.cwd } : {}),
-              includeSystemMessages: true,
-            };
-            if (options?.getSessionMessages)
-              return options.getSessionMessages(historySessionId, readOptions);
-            if (claudeEnvironment.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR) {
-              return getSessionMessages(historySessionId, readOptions);
-            }
-            return decodeSessionMessages(
-              await runScopedHistoryCommand("getSessionMessages", readOptions, historySessionId),
-            );
-          },
-          catch: (cause) => toRequestError(threadId, "thread/rollback", cause),
-        });
-      const messages = yield* readHistory(sessionId);
-      // Tool results are user-role messages too. Only human prompts begin a turn.
-      const turnStarts = messages.flatMap((message, index) => {
-        if (message.type !== "user" || message.parent_tool_use_id !== null) return [];
-        const body = message.message;
-        if (typeof body !== "object" || body === null || !("content" in body)) return [];
-        const content = body.content;
-        return typeof content === "string" ||
-          (Array.isArray(content) &&
-            content.some(
-              (part: unknown) =>
-                typeof part === "object" &&
-                part !== null &&
-                "type" in part &&
-                part.type !== "tool_result",
-            ))
-          ? [index]
-          : [];
-      });
-      if (messages.length === 0) {
-        return yield* new ProviderAdapterRequestError({
-          provider: PROVIDER,
-          method: "thread/rollback",
-          detail: "Claude session history is unavailable.",
-        });
-      }
-      const boundaries = [...context.turnStartMessageIds];
-      // Older cursors did not record native boundaries. Infer them only when
-      // their T3 turn count agrees; steers must never be treated as extra turns.
-      if (
-        boundaries.every((id): boolean => id === null) &&
-        boundaries.length === turnStarts.length
-      ) {
-        boundaries.splice(
-          0,
-          boundaries.length,
-          ...turnStarts.map((index) => messages[index]!.uuid),
-        );
-      }
-      const retainedCount = Math.max(0, boundaries.length - numTurns);
-      const firstRemovedId = boundaries[retainedCount];
-      const firstRemoved = messages.findIndex((message) => message.uuid === firstRemovedId);
-      if (
-        boundaries.length === 0 ||
-        boundaries.some((id) => id === null) ||
-        (retainedCount > 0 && firstRemoved < 1)
-      ) {
-        return yield* new ProviderAdapterRequestError({
-          provider: PROVIDER,
-          method: "thread/rollback",
-          detail:
-            "The exact Claude turn boundary is unavailable, possibly after compaction or recovery of older history. Start a new thread instead.",
-        });
-      }
-      const rollbackAt = retainedCount > 0 ? messages[firstRemoved - 1]?.uuid : undefined;
+      const { fork, retainedCount, retainedBoundaries } = yield* forkClaudeHistory(
+        context,
+        threadId,
+        "thread/rollback",
+        (boundaryCount) => boundaryCount - numTurns,
+      );
       const retainedTurns = context.turns.slice(0, Math.max(0, context.turns.length - numTurns));
-      const fork = rollbackAt
-        ? yield* Effect.tryPromise({
-            try: async () => {
-              const forkOptions = {
-                ...(context.session.cwd ? { dir: context.session.cwd } : {}),
-                upToMessageId: rollbackAt,
-              };
-              if (options?.forkSession) return options.forkSession(sessionId, forkOptions);
-              if (claudeEnvironment.CLAUDE_CONFIG_DIR === process.env.CLAUDE_CONFIG_DIR) {
-                return forkSession(sessionId, forkOptions);
-              }
-              return decodeHistoryFork(await runScopedHistoryCommand("forkSession", forkOptions));
-            },
-            catch: (cause) => toRequestError(threadId, "thread/rollback", cause),
-          })
-        : undefined;
-      const retainedBoundaries = boundaries.slice(0, retainedCount);
-      if (fork) {
-        const forkMessages = yield* readHistory(fork.sessionId);
-        if (forkMessages.length !== firstRemoved) {
-          return yield* new ProviderAdapterRequestError({
-            provider: PROVIDER,
-            method: "thread/rollback",
-            detail: "Claude fork history did not preserve the retained turn boundaries.",
-          });
-        }
-        // Native forks replace every UUID while preserving transcript order.
-        for (let index = 0; index < retainedBoundaries.length; index++) {
-          const messageIndex = messages.findIndex(
-            (message) => message.uuid === retainedBoundaries[index],
-          );
-          retainedBoundaries[index] = forkMessages[messageIndex]?.uuid ?? null;
-        }
-      }
       yield* stopSessionInternal(context, { emitExitEvent: false });
       yield* startSession({
         ...context.startInput,
@@ -5525,6 +5549,27 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       const restarted = yield* requireSession(threadId);
       restarted.turns.push(...retainedTurns);
       return yield* snapshotThread(restarted);
+    },
+  );
+
+  const forkThread: NonNullable<ClaudeAdapterShape["forkThread"]> = Effect.fn("forkThread")(
+    function* (threadId, input) {
+      const context = yield* requireSession(threadId);
+      if (input.keepTurns <= 0) return { resumeCursor: undefined };
+      const { fork, retainedCount, retainedBoundaries } = yield* forkClaudeHistory(
+        context,
+        threadId,
+        "thread/fork",
+        () => input.keepTurns,
+      );
+      if (!fork) return { resumeCursor: undefined };
+      return {
+        resumeCursor: {
+          resume: fork.sessionId,
+          turnCount: retainedCount,
+          turnStartMessageIds: retainedBoundaries,
+        },
+      };
     },
   );
 
@@ -5620,6 +5665,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     interruptTurn,
     readThread,
     rollbackThread,
+    forkThread,
     respondToRequest,
     respondToUserInput,
     stopSession,

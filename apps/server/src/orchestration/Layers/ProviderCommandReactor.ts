@@ -61,6 +61,7 @@ import {
 } from "../Services/ProviderCommandReactor.ts";
 import { forkParked, ServerActivation } from "../../serverActivation.ts";
 import { canReplaceThreadTitle, DEFAULT_THREAD_TITLE } from "../threadTitles.ts";
+import { formatForkTranscript, isForkTranscriptMessageId } from "../ThreadForkService.ts";
 import {
   resolveSourceControlWriterModelSelection,
   ServerSettingsService,
@@ -1914,12 +1915,29 @@ const make = Effect.gen(function* () {
       turnsAfterCompaction.set(event.payload.threadId, queued);
       return;
     }
+    // A fork whose provider could not branch natively carries its history as
+    // imported messages; the first turn replays them so the agent has context.
+    const forkTranscript =
+      thread.session === null && hasOtherUserMessages
+        ? yield* resolveThreadDetail(event.payload.threadId).pipe(
+            Effect.map((detail) => {
+              const copied =
+                detail?.messages.filter(
+                  (entry) =>
+                    isForkTranscriptMessageId(entry.id) && entry.id !== event.payload.messageId,
+                ) ?? [];
+              return copied.length > 0 ? formatForkTranscript(copied) : undefined;
+            }),
+            Effect.catch(() => Effect.succeed(undefined)),
+          )
+        : undefined;
+    const messageText = projectComposerContextForProvider({
+      text: message.text,
+      records: message.context?.records ?? [],
+    });
     const sendTurnRequest = yield* buildSendTurnRequestForThread({
       threadId: event.payload.threadId,
-      messageText: projectComposerContextForProvider({
-        text: message.text,
-        records: message.context?.records ?? [],
-      }),
+      messageText: forkTranscript ? `${forkTranscript}\n\n${messageText}` : messageText,
       ...(message.attachments !== undefined ? { attachments: message.attachments } : {}),
       ...(event.payload.modelSelection !== undefined
         ? { modelSelection: event.payload.modelSelection }

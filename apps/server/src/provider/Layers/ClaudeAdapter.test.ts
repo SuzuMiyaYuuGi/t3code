@@ -6586,6 +6586,21 @@ describe("ClaudeAdapterLive", () => {
 
       const recoveredQuery = harness.queries.at(-1)!;
       assert.equal(recoveredQuery.closeCalls, 0);
+
+      // Forking hands the copy to another thread and leaves this session alone.
+      const forked = yield* adapter.forkThread!(session.threadId, { keepTurns: 1 });
+      assert.deepEqual(forked.resumeCursor, {
+        resume: "550e8400-e29b-41d4-a716-446655440020",
+        turnCount: 1,
+        turnStartMessageIds: [`fork-${firstTurnId}`],
+      });
+      assert.deepEqual(forkCalls, [
+        ["550e8400-e29b-41d4-a716-446655440010", { upToMessageId: "assistant-1-final" }],
+      ]);
+      assert.equal(recoveredQuery.closeCalls, 0);
+      assert.deepEqual((yield* adapter.listSessions())[0]?.resumeCursor, cursor);
+      forkCalls.length = 0;
+
       yield* adapter.rollbackThread(session.threadId, 1);
       assert.equal(recoveredQuery.closeCalls, 1);
       const forkOptions = harness.getLastCreateQueryInput()?.options;

@@ -16,6 +16,7 @@ import {
   type ThreadActionMenuId,
 } from "../components/threadActionMenu.logic";
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
+import { openThreadForkDialog } from "../state/threadFork";
 import { threadEnvironment } from "../state/threads";
 import { useAtomCommand } from "../state/use-atom-command";
 import {
@@ -238,6 +239,14 @@ export function useThreadActionMenu(input: {
             await reportFailure("Failed to unpin thread", () => confirmAndUnpinThread(threadRef));
             return;
           }
+          case "clone":
+            openThreadForkDialog({
+              threadRef,
+              upToMessageId: null,
+              sourceTitle: thread.title,
+              sourceBranch: thread.branch ?? null,
+            });
+            return;
           case "rename":
             onStartRename();
             return;
