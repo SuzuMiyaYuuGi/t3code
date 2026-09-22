@@ -145,15 +145,21 @@ export const make = Effect.gen(function* () {
       // ponytail: turns are counted by user prompts; steering messages inside a
       // turn would over-count. Switch to distinct turnIds if that shows up.
       const keepTurns = messages.filter((message) => message.role === "user").length;
+      // A native fork can fail for reasons the user cannot fix from here (the
+      // provider is unavailable, the transcript was compacted, another process
+      // holds the conversation). The transcript copy still works, so fall back
+      // to it instead of refusing the fork.
       const native =
         messages.length === 0 || source.session === null || !providerService.forkConversation
           ? null
           : yield* providerService
               .forkConversation({ threadId: input.sourceThreadId, keepTurns })
               .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ThreadForkError({ reason: "provider-failed", detail: cause.message }),
+                Effect.catch((cause) =>
+                  Effect.logWarning("thread fork falling back to transcript", {
+                    threadId: input.sourceThreadId,
+                    cause: cause.message,
+                  }).pipe(Effect.as(null)),
                 ),
               );
 
@@ -239,6 +245,14 @@ export const make = Effect.gen(function* () {
             text: message.text,
             createdAt: message.createdAt,
           })),
+        });
+        // History import settles the thread (imports are finished work); a
+        // fork is the opposite, the user is about to continue it.
+        yield* dispatch({
+          type: "thread.unsettle",
+          commandId: CommandId.make(yield* randomId),
+          threadId,
+          reason: "user",
         });
       }
 

@@ -21,6 +21,7 @@ import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import * as ProviderSessionRuntime from "../persistence/ProviderSessionRuntime.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { ProviderSessionDirectoryLive } from "../provider/Layers/ProviderSessionDirectory.ts";
+import { ProviderValidationError } from "../provider/Errors.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import * as ProviderSessionDirectory from "../provider/Services/ProviderSessionDirectory.ts";
 import { OrchestrationEngineLive } from "./Layers/OrchestrationEngine.ts";
@@ -241,6 +242,7 @@ it.layer(integrationLayer)("ThreadForkService", (it) => {
       expect(forked.branch).toBe("main");
       expect(forked.messages.map((entry) => entry.text)).toEqual(["ช่วยแก้บั๊ก", "แก้แล้ว"]);
       expect(forked.messages.every((entry) => entry.id.startsWith("fork:"))).toBe(true);
+      expect(forked.settledOverride).not.toBe("settled");
       expect(Option.getOrThrow(yield* directory.getBinding(result.threadId))).toMatchObject({
         provider: "codex",
         resumeCursor: { threadId: "native-fork" },
@@ -284,6 +286,31 @@ it.layer(integrationLayer)("ThreadForkService", (it) => {
       expect(forked.messages).toHaveLength(4);
       expect(forked.messages.every((entry) => isForkTranscriptMessageId(entry.id))).toBe(true);
       expect(Option.isNone(yield* directory.getBinding(result.threadId))).toBe(true);
+    }),
+  );
+
+  it.effect("falls back to a transcript when the native fork fails", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+      const service = yield* makeService({
+        forkConversation: () =>
+          Effect.fail(
+            new ProviderValidationError({
+              operation: "test",
+              issue: "the exact Claude turn boundary is unavailable",
+            }),
+          ),
+      });
+
+      const result = yield* service.fork({
+        sourceThreadId: SOURCE_THREAD_ID,
+        upToMessageId: null,
+        workspace: { kind: "same" },
+      });
+
+      expect(result.continuation).toBe("transcript");
+      const forked = Option.getOrThrow(yield* snapshots.getThreadDetailById(result.threadId));
+      expect(forked.messages.every((entry) => isForkTranscriptMessageId(entry.id))).toBe(true);
     }),
   );
 
