@@ -100,9 +100,9 @@ Split membership is persisted as multiple ordered local groups with active state
 
 Thread rows serve two drags. Upstream's `SidebarPointerSensor` reorders rows and suppresses the browser's native drag; the fork lets a drag that starts sideways fall through to the native drag the split workspace listens for, and keeps a drag that starts up or down as a reorder. Direction comes from the last `pointermove`, because Electron's `dragstart` carries no usable coordinates. On a sideways drag the sensor stops listening but tells dnd-kit only after the native drag ends: cancelling immediately re-renders the list and aborts the drag in its first frames. The standalone thread route wraps its ChatView in a flex drop target, so a thread dragged onto the chat column opens a split.
 
-**Implementation evidence:** `apps/web/src/splitViewStore.ts`, `apps/web/src/splitViewDrag.ts`, `apps/web/src/components/Sidebar.pointer.ts`, `apps/web/src/components/ThreadRouteView.tsx`, `apps/web/src/components/{SplitThreadWorkspace,SplitPaneDropHint,Sidebar,LegacySidebar,RightPanelTabs,ChatView}.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/index.css`, `apps/web/src/hooks/useThreadActions.ts`, and the chat routes.
+**Implementation evidence:** `apps/web/src/splitViewStore.ts`, `apps/web/src/splitViewDrag.ts`, `apps/web/src/components/Sidebar.pointer.ts`, `apps/web/src/components/ThreadRouteView.tsx`, `apps/web/src/components/{SplitThreadWorkspace,SplitPaneDropHint,Sidebar,LegacySidebar,RightPanelTabs,ChatView,chat/ChatComposer}.tsx`, `apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/index.css`, `apps/web/src/hooks/useThreadActions.ts`, and the chat routes.
 
-**Recorded validation:** split-store, sidebar, workspace, right-panel, and drag/drop tests; web typecheck; `vp check`; `git diff --check`; and Electron runtime verification of context menus, routing, pane layout, persistent groups, and right-panel attribution. The 2026-09-01 merge-focused web suite reran split ownership and routing against the new composer, attachment, theme, and activity UI. On 2026-09-23 the sideways-drag hand-off got pointer-sensor tests and was verified with a real mouse in the dev Electron app: a sideways drag opened a split, and a vertical drag still reordered.
+**Recorded validation:** split-store, sidebar, workspace, right-panel, and drag/drop tests; web typecheck; `vp check`; `git diff --check`; and Electron runtime verification of context menus, routing, pane layout, persistent groups, and right-panel attribution. The 2026-09-01 merge-focused web suite reran split ownership and routing against the new composer, attachment, theme, and activity UI. On 2026-09-23 the sideways-drag hand-off got pointer-sensor tests and was verified with a real mouse in the dev Electron app: a sideways drag opened a split, and a vertical drag still reordered. On 2026-09-22, isolated paired-browser verification confirmed that `composer.stash` claims and stashes only for the active pane; inactive panes leave the key unclaimed and their drafts untouched.
 
 **Last updated:** 2026-09-23
 
@@ -731,6 +731,8 @@ Don't forget to update the `base` tag after each merge to track the latest share
 
 **Merge commit:** this merge commit
 **Parents:** `7ff559cb7c` (fork) and `76cc9b08f1` (upstream/main)
+
+- The 2026-09-23 follow-up declares the missing activity-table alias in the user-input lookup introduced by post-sync reconciliation. This restores answer and dismissal commands without a migration; regression coverage checks pending, resolved, and missing requests through the SQLite-backed query service.
 
 - Preserved the fork's durable checkpoints, sidecar navigation, split workspaces, Windows portability, provider credentials, preview safeguards, and compact subscription meters while absorbing the upstream web, mobile, desktop, provider, pull-request, and release updates.
 - Kept the deployed fork migration ledger authoritative. Upstream's colliding migrations `052`–`053` are appended as `063`–`064`; `065_ReconcileBranchPullRequestHistory` idempotently repairs databases that recorded the old fork suggestion migration at ID 58 before startup.
