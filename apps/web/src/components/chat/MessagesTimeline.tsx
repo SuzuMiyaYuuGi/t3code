@@ -2331,7 +2331,6 @@ function RevertUserMessageButton({
   );
 }
 
-/** Opens the fork dialog for a new thread that keeps history up to this message. */
 /** Rewrites a sent prompt in a new thread that branches just before it. */
 function EditMessageButton({ messageId, text }: { messageId: MessageId; text: string }) {
   const ctx = use(TimelineRowCtx);
@@ -2367,6 +2366,7 @@ function EditMessageButton({ messageId, text }: { messageId: MessageId; text: st
   );
 }
 
+/** Opens the fork dialog for a new thread that keeps history up to this message. */
 function ForkFromMessageButton({ messageId }: { messageId: MessageId }) {
   const ctx = use(TimelineRowCtx);
   const threadRef = ctx.threadRef;
