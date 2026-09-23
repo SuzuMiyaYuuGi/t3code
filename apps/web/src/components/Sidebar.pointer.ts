@@ -61,7 +61,7 @@ export class SidebarPointerSensor {
     this.window.addEventListener("blur", this.cancel);
     this.window.addEventListener("pagehide", this.cancel);
     this.window.addEventListener("resize", this.cancel);
-    this.document.addEventListener("dragstart", this.preventDefault);
+    this.document.addEventListener("dragstart", this.dragStart);
     this.document.addEventListener("contextmenu", this.preventDefault);
     props.options.onAttach(this);
     props.onPending(props.active, { distance: props.options.distance }, this.coordinates());
@@ -69,6 +69,14 @@ export class SidebarPointerSensor {
 
   private coordinates = () => ({ x: this.pointer.clientX, y: this.pointer.clientY });
   private preventDefault = (event: Event) => event.preventDefault();
+  // A sideways drag leaves the list for the split workspace, which listens for
+  // the row's native drag. Up/down stays a reorder in this sensor.
+  private dragStart = (event: DragEvent) => {
+    const dx = Math.abs(event.clientX - this.pointer.clientX);
+    const dy = Math.abs(event.clientY - this.pointer.clientY);
+    if (this.phase === "pending" && dx > dy) return this.cancel();
+    event.preventDefault();
+  };
   private clearClickSuppression = () => {
     this.document.removeEventListener("click", this.suppressClick, { capture: true });
     this.document.removeEventListener("pointerdown", this.clearClickSuppression, { capture: true });
@@ -167,7 +175,7 @@ export class SidebarPointerSensor {
     this.window.removeEventListener("blur", this.cancel);
     this.window.removeEventListener("pagehide", this.cancel);
     this.window.removeEventListener("resize", this.cancel);
-    this.document.removeEventListener("dragstart", this.preventDefault);
+    this.document.removeEventListener("dragstart", this.dragStart);
     this.document.removeEventListener("contextmenu", this.preventDefault);
     this.document.removeEventListener("selectionchange", this.clearSelection);
     if (
