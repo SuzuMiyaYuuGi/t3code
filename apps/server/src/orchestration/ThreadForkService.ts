@@ -256,6 +256,27 @@ export const make = Effect.gen(function* () {
         });
       }
 
+      if (input.prompt !== undefined) {
+        // An edited prompt: the fork ends before the original user message,
+        // and the rewritten text continues the conversation from there.
+        yield* dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make(yield* randomId),
+          threadId,
+          message: {
+            messageId: MessageId.make(yield* randomId),
+            role: "user",
+            text: input.prompt,
+            attachments: [],
+          },
+          modelSelection: source.modelSelection,
+          runtimeMode: source.runtimeMode,
+          interactionMode: source.interactionMode,
+          ...(input.promptSuggestion ? { promptSuggestion: input.promptSuggestion } : {}),
+          createdAt: DateTime.formatIso(yield* DateTime.now),
+        });
+      }
+
       return { threadId, continuation } satisfies ThreadForkResult;
     },
   );

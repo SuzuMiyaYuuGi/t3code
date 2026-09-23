@@ -131,6 +131,7 @@ import {
   SquarePenIcon,
   TerminalIcon,
   GitForkIcon,
+  PencilIcon,
   Undo2Icon,
   WrenchIcon,
   XIcon,
@@ -2250,6 +2251,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
               <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
             )}
             <ForkFromMessageButton messageId={row.message.id} />
+            <EditMessageButton messageId={row.message.id} text={row.message.text} />
             {resolvedContext.text && (
               <MessageCopyButton
                 // Structured paste needs the canonical links to retain their positions.
@@ -2330,6 +2332,41 @@ function RevertUserMessageButton({
 }
 
 /** Opens the fork dialog for a new thread that keeps history up to this message. */
+/** Rewrites a sent prompt in a new thread that branches just before it. */
+function EditMessageButton({ messageId, text }: { messageId: MessageId; text: string }) {
+  const ctx = use(TimelineRowCtx);
+  const threadRef = ctx.threadRef;
+  if (!threadRef || text.trim().length === 0) return null;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              const thread = readThreadShell(threadRef);
+              openThreadForkDialog({
+                threadRef,
+                upToMessageId: messageId,
+                sourceTitle: thread?.title ?? "thread",
+                sourceBranch: thread?.branch ?? null,
+                editPrompt: text,
+              });
+            }}
+            aria-label="Edit and fork"
+          />
+        }
+      >
+        <PencilIcon className="size-3" />
+      </TooltipTrigger>
+      <TooltipPopup side="top">Edit and fork</TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function ForkFromMessageButton({ messageId }: { messageId: MessageId }) {
   const ctx = use(TimelineRowCtx);
   const threadRef = ctx.threadRef;

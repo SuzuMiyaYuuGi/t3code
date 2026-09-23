@@ -636,7 +636,10 @@ native fork get the history as `fork-transcript:` messages, and `ProviderCommand
 them as context on the new thread's first turn only. The workspace is either the source
 worktree or a new worktree branched from the source branch. Web/desktop expose it as
 **Clone thread…** in the thread menu and **Fork from here** on messages; mobile has no entry
-point yet.
+point yet. **Edit and fork** on a user message opens the same dialog with the prompt editable:
+the fork ends before that message, and `ThreadForkInput.prompt` makes the service dispatch the
+edited text as the new thread's first `thread.turn.start`, with the source thread's model,
+runtime, and interaction modes and the client's prompt-suggestion preference.
 
 **Implementation evidence:** `packages/contracts/src/threadFork.ts`,
 `apps/server/src/orchestration/ThreadForkService.ts`, `apps/server/src/provider/Layers/{CodexAdapter,ClaudeAdapter,ProviderService}.ts`,

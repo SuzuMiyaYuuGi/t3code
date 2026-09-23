@@ -314,6 +314,36 @@ it.layer(integrationLayer)("ThreadForkService", (it) => {
     }),
   );
 
+  it.effect("replaces an edited prompt and sends it as the fork's first turn", () =>
+    Effect.gen(function* () {
+      const snapshots = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
+      const service = yield* makeService({ forkConversation: () => Effect.succeed(null) });
+
+      const result = yield* service.fork({
+        sourceThreadId: SOURCE_THREAD_ID,
+        upToMessageId: MessageId.make("u2"),
+        workspace: { kind: "same" },
+        prompt: "เพิ่มเทสต์แบบ integration",
+      });
+
+      const forked = Option.getOrThrow(yield* snapshots.getThreadDetailById(result.threadId));
+      // it.effect's test clock starts at the epoch, so compare without order.
+      expect(forked.messages.map((entry) => [entry.role, entry.text])).toHaveLength(3);
+      expect(forked.messages.map((entry) => [entry.role, entry.text])).toEqual(
+        expect.arrayContaining([
+          ["user", "ช่วยแก้บั๊ก"],
+          ["assistant", "แก้แล้ว"],
+          ["user", "เพิ่มเทสต์แบบ integration"],
+        ]),
+      );
+      // The edited prompt is a live turn, not imported history.
+      const edited = forked.messages.find((entry) => entry.text === "เพิ่มเทสต์แบบ integration")!;
+      expect(isForkTranscriptMessageId(edited.id)).toBe(false);
+      const source = Option.getOrThrow(yield* snapshots.getThreadDetailById(SOURCE_THREAD_ID));
+      expect(source.messages.map((entry) => entry.text)).toContain("เพิ่มเทสต์ด้วย");
+    }),
+  );
+
   it.effect("rejects unknown messages and running sources", () =>
     Effect.gen(function* () {
       const engine = yield* OrchestrationEngine.OrchestrationEngineService;

@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { MessageId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { PromptSuggestionPreference } from "./orchestration.ts";
 
 /**
  * Where the forked thread works. `same` shares the source thread's worktree;
@@ -17,6 +18,12 @@ export const ThreadForkInput = Schema.Struct({
   upToMessageId: Schema.NullOr(MessageId),
   workspace: ThreadForkWorkspace,
   title: Schema.optional(TrimmedNonEmptyString),
+  /**
+   * Edited prompt sent as the new thread's first turn. Paired with an
+   * `upToMessageId` on a user message, the fork replaces that prompt.
+   */
+  prompt: Schema.optional(TrimmedNonEmptyString),
+  promptSuggestion: Schema.optional(PromptSuggestionPreference),
 });
 export type ThreadForkInput = typeof ThreadForkInput.Type;
 

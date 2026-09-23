@@ -15,6 +15,11 @@ export interface ThreadForkDialogRequest {
   readonly upToMessageId: MessageId | null;
   readonly sourceTitle: string;
   readonly sourceBranch: string | null;
+  /**
+   * Set when editing a sent prompt: the fork ends before that user message
+   * and this text, once edited, becomes the new thread's first turn.
+   */
+  readonly editPrompt?: string;
 }
 
 interface ThreadForkDialogState {
