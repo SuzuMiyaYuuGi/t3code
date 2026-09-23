@@ -223,12 +223,14 @@ the parent cannot capture the parent thread or suppress its final completion. Th
 reaper also settles an old active turn when no live provider session owns it, while preserving
 genuinely live long-running turns. Fork transcript correlation supports Codex and Claude. Antigravity retains upstream's task and batch presentation.
 
+The composer's subagent menu labels each run with its name and, underneath, the agent definition, model, and effort (`sonnet-medium · deepseek-v4.1-flash · medium effort`). The client subagent fold treats a task's start row as the verdict for every later row of that task: Claude's `task_notification` completion carries no task type, so ingestion stamps it `agent`, and without the sticky verdict a finished background shell reappeared as a subagent with no model or effort.
+
 **Implementation evidence:** `packages/contracts/src/{provider,providerRuntime,orchestration}.ts`,
 `apps/server/src/provider/Layers/{CodexSessionRuntime,CodexAdapter,ClaudeAdapter,ProviderSessionReaper}.ts`,
 `apps/server/src/provider/Layers/CodexCollabRuntime.integration.test.ts`,
 `apps/server/src/orchestration/`, `apps/server/src/persistence/Migrations/040_ProjectionSubagentIds.ts`,
 and `apps/web/src/components/{BranchToolbar,ChatView,RightPanelTabs}.tsx`,
-`apps/web/src/components/BranchToolbar.logic.ts`,
+`apps/web/src/components/BranchToolbar.logic.ts`, `packages/client-runtime/src/state/subagentRuntime.ts`,
 `apps/web/src/components/chat/{MessagesTimeline,SubagentPanel}.tsx`, `apps/web/src/session-logic.ts`,
 and `apps/web/src/rightPanelStore.ts`.
 

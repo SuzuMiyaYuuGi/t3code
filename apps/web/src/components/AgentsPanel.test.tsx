@@ -63,6 +63,7 @@ describe("AgentsPanel", () => {
     expect(mergeSubagentRuns([], model)[0]).toMatchObject({
       id: "child-thread-1",
       title: "Reviewer",
+      role: "reviewer",
       model: "gpt-5.6",
       reasoningEffort: "high",
       status: "completed",

@@ -115,9 +115,11 @@ function subagentMenuLabel(run: SubagentRunSummary): string {
 }
 
 function subagentMenuMetadata(run: SubagentRunSummary): string {
-  const values = [run.model, run.reasoningEffort ? `${run.reasoningEffort} effort` : null].filter(
-    (value): value is string => Boolean(value),
-  );
+  const values = [
+    run.role && run.role !== run.title ? run.role : null,
+    run.model,
+    run.reasoningEffort ? `${run.reasoningEffort} effort` : null,
+  ].filter((value): value is string => Boolean(value));
   return values.length > 0 ? values.join(" · ") : "Model and effort unavailable";
 }
 

@@ -1112,6 +1112,8 @@ export interface SubagentRunSummary {
   id: string;
   title: string;
   prompt: string;
+  /** Agent definition that ran it, e.g. `opus-medium`. */
+  role?: string;
   model?: string;
   reasoningEffort?: string;
   status: "inProgress" | "completed" | "failed" | "stopped";
@@ -1234,6 +1236,7 @@ export function mergeSubagentRuns(
       id: agent.id,
       title: agent.title,
       prompt: previous?.prompt ?? "",
+      ...(agent.role ? { role: agent.role } : previous?.role ? { role: previous.role } : {}),
       ...(agent.model ? { model: agent.model } : previous?.model ? { model: previous.model } : {}),
       ...(agent.effort
         ? { reasoningEffort: agent.effort }

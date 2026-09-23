@@ -891,3 +891,27 @@ describe("nested agents vs subagent shells", () => {
     expect(agents.map((agent) => agent.id)).toEqual(["nested-1"]);
   });
 });
+
+describe("foldSubagentActivities background tasks", () => {
+  it("keeps a background shell out of the roster when its completion is stamped agent", () => {
+    // Claude's task_notification completion has no taskType, so ingestion
+    // stamps it "agent"; the start row already said it was a shell.
+    const agents = foldSubagentActivities([
+      activity("task.started", {
+        taskId: "bs-1",
+        taskType: "local_bash",
+        title: "Start parent build server on port 3479",
+        model: "claude-opus-5-5",
+        effort: "xhigh",
+      }),
+      activity("task.completed", { taskId: "bs-1", taskType: "local_bash", status: "stopped" }),
+      activity("task.completed", {
+        taskId: "bs-1",
+        agentKind: "agent",
+        status: "stopped",
+        title: "Start parent build server on port 3479",
+      }),
+    ]);
+    expect(agents).toEqual([]);
+  });
+});
