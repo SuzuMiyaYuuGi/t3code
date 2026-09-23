@@ -170,6 +170,17 @@ export interface ProviderAdapterShape<TError> {
   ) => Effect.Effect<ProviderThreadSnapshot, TError>;
 
   /**
+   * Copy the provider conversation into a new native conversation that keeps
+   * the first `keepTurns` turns, without touching the source. The result is
+   * the resume cursor a new T3 thread persists to continue from the copy.
+   * Omitted when the provider cannot branch its history.
+   */
+  readonly forkThread?: (
+    threadId: ThreadId,
+    input: { readonly keepTurns: number },
+  ) => Effect.Effect<{ readonly resumeCursor: unknown }, TError>;
+
+  /**
    * Upload a thread to the provider when the adapter supports feedback.
    */
   readonly uploadFeedback?: (

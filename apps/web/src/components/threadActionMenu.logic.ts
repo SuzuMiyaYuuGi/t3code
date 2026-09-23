@@ -17,6 +17,7 @@ export type ThreadActionMenuId =
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
+  | "clone"
   | "rename"
   | "regenerate-title"
   | "mark-unread"
@@ -108,7 +109,8 @@ export function buildThreadActionMenuItems(
               },
         ]
       : []),
-    { id: "rename", label: "Rename thread", icon: "pencil", separatorBefore: true },
+    { id: "clone", label: "Clone thread…", icon: "git-fork", separatorBefore: true },
+    { id: "rename", label: "Rename thread", icon: "pencil" },
     ...(state.supports.titleRegeneration
       ? [
           {

@@ -5043,6 +5043,54 @@ describe("ProviderCommandReactor", () => {
     }),
   );
 
+  it.each([
+    ["fork-transcript:", true],
+    ["fork:", false],
+  ])("replays %s history as context only on the first turn: %s", async (prefix, replays) => {
+    const harness = await createHarness();
+    const now = "2026-09-22T00:00:00.000Z";
+    await harness.dispatch({
+      type: "thread.history.import",
+      commandId: CommandId.make(`cmd-fork-history-${prefix}`),
+      threadId: ThreadId.make("thread-1"),
+      messages: [
+        {
+          messageId: MessageId.make(`${prefix}thread-1:000000`),
+          role: "user",
+          text: "ช่วยแก้บั๊ก",
+          createdAt: "2026-09-21T23:58:00.000Z",
+        },
+        {
+          messageId: MessageId.make(`${prefix}thread-1:000001`),
+          role: "assistant",
+          text: "แก้แล้ว",
+          createdAt: "2026-09-21T23:59:00.000Z",
+        },
+      ],
+    });
+    await harness.dispatch({
+      type: "thread.turn.start",
+      commandId: CommandId.make(`cmd-fork-turn-start-${prefix}`),
+      threadId: ThreadId.make("thread-1"),
+      message: {
+        messageId: MessageId.make("user:fork-follow-up"),
+        role: "user",
+        text: "เพิ่มเทสต์ด้วย",
+        attachments: [],
+      },
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      runtimeMode: "approval-required",
+      createdAt: now,
+    });
+    await waitFor(() => harness.sendTurn.mock.calls.length >= 1);
+
+    const sent = harness.sendTurn.mock.calls[0]?.[0] as { input?: string } | undefined;
+    const input = sent?.input ?? "";
+    expect(input.endsWith("เพิ่มเทสต์ด้วย")).toBe(true);
+    expect(input.includes("<forked_conversation>")).toBe(replays);
+    expect(input.includes("USER:\nช่วยแก้บั๊ก")).toBe(replays);
+  });
+
   effectIt.effect("stops a ready provider session after automatic settlement", () =>
     Effect.gen(function* () {
       const sessionStopped = yield* Deferred.make<void>();

@@ -2519,6 +2519,27 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     );
   });
 
+  const forkConversation: ProviderServiceMethod<"forkConversation"> = Effect.fn("forkConversation")(
+    function* (input) {
+      // Recovery may start the source session again; forking reads its history.
+      const routed = yield* resolveRoutableSession({
+        threadId: input.threadId,
+        operation: "ProviderService.forkConversation",
+        allowRecovery: true,
+      });
+      if (!routed.adapter.forkThread) return null;
+      const forked = yield* routed.adapter.forkThread(routed.threadId, {
+        keepTurns: input.keepTurns,
+      });
+      if (forked.resumeCursor === undefined) return null;
+      return {
+        provider: routed.adapter.provider,
+        providerInstanceId: routed.instanceId,
+        resumeCursor: forked.resumeCursor,
+      };
+    },
+  );
+
   const uploadFeedback: ProviderServiceMethod<"uploadFeedback"> = Effect.fn("uploadFeedback")(
     function* (rawInput) {
       const input = yield* decodeInputOrValidationError({
@@ -2677,6 +2698,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     getInstanceInfo,
     assertConversationRollbackSupported,
     rollbackConversation,
+    forkConversation,
     conversationNavigation: {
       getCapability: getConversationNavigationCapability,
       getBinding: getConversationBinding,

@@ -406,6 +406,36 @@ validationLayer("CodexAdapterLive validation", (it) => {
     }),
   );
 
+  it.effect("forks the native thread at the kept turn count", () =>
+    Effect.gen(function* () {
+      const adapter = yield* CodexAdapter;
+      const threadId = asThreadId("thread-fork-count");
+      yield* adapter.startSession({
+        provider: ProviderDriverKind.make("codex"),
+        threadId,
+        runtimeMode: "full-access",
+      });
+      const runtime = validationRuntimeFactory.lastRuntime;
+      NodeAssert.ok(runtime);
+      runtime.readThreadImpl.mockResolvedValueOnce({
+        threadId: "provider-thread-source",
+        turns: [
+          { id: asTurnId("turn-1"), items: [] },
+          { id: asTurnId("turn-2"), items: [] },
+        ],
+      });
+
+      const forked = yield* adapter.forkThread!(threadId, { keepTurns: 1 });
+
+      NodeAssert.deepStrictEqual(runtime.prepareConversationCursorImpl.mock.calls.at(-1)?.[0], {
+        sourceNativeThreadId: "provider-thread-source",
+        targetTurnId: "turn-1",
+      });
+      NodeAssert.deepStrictEqual(forked, { resumeCursor: { threadId: "provider-thread-fork" } });
+      NodeAssert.equal(runtime.activateConversationCursorImpl.mock.calls.length, 0);
+    }),
+  );
+
   it.effect("resumes a prepared fork payload after the adapter runtime is restarted", () =>
     Effect.gen(function* () {
       const adapter = yield* CodexAdapter;

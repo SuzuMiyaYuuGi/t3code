@@ -170,6 +170,25 @@ export interface ProviderServiceShape {
     readonly numTurns: number;
   }) => Effect.Effect<void, ProviderServiceError>;
 
+  /**
+   * Copy the provider conversation behind `threadId` so a new thread can
+   * continue from its first `keepTurns` turns. Returns the binding to persist
+   * for that new thread, or `null` when the provider cannot branch history
+   * and the caller must fall back to replaying the transcript. Optional only
+   * so narrow test doubles need not implement it.
+   */
+  readonly forkConversation?: (input: {
+    readonly threadId: ThreadId;
+    readonly keepTurns: number;
+  }) => Effect.Effect<
+    {
+      readonly provider: ProviderDriverKind;
+      readonly providerInstanceId: ProviderInstanceId;
+      readonly resumeCursor: unknown;
+    } | null,
+    ProviderServiceError
+  >;
+
   /** Internal capability; absent only in narrow legacy/test service doubles. */
   readonly conversationNavigation?: ProviderConversationNavigationShape;
 

@@ -107,6 +107,25 @@ rules to connected environments that support shared settings. Offline environmen
 and older servers keep their previous values. Changing a rule does not reopen
 already settled threads.
 
+## Fork or clone a thread
+
+Choose **Clone thread…** from a thread's menu to start a new thread with the whole
+conversation, or hover a message and choose **Fork from here** to keep the
+conversation up to that point. Forking from an assistant reply keeps that reply;
+forking from one of your own messages branches before it, so you can send a
+different prompt instead. The original thread is never changed.
+
+To rewrite a prompt you already sent, hover your message and choose **Edit and fork**
+(the pencil). Edit the prompt, pick a workspace, and choose **Fork and send**: T3 Code
+opens a new thread from just before that message and sends the edited prompt there.
+Attachments on the original message are not carried over.
+
+The dialog asks whether the new thread shares the source thread's workspace or
+gets its own worktree branched from the source branch. Codex and Claude threads
+continue the copied conversation natively, so the agent remembers what happened.
+Other providers receive the copied history as context with your first message
+instead. Attachments and checkpoints are not copied.
+
 ## Link a pull request
 
 The server finds the PR for each unsettled thread's saved branch, even when your

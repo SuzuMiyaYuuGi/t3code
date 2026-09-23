@@ -604,6 +604,32 @@ and `apps/web/src/components/settings/SettingsPanels.tsx`.
 
 **Last updated:** 2026-09-16
 
+### DL037 — Fork and clone threads
+
+`threads.fork` copies a thread into a new one: the whole conversation (clone) or up to a chosen
+message (fork). `ThreadForkService` selects the messages, asks `ProviderService.forkConversation`
+to branch the provider conversation (Codex: `thread/fork` + `thread/rollback` on the copy; Claude:
+SDK `forkSession`, sharing the helper rewind already used), persists the resulting resume cursor
+as the new thread's binding, then creates the thread and imports the history. Providers without a
+native fork get the history as `fork-transcript:` messages, and `ProviderCommandReactor` prepends
+them as context on the new thread's first turn only. The workspace is either the source
+worktree or a new worktree branched from the source branch. Web/desktop expose it as
+**Clone thread…** in the thread menu and **Fork from here** on messages; mobile has no entry
+point yet. **Edit and fork** on a user message opens the same dialog with the prompt editable:
+the fork ends before that message, and `ThreadForkInput.prompt` makes the service dispatch the
+edited text as the new thread's first `thread.turn.start`, with the source thread's model,
+runtime, and interaction modes and the client's prompt-suggestion preference.
+
+**Implementation evidence:** `packages/contracts/src/threadFork.ts`,
+`apps/server/src/orchestration/ThreadForkService.ts`, `apps/server/src/provider/Layers/{CodexAdapter,ClaudeAdapter,ProviderService}.ts`,
+`apps/server/src/orchestration/Layers/ProviderCommandReactor.ts`, `apps/web/src/components/ThreadForkDialog.tsx`,
+`apps/web/src/state/threadFork.ts`, `apps/web/src/components/chat/MessagesTimeline.tsx`.
+
+**Recorded validation:** `ThreadForkService.test.ts`, reactor transcript replay tests, Codex and
+Claude `forkThread` adapter tests, web menu and branch-name tests, `vp run typecheck`.
+
+**Last updated:** 2026-09-22
+
 ## Merge History
 
 This is an append-only historical decision record. It provides context for integrations but never, by itself, establishes an ongoing fork divergence; use the current Divergence Log for that determination.
