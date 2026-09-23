@@ -202,16 +202,32 @@ describe("sidebar pointer lifecycle", () => {
 describe("SidebarPointerSensor native drag hand-off", () => {
   it("lets a sideways drag become a native split drag", () => {
     const { onCancel, onStart } = gesture();
-    const event = pointer("dragstart", { clientX: 16, clientY: 11 });
+    document.dispatchEvent(pointer("pointermove", { clientX: 14, clientY: 11 }));
+    // Electron reports dragstart at the origin; direction comes from pointermove.
+    const event = pointer("dragstart", { clientX: 0, clientY: 0 });
     document.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(false);
-    expect(onCancel).toHaveBeenCalledOnce();
     expect(onStart).not.toHaveBeenCalled();
+    // dnd-kit hears about it only once the native drag ends.
+    expect(onCancel).not.toHaveBeenCalled();
+    document.dispatchEvent(pointer("dragend"));
+    expect(onCancel).toHaveBeenCalledOnce();
+  });
+
+  it("steps aside for a sideways move past the activation distance", () => {
+    const { onCancel, onStart } = gesture();
+    const move = pointer("pointermove", { clientX: 20, clientY: 12 });
+    document.dispatchEvent(move);
+    expect(onStart).not.toHaveBeenCalled();
+    expect(move.defaultPrevented).toBe(false);
+    document.dispatchEvent(pointer("pointerup", { clientX: 20, clientY: 12 }));
+    expect(onCancel).toHaveBeenCalledOnce();
   });
 
   it("keeps a vertical drag as a sidebar reorder", () => {
     const { onCancel } = gesture();
-    const event = pointer("dragstart", { clientX: 11, clientY: 16 });
+    document.dispatchEvent(pointer("pointermove", { clientX: 11, clientY: 14 }));
+    const event = pointer("dragstart", { clientX: 0, clientY: 0 });
     document.dispatchEvent(event);
     expect(event.defaultPrevented).toBe(true);
     expect(onCancel).not.toHaveBeenCalled();

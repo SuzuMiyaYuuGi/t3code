@@ -25,7 +25,7 @@ export class SidebarPointerSensor {
     },
   ];
   autoScrollEnabled = true;
-  private phase: "pending" | "dragging" | "finished" = "pending";
+  private phase: "pending" | "handedOff" | "dragging" | "finished" = "pending";
   private readonly pointer: PointerEvent;
   private readonly document: Document;
   private readonly window: Window;
@@ -52,11 +52,30 @@ export class SidebarPointerSensor {
   private preventDefault = (event: Event) => event.preventDefault();
   // A sideways drag leaves the list for the split workspace, which listens for
   // the row's native drag. Up/down stays a reorder in this sensor.
+  // Electron's dragstart does not carry usable coordinates, so direction comes
+  // from the last pointermove before the browser's drag threshold.
+  private lastOffset = { x: 0, y: 0 };
   private dragStart = (event: DragEvent) => {
-    const dx = Math.abs(event.clientX - this.pointer.clientX);
-    const dy = Math.abs(event.clientY - this.pointer.clientY);
-    if (this.phase === "pending" && dx > dy) return this.cancel();
+    const { x, y } = this.lastOffset;
+    if (this.phase === "pending" && Math.abs(x) > Math.abs(y)) return this.handOff();
     event.preventDefault();
+  };
+  /**
+   * Step aside for the native drag without telling dnd-kit yet: cancelling
+   * re-renders the list, and a re-render during the drag's first frames
+   * aborts it. dnd-kit hears the cancel once the gesture is over.
+   */
+  private handOff = () => {
+    if (this.phase !== "pending") return;
+    this.phase = "handedOff";
+    this.detach();
+    const settle = () => {
+      this.document.removeEventListener("dragend", settle, { capture: true });
+      this.document.removeEventListener("pointerup", settle, { capture: true });
+      this.cancel();
+    };
+    this.document.addEventListener("dragend", settle, { capture: true });
+    this.document.addEventListener("pointerup", settle, { capture: true });
   };
   private clearClickSuppression = () => {
     this.document.removeEventListener("click", this.suppressClick, { capture: true });
@@ -79,6 +98,7 @@ export class SidebarPointerSensor {
         x: event.clientX - this.pointer.clientX,
         y: event.clientY - this.pointer.clientY,
       };
+      this.lastOffset = offset;
       if (Math.hypot(offset.x, offset.y) <= this.props.options.distance) {
         this.props.onPending(
           this.props.active,
@@ -88,6 +108,8 @@ export class SidebarPointerSensor {
         );
         return;
       }
+      // Sideways intent belongs to the split workspace's native drag.
+      if (Math.abs(offset.x) > Math.abs(offset.y)) return this.handOff();
       this.phase = "dragging";
       this.document.addEventListener("click", this.suppressClick, { capture: true });
       this.document.addEventListener("selectionchange", this.clearSelection);
@@ -115,10 +137,7 @@ export class SidebarPointerSensor {
   };
   cancel = () => this.finish(true);
 
-  private finish(cancelled: boolean) {
-    if (this.phase === "finished") return;
-    const aborted = this.phase === "pending";
-    this.phase = "finished";
+  private detach() {
     this.document.removeEventListener("pointermove", this.move, { capture: true });
     this.document.removeEventListener("pointerup", this.end, { capture: true });
     this.document.removeEventListener("pointercancel", this.pointerCancel, { capture: true });
@@ -129,6 +148,13 @@ export class SidebarPointerSensor {
     this.window.removeEventListener("resize", this.cancel);
     this.document.removeEventListener("dragstart", this.dragStart);
     this.document.removeEventListener("contextmenu", this.preventDefault);
+  }
+
+  private finish(cancelled: boolean) {
+    if (this.phase === "finished") return;
+    const aborted = this.phase === "pending" || this.phase === "handedOff";
+    this.phase = "finished";
+    this.detach();
     this.document.removeEventListener("selectionchange", this.clearSelection);
     // Cancellation can precede release by an arbitrary amount of time. Consume
     // that release click, or let a fresh pointerdown end suppression if release
