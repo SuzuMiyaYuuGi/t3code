@@ -159,7 +159,12 @@ import {
   reduceCommandPaletteUiState,
   type SearchOverlayMode,
 } from "./CommandPalette.logic";
-import { orderItemsByPreferredIds, sortLogicalProjectsForSidebar } from "./Sidebar.logic";
+import {
+  orderItemsByPreferredIds,
+  pickScopedAddProjectEnvironmentId,
+  resolveSidebarEnvironmentScope,
+  sortLogicalProjectsForSidebar,
+} from "./Sidebar.logic";
 import { resolveEnvironmentOptionLabel } from "./BranchToolbar.logic";
 import { CommandPaletteContent } from "./CommandPaletteContent";
 import { CommandPaletteResults } from "./CommandPaletteResults";
@@ -926,6 +931,16 @@ function OpenCommandPaletteDialog(props: {
       }),
     [activeDraftThread, activeThread, defaultProjectRef, handleNewThread],
   );
+  // The sidebar's machine scope: new-thread and add-project default to it.
+  const environmentScopeSetting = useUiStateStore((store) => store.sidebarEnvironmentScopeId);
+  const environmentScopeId = useMemo(
+    () =>
+      resolveSidebarEnvironmentScope(
+        environmentScopeSetting,
+        environments.map((environment) => environment.environmentId),
+      ),
+    [environmentScopeSetting, environments],
+  );
   const projectPickerEntries = useMemo(
     () =>
       buildSidebarProjectPickerEntries({
@@ -979,8 +994,11 @@ function OpenCommandPaletteDialog(props: {
 
     return options;
   }, [environments]);
-  const defaultAddProjectEnvironmentId =
-    addProjectEnvironmentOptions.find((option) => option.isConnected)?.environmentId ?? null;
+  // Browsing starts on the sidebar's chosen machine while it is connected.
+  const defaultAddProjectEnvironmentId = pickScopedAddProjectEnvironmentId(
+    addProjectEnvironmentOptions,
+    environmentScopeId,
+  );
   const wslAddProjectEnvironmentOption = useMemo(
     () =>
       addProjectEnvironmentOptions.find((option) => {
@@ -1261,7 +1279,10 @@ function OpenCommandPaletteDialog(props: {
     () =>
       enumerateCommandPaletteItems(
         buildProjectActionItems({
-          projects: pickerProjects,
+          projects:
+            environmentScopeId === null
+              ? pickerProjects
+              : pickerProjects.filter((project) => project.environmentId === environmentScopeId),
           valuePrefix: "new-thread-in",
           searchTerms: (project) => {
             const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
@@ -1300,6 +1321,8 @@ function OpenCommandPaletteDialog(props: {
             const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
             const contextualRefBelongsToGroup =
               contextualProjectRef !== null &&
+              (environmentScopeId === null ||
+                contextualProjectRef.environmentId === environmentScopeId) &&
               group?.memberProjectRefs.some(
                 (projectRef) =>
                   projectRef.environmentId === contextualProjectRef.environmentId &&
@@ -1315,6 +1338,7 @@ function OpenCommandPaletteDialog(props: {
       ),
     [
       contextualProjectRef,
+      environmentScopeId,
       handleNewThread,
       pickerProjects,
       projectEnvironmentLocationById,

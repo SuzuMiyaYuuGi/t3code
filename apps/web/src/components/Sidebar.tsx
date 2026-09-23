@@ -175,6 +175,8 @@ import {
   resolveAdjacentThreadId,
   resolveSidebarDropTarget,
   resolveSidebarDropVerb,
+  resolveSidebarEnvironmentScope,
+  resolveSidebarScopedProjectKeys,
   type SidebarDropVerb,
   resolveSplitViewDetachNavigationTarget,
   resolveSplitViewGroupRowStyle,
@@ -200,6 +202,7 @@ import {
   type SidebarSection,
 } from "./Sidebar.logic";
 import { useSidebarThreadFilterStore } from "../sidebarThreadFilterStore";
+import { SidebarEnvironmentScope } from "./sidebar/SidebarEnvironmentScope";
 import { SidebarThreadFilterMenu } from "./sidebar/SidebarThreadFilterMenu";
 import { resolveLocalCheckoutBranchMismatch } from "./BranchToolbar.logic";
 import {
@@ -2434,6 +2437,29 @@ export default function Sidebar() {
       ),
     [environments],
   );
+  // Machine scope: narrows the whole sidebar to one environment and becomes
+  // the default target for new threads and projects (see useHandleNewThread).
+  const environmentScopeSetting = useUiStateStore((store) => store.sidebarEnvironmentScopeId);
+  const setEnvironmentScopeId = useUiStateStore((store) => store.setSidebarEnvironmentScopeId);
+  const environmentScopeId = useMemo(
+    () =>
+      resolveSidebarEnvironmentScope(
+        environmentScopeSetting,
+        environments.map((environment) => environment.environmentId),
+      ),
+    [environmentScopeSetting, environments],
+  );
+  const environmentScopeOptions = useMemo(
+    () =>
+      environments.map((environment) => ({
+        environmentId: environment.environmentId,
+        label: environment.label,
+        machine: environmentMachineById.get(environment.environmentId) ?? "server",
+        isConnected: environment.connection.phase === "connected",
+        isPrimary: environment.environmentId === primaryEnvironmentId,
+      })),
+    [environmentMachineById, environments, primaryEnvironmentId],
+  );
   const orderedProjects = useMemo(
     () =>
       orderItemsByPreferredIds({
@@ -2560,12 +2586,18 @@ export default function Sidebar() {
   const projectScopeItems = useMemo(
     () => [
       { value: "all", label: "All projects" },
-      ...projectGroups.map((project) => ({
-        value: project.projectKey,
-        label: project.displayName,
-      })),
+      ...projectGroups
+        .filter(
+          (project) =>
+            environmentScopeId === null ||
+            project.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
+        )
+        .map((project) => ({
+          value: project.projectKey,
+          label: project.displayName,
+        })),
     ],
-    [projectGroups],
+    [environmentScopeId, projectGroups],
   );
   // Same-named projects on two machines are only told apart by where they
   // live, so rows on another machine carry its icon once the catalog spans
@@ -2614,14 +2646,15 @@ export default function Sidebar() {
   );
   const scopedProjectKeys = useMemo(
     () =>
-      scopedProjectGroup === null
-        ? null
-        : new Set(
-            scopedProjectGroup.memberProjectRefs.map(
-              (projectRef) => `${projectRef.environmentId}:${projectRef.projectId}`,
-            ),
-          ),
-    [scopedProjectGroup],
+      resolveSidebarScopedProjectKeys({
+        environmentId: environmentScopeId,
+        projectRefs: projects.map((project) => ({
+          environmentId: project.environmentId,
+          projectId: project.id,
+        })),
+        projectScopeRefs: scopedProjectGroup?.memberProjectRefs ?? null,
+      }),
+    [environmentScopeId, projects, scopedProjectGroup],
   );
   // A persisted scope whose project is gone falls back to all projects, but
   // only after every catalog environment has a live project snapshot. Cached
@@ -2845,9 +2878,13 @@ export default function Sidebar() {
   const searchEnvironmentIds = useMemo(
     () =>
       environments
-        .filter((environment) => environment.connection.phase === "connected")
+        .filter(
+          (environment) =>
+            environment.connection.phase === "connected" &&
+            (environmentScopeId === null || environment.environmentId === environmentScopeId),
+        )
         .map((environment) => environment.environmentId),
-    [environments],
+    [environmentScopeId, environments],
   );
   // useThreadSearch owns the debounce and the two-character floor.
   const threadSearch = useThreadSearch(searchEnvironmentIds, threadSearchQuery);
@@ -4731,6 +4768,26 @@ export default function Sidebar() {
           // Lifted above the stage backdrop, whose fade bleeds below the
           // header and would otherwise paint across the search row's outline.
           <SidebarGroup className="relative z-[1] p-[var(--sidebar-content-inset)] pt-1">
+            {environmentScopeOptions.length >= 2 ? (
+              <SidebarEnvironmentScope
+                options={environmentScopeOptions}
+                environmentId={environmentScopeId}
+                onEnvironmentChange={(environmentId) => {
+                  setEnvironmentScopeId(environmentId);
+                  // A project scope with no member on the new machine would
+                  // leave an empty list behind a filter the user can't see.
+                  if (
+                    environmentId !== null &&
+                    scopedProjectGroup !== null &&
+                    !scopedProjectGroup.memberProjectRefs.some(
+                      (ref) => ref.environmentId === environmentId,
+                    )
+                  ) {
+                    setProjectScopeKey(null);
+                  }
+                }}
+              />
+            ) : null}
             <SidebarThreadHeader
               searchFieldRef={headerSearchRef}
               hasProjects={projectGroups.length > 0}

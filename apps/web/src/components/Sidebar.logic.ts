@@ -1077,6 +1077,63 @@ export function sidebarThreadMatchesFilter(input: {
   return matchesStatusFilter(resolveSidebarThreadStatus(thread), bucket, filter.statuses);
 }
 
+/** The machine the sidebar is scoped to, or null for all machines. A saved
+    choice whose machine was removed reads as all machines, and so does any
+    choice while only one machine is saved (the picker is hidden then). */
+export function resolveSidebarEnvironmentScope(
+  scope: string | null,
+  environmentIds: readonly string[],
+): string | null {
+  if (scope === null || environmentIds.length < 2) return null;
+  return environmentIds.includes(scope) ? scope : null;
+}
+
+interface SidebarProjectRef {
+  readonly environmentId: string;
+  readonly projectId: string;
+}
+
+/** Project keys (`environmentId:projectId`) the list may show, or null for all.
+    The machine scope narrows the project scope; a project group that spans
+    machines keeps only its members on the chosen machine. */
+export function resolveSidebarScopedProjectKeys(input: {
+  readonly environmentId: string | null;
+  readonly projectRefs: readonly SidebarProjectRef[];
+  readonly projectScopeRefs: readonly SidebarProjectRef[] | null;
+}): ReadonlySet<string> | null {
+  const { environmentId, projectRefs, projectScopeRefs } = input;
+  if (environmentId === null && projectScopeRefs === null) return null;
+  const refs = (projectScopeRefs ?? projectRefs).filter(
+    (ref) => environmentId === null || ref.environmentId === environmentId,
+  );
+  return new Set(refs.map((ref) => `${ref.environmentId}:${ref.projectId}`));
+}
+
+/** New threads start in the first ordered project on the chosen machine, and
+    never on another machine: null lets the caller ask for a project instead. */
+export function pickScopedDefaultProject<T extends { readonly environmentId: string }>(
+  orderedProjects: readonly T[],
+  environmentId: string | null,
+): T | null {
+  return (
+    orderedProjects.find(
+      (project) => environmentId === null || project.environmentId === environmentId,
+    ) ?? null
+  );
+}
+
+/** Add project browses the chosen machine when it is connected, otherwise the
+    first connected machine. */
+export function pickScopedAddProjectEnvironmentId<
+  T extends { readonly environmentId: string; readonly isConnected: boolean },
+>(options: readonly T[], environmentId: string | null): T["environmentId"] | null {
+  const connected = options.filter((option) => option.isConnected);
+  return (
+    (connected.find((option) => option.environmentId === environmentId) ?? connected[0])
+      ?.environmentId ?? null
+  );
+}
+
 /** First VALID timestamp wins: `a ?? b` falls through on null, but a present-
     yet-malformed string must also fall through to the next candidate rather
     than sink the row to the epoch. */

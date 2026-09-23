@@ -16,7 +16,12 @@ import {
   useComposerDraftStore,
 } from "../composerDraftStore";
 import { newDraftId, newThreadId } from "../lib/utils";
-import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+import {
+  orderItemsByPreferredIds,
+  pickScopedDefaultProject,
+  resolveSidebarEnvironmentScope,
+} from "../components/Sidebar.logic";
+import { useEnvironments } from "../state/environments";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
@@ -469,12 +474,26 @@ export function useHandleNewThread() {
     });
   }, [projectOrder, projects]);
   const handleNewThread = useNewThreadHandler();
+  // The sidebar's machine scope decides where a context-free new thread lands.
+  const environmentScopeSetting = useUiStateStore((store) => store.sidebarEnvironmentScopeId);
+  const { environments } = useEnvironments();
+  const defaultProject = useMemo(
+    () =>
+      pickScopedDefaultProject(
+        orderedProjects,
+        resolveSidebarEnvironmentScope(
+          environmentScopeSetting,
+          environments.map((environment) => environment.environmentId),
+        ),
+      ),
+    [environmentScopeSetting, environments, orderedProjects],
+  );
 
   return {
     activeDraftThread,
     activeThread,
-    defaultProjectRef: orderedProjects[0]
-      ? scopeProjectRef(orderedProjects[0].environmentId, orderedProjects[0].id)
+    defaultProjectRef: defaultProject
+      ? scopeProjectRef(defaultProject.environmentId, defaultProject.id)
       : null,
     handleNewThread,
     routeDraftId,

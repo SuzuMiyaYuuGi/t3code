@@ -671,6 +671,30 @@ the chip as one character in every coordinate space.
 
 **Last updated:** 2026-09-22
 
+### DL039 — Sidebar machine picker
+
+With two or more environments saved, a machine picker sits above the sidebar search: "ทุกเครื่อง"
+(all machines) or one environment, shown with its machine icon, connection dot, and "(เครื่องนี้)"
+for the primary environment. Choosing a machine narrows the thread list, drafts, search, and the
+project-scope menu to that environment by folding it into `scopedProjectKeys`, so every consumer of
+the existing project scope follows. It also makes that machine the default for context-free new
+threads (`useHandleNewThread`, shared by the sidebar button, keybindings, and the command palette),
+limits the "New thread in…" project picker to that machine, and defaults Add project browsing to it
+while it is connected. A new thread never falls back to another machine. The choice persists in the UI store; a removed machine, or a single saved machine, reads
+as all machines. Web and desktop only; LegacySidebar and mobile are unchanged.
+
+**Implementation evidence:** `apps/web/src/components/sidebar/SidebarEnvironmentScope.tsx`,
+`apps/web/src/components/Sidebar.logic.ts`, `apps/web/src/components/Sidebar.tsx`,
+`apps/web/src/hooks/useHandleNewThread.ts`, `apps/web/src/components/CommandPalette.tsx`, and
+`apps/web/src/uiStateStore.ts`.
+
+**Recorded validation:** `Sidebar.environmentScope.test.ts`, `uiStateStore.test.ts`,
+`Sidebar.logic.test.ts`, `useHandleNewThread.test.ts`, `vp check`, `vp run typecheck`, and a web
+pass against a local environment plus a paired remote NixOS environment (scoping, picker, search,
+reload persistence).
+
+**Last updated:** 2026-09-23
+
 ## Merge History
 
 This is an append-only historical decision record. It provides context for integrations but never, by itself, establishes an ongoing fork divergence; use the current Divergence Log for that determination.
