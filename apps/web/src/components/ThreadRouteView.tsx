@@ -112,7 +112,7 @@ function StandaloneThreadDropWorkspace({
 
   return (
     <div
-      className="relative h-full min-h-0"
+      className="relative flex min-h-0 min-w-0 flex-1"
       onDragEnd={() => {
         endSplitThreadDrag();
         setDropHint(null);

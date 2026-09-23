@@ -198,3 +198,22 @@ describe("sidebar pointer lifecycle", () => {
     expect(next.onEnd).toHaveBeenCalledOnce();
   });
 });
+
+describe("SidebarPointerSensor native drag hand-off", () => {
+  it("lets a sideways drag become a native split drag", () => {
+    const { onCancel, onStart } = gesture();
+    const event = pointer("dragstart", { clientX: 16, clientY: 11 });
+    document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it("keeps a vertical drag as a sidebar reorder", () => {
+    const { onCancel } = gesture();
+    const event = pointer("dragstart", { clientX: 11, clientY: 16 });
+    document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(onCancel).not.toHaveBeenCalled();
+  });
+});
