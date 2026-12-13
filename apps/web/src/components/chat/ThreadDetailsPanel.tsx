@@ -16,7 +16,7 @@ import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
 import ProjectScriptsControl, { type ProjectScriptActionResult } from "../ProjectScriptsControl";
-import { T } from "gt-react";
+import { T, useGT } from "gt-react";
 import { useState, type ComponentProps, type ReactNode } from "react";
 import { ThreadDetailsCard } from "./ThreadDetailsCard";
 import { OpenInPicker } from "./OpenInPicker";
@@ -25,6 +25,7 @@ import { ThreadAutomationsPanel } from "./ThreadAutomationsPanel";
 import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
+import { ThreadOutputsSection } from "./ThreadOutputsSection";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -117,6 +118,7 @@ const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId
 );
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+  const gt = useGT();
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
@@ -324,6 +326,15 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               showActions={visible.gitActions}
             />
           ) : null,
+          outputs:
+            density === "full" && !props.draftId && visible.outputs && props.gitCwd ? (
+              <ThreadOutputsSection
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                cwd={props.gitCwd}
+                projectName={props.activeProjectName ?? gt("Project")}
+              />
+            ) : null,
           servers:
             density === "full" && !props.draftId && visible.servers ? (
               <ThreadServersPanel environmentId={props.environmentId} threadId={props.threadId} />

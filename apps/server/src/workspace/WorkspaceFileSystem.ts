@@ -2,14 +2,17 @@
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 
-import type {
-  FilesystemEntryMetadata,
-  FilesystemGetMetadataInput,
-  FilesystemGetMetadataResult,
-  ProjectReadFileInput,
-  ProjectReadFileResult,
-  ProjectWriteFileInput,
-  ProjectWriteFileResult,
+import {
+  type FilesystemEntryMetadata,
+  type FilesystemGetMetadataInput,
+  type FilesystemGetMetadataResult,
+  type ProjectReadFileInput,
+  type ProjectReadFileResult,
+  ProjectUploadOutputError,
+  type ProjectUploadOutputInput,
+  type ProjectUploadOutputResult,
+  type ProjectWriteFileInput,
+  type ProjectWriteFileResult,
 } from "@t3tools/contracts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -30,6 +33,12 @@ import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
 import { fileHeaderMimeType } from "./fileHeaderMimeType.ts";
 import { toHostDrivePath } from "./hostDrivePath.ts";
+import {
+  numberedName,
+  shareSafeName,
+  SUZUMIYA_OUTPUT_FOLDER,
+  suzumiyaFilesRoot,
+} from "./suzumiyaOutput.ts";
 
 const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
 // Reading a file whose bytes never arrive (macOS evicted it to iCloud and the sync is stalled) holds a
@@ -155,6 +164,15 @@ export class WorkspaceFileSystem extends Context.Service<
       | WorkspaceFileSystemError
       | WorkspacePaths.WorkspacePathOutsideRootError
       | KnownWorkspaces.UnknownWorkspaceError
+    >;
+    /** Copies a file into the Suzumiya Files share under `T3 Output/<project>`, never overwriting. */
+    readonly uploadOutput: (
+      input: ProjectUploadOutputInput,
+    ) => Effect.Effect<
+      ProjectUploadOutputResult,
+      | ProjectUploadOutputError
+      | WorkspaceFileSystemError
+      | WorkspacePaths.WorkspacePathOutsideRootError
     >;
   }
 >()("t3/workspace/WorkspaceFileSystem") {}
@@ -704,7 +722,61 @@ export const make = Effect.gen(function* () {
     return { relativePath: target.relativePath };
   });
 
-  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile });
+  const uploadOutput: WorkspaceFileSystem["Service"]["uploadOutput"] = Effect.fn(
+    "WorkspaceFileSystem.uploadOutput",
+  )(function* (input) {
+    // Reading follows readFile's rules, so an upload reaches no file a read could not.
+    const target = yield* resolveReadTarget({ cwd: input.cwd, relativePath: input.relativePath });
+    const source = target.realTargetPath;
+    if (source === null) {
+      return yield* new ProjectUploadOutputError({
+        message: `The file '${input.relativePath}' no longer exists.`,
+      });
+    }
+    if (yield* isServerInternalPath(source)) {
+      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    }
+    const root = suzumiyaFilesRoot(yield* HostProcess.Environment, yield* HostProcess.Platform);
+    const folder = shareSafeName(input.projectName, "Project");
+    const name = shareSafeName(path.basename(source), "output");
+    const destinationDir = path.join(root, SUZUMIYA_OUTPUT_FOLDER, folder);
+    const sharePath = yield* Effect.tryPromise({
+      try: async () => {
+        if (!(await NodeFSP.stat(source)).isFile()) throw new Error("Only files can be uploaded.");
+        // The root is a mount or share; creating it would write to the local disk instead.
+        await NodeFSP.access(root).catch((cause) => {
+          throw new Error(`Suzumiya Files is not reachable at '${root}'.`, { cause });
+        });
+        await NodeFSP.mkdir(destinationDir, { recursive: true });
+        for (let n = 0; n < 1000; n++) {
+          const candidate = numberedName(name, n);
+          try {
+            // EXCL keeps an existing upload; the next number is tried instead.
+            await NodeFSP.copyFile(
+              source,
+              path.join(destinationDir, candidate),
+              NodeFS.constants.COPYFILE_EXCL,
+            );
+            return `${SUZUMIYA_OUTPUT_FOLDER}/${folder}/${candidate}`;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          }
+        }
+        throw new Error(`Too many copies of '${name}' in '${destinationDir}'.`);
+      },
+      catch: (cause) =>
+        new ProjectUploadOutputError({
+          message: cause instanceof Error ? cause.message : "Failed to upload the file.",
+          cause,
+        }),
+    });
+    return { sharePath };
+  });
+
+  return WorkspaceFileSystem.of({ getMetadata, readFile, writeFile, uploadOutput });
 });
 
 export const layer = Layer.effect(WorkspaceFileSystem, make);

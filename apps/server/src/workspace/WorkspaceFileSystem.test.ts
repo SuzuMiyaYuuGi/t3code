@@ -694,4 +694,62 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceFileSystemLive", (i
       }),
     );
   });
+
+  describe("uploadOutput", () => {
+    it.effect("copies into T3 Output/<project>, numbering instead of overwriting", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const share = yield* makeTempDir;
+        yield* writeTextFile(cwd, "out/deck.html", "<h1>v1</h1>");
+        const upload = (projectName: string) =>
+          workspaceFileSystem
+            .uploadOutput({ cwd, relativePath: "out/deck.html", projectName })
+            .pipe(
+              Effect.provideService(HostProcess.Environment, { T3_SUZUMIYA_FILES_ROOT: share }),
+            );
+
+        expect(yield* upload("My: Project")).toEqual({
+          sharePath: "T3 Output/My_ Project/deck.html",
+        });
+        yield* writeTextFile(cwd, "out/deck.html", "<h1>v2</h1>");
+        expect(yield* upload("My: Project")).toEqual({
+          sharePath: "T3 Output/My_ Project/deck (1).html",
+        });
+        const folder = path.join(share, "T3 Output", "My_ Project");
+        expect(yield* fs.readFileString(path.join(folder, "deck.html"))).toBe("<h1>v1</h1>");
+        expect(yield* fs.readFileString(path.join(folder, "deck (1).html"))).toBe("<h1>v2</h1>");
+      }),
+    );
+
+    it.effect("refuses server state files and a share that is not there", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem.WorkspaceFileSystem;
+        const config = yield* ServerConfig.ServerConfig;
+        const path = yield* Path.Path;
+        const cwd = yield* makeTempDir;
+        const share = yield* makeTempDir;
+        yield* writeTextFile(config.secretsDir, "example.bin", "secret\n");
+        yield* writeTextFile(cwd, "report.md", "# Report\n");
+        const withRoot = (root: string) =>
+          Effect.provideService(HostProcess.Environment, { T3_SUZUMIYA_FILES_ROOT: root });
+
+        const secret = yield* workspaceFileSystem
+          .uploadOutput({
+            cwd,
+            relativePath: path.join(config.secretsDir, "example.bin"),
+            projectName: "p",
+          })
+          .pipe(withRoot(share), Effect.flip);
+        expect(secret).toBeInstanceOf(WorkspacePaths.WorkspacePathOutsideRootError);
+
+        const missingShare = yield* workspaceFileSystem
+          .uploadOutput({ cwd, relativePath: "report.md", projectName: "p" })
+          .pipe(withRoot(path.join(share, "not-mounted")), Effect.flip);
+        expect(missingShare.message).toContain("not reachable");
+      }),
+    );
+  });
 });

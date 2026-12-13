@@ -570,6 +570,28 @@ export const ProjectWriteFileResult = Schema.Struct({
 });
 export type ProjectWriteFileResult = typeof ProjectWriteFileResult.Type;
 
+/** Copies a file the thread produced into the Suzumiya Files share, under `T3 Output/<project>`. */
+export const ProjectUploadOutputInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
+  projectName: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+});
+export type ProjectUploadOutputInput = typeof ProjectUploadOutputInput.Type;
+
+export const ProjectUploadOutputResult = Schema.Struct({
+  /** Where the copy landed, relative to the share root, with `/` separators. */
+  sharePath: Schema.NonEmptyString,
+});
+export type ProjectUploadOutputResult = typeof ProjectUploadOutputResult.Type;
+
+export class ProjectUploadOutputError extends Schema.TaggedError<ProjectUploadOutputError>()(
+  "ProjectUploadOutputError",
+  {
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 export const ProjectEnsureScratchResult = Schema.Struct({
   projectId: ProjectId,
 });

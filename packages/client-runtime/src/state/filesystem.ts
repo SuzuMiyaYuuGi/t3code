@@ -310,6 +310,11 @@ export function createFilesystemEnvironmentAtoms<R, E>(
       label: "environment-data:workspace:read-layout-commands",
       tag: WS_METHODS.workspaceLayoutCommands,
     }),
+    /** Copies a thread's output file into Suzumiya Files under `T3 Output/<project>`. */
+    uploadOutput: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:upload-output",
+      tag: WS_METHODS.projectsUploadOutput,
+    }),
     approveLayoutCommands: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:workspace:approve-layout-commands",
       tag: WS_METHODS.workspaceApproveLayoutCommands,

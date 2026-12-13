@@ -108,6 +108,7 @@ import {
   ProjectSearchContentsError,
   ProjectSearchEntriesError,
   ProjectWriteFileError,
+  ProjectUploadOutputError,
   ProjectMutationError,
   ProviderUploadFeedbackError,
   ProviderSetupError,
@@ -4949,6 +4950,14 @@ const layerWsRpc = (
                       ),
                   }),
                 ),
+              ),
+            ),
+          [WS_METHODS.projectsUploadOutput]: (input) =>
+            workspaceFileSystem.uploadOutput(input).pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "ProjectUploadOutputError"
+                  ? cause
+                  : new ProjectUploadOutputError({ message: cause.message, cause }),
               ),
             ),
           [WS_METHODS.gitResolvePullRequest]: (input) => gitWorkflow.resolvePullRequest(input),
