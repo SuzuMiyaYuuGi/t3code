@@ -147,6 +147,7 @@ export interface RightPanelTabsProps {
   widthStorageKey?: string;
   defaultWidth?: number;
   inlineSize?: PreviewPanelInlineSize;
+  animationsActive?: boolean;
   layoutControls?: ReactNode;
   selectionScope?: string | null;
   surfaces: readonly RightPanelSurface[];
@@ -1718,6 +1719,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       {...(props.widthStorageKey !== undefined ? { widthStorageKey: props.widthStorageKey } : {})}
       {...(props.defaultWidth !== undefined ? { defaultWidth: props.defaultWidth } : {})}
       {...(props.inlineSize ? { inlineSize: props.inlineSize } : {})}
+      {...(props.animationsActive === undefined
+        ? {}
+        : { animationsActive: props.animationsActive })}
       onMouseDown={preventThumbButtonFocus}
       onMouseUp={(event) =>
         takeThumbButtonNavigation(

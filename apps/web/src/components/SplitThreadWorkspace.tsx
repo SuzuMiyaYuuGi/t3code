@@ -211,6 +211,7 @@ function SplitThreadPane(props: {
   gridHasTwoRows: boolean;
   headerSlot: HTMLElement | null;
   rightPanelSlot: HTMLElement | null;
+  workspaceSlot: HTMLElement | null;
 }) {
   const {
     active,
@@ -233,6 +234,7 @@ function SplitThreadPane(props: {
     paneColumns,
     gridHasTwoRows,
     rightPanelSlot,
+    workspaceSlot,
     threadRef,
   } = props;
   const gt = useGT();
@@ -402,6 +404,7 @@ function SplitThreadPane(props: {
               onActivate,
               headerSlot,
               rightPanelSlot,
+              workspaceSlot,
             }}
           />
         ) : (
@@ -418,6 +421,7 @@ function SplitThreadPane(props: {
               onActivate,
               headerSlot,
               rightPanelSlot,
+              workspaceSlot,
             }}
           />
         )}
@@ -445,6 +449,7 @@ export function SplitThreadWorkspace({
   const draftThreadsById = useComposerDraftStore((state) => state.draftThreadsByThreadKey);
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [rightPanelSlot, setRightPanelSlot] = useState<HTMLDivElement | null>(null);
+  const [workspaceSlot, setWorkspaceSlot] = useState<HTMLDivElement | null>(null);
   const rightPanelStateByThreadKey = useRightPanelStore((state) => state.byThreadKey);
   const [dropTarget, setDropTarget] = useState<SplitPaneDropTarget | null>(null);
   const bottomPaneKeys = activeGroup?.bottomPaneKeys ?? [];
@@ -709,7 +714,10 @@ export function SplitThreadWorkspace({
     >
       <BackgroundThreadContext value={background}>
         <DiffWorkerPoolProvider>
-          <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
+          <div
+            ref={setWorkspaceSlot}
+            className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
+          >
             {/* Maximizing collapses the panes like the single chat column. The header slot
                 stays interactive: it hosts the fixed titlebar restore control. */}
             <div
@@ -772,6 +780,7 @@ export function SplitThreadWorkspace({
                       onPlaceThread={placeThread}
                       headerSlot={headerSlot}
                       rightPanelSlot={rightPanelSlot}
+                      workspaceSlot={workspaceSlot}
                     />
                   );
                 })}
