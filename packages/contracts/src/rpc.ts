@@ -359,6 +359,9 @@ import {
   ProjectWriteFileError,
   ProjectWriteFileInput,
   ProjectWriteFileResult,
+  ProjectListThreadOutputsError,
+  ProjectListThreadOutputsInput,
+  ProjectListThreadOutputsResult,
   ProjectUploadOutputError,
   ProjectUploadOutputInput,
   ProjectUploadOutputResult,
@@ -566,6 +569,7 @@ export const WS_METHODS = {
   projectsSearchEntries: "projects.searchEntries",
   projectsWriteFile: "projects.writeFile",
   projectsUploadOutput: "projects.uploadOutput",
+  projectsListThreadOutputs: "projects.listThreadOutputs",
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
@@ -1895,6 +1899,12 @@ const WsProjectsUploadOutputRpc = Rpc.make(WS_METHODS.projectsUploadOutput, {
   error: Schema.Union([ProjectUploadOutputError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsListThreadOutputsRpc = Rpc.make(WS_METHODS.projectsListThreadOutputs, {
+  payload: ProjectListThreadOutputsInput,
+  success: ProjectListThreadOutputsResult,
+  error: Schema.Union([ProjectListThreadOutputsError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
   payload: ProjectMutation,
   success: Project,
@@ -3032,6 +3042,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsUploadOutputRpc,
+  WsProjectsListThreadOutputsRpc,
   WsProjectsMutateRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,

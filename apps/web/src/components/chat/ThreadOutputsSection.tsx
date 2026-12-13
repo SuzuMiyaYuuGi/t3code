@@ -1,25 +1,26 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, ProjectThreadOutputFile, ThreadId } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import { CloudUploadIcon, FileOutputIcon } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
-import { ensureLocalApi } from "../../localApi";
+import { useStableCallback } from "../../hooks/useStableCallback";
+import { useSuzumiyaUpload } from "../../hooks/useSuzumiyaUpload";
 import { useRightPanelStore } from "../../rightPanelStore";
-import { useQuietThreadVisibleTurnItems, useThreadHistory } from "../../state/entities";
+import { useQuietThreadVisibleTurnItems } from "../../state/entities";
 import { filesystemEnvironment } from "../../state/filesystem";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Menu, MenuItem, MenuPopup } from "../ui/menu";
-import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS } from "./threadDetailsPanelStyles";
-import { deriveThreadOutputFiles, type ThreadOutputFile } from "./threadOutputFiles";
 
 const OUTPUTS_OPEN_STORAGE_KEY = "t3code:thread-details:outputs-open";
-const SUZUMIYA_FILES_URL = "https://file.suzumiya.dev/files";
+// Coalesces the item bursts of a running turn into one listing.
+const REFRESH_DELAY_MS = 1500;
+
+type ThreadOutputFile = ProjectThreadOutputFile;
 
 export function ThreadOutputsSection(props: {
   environmentId: EnvironmentId;
@@ -30,46 +31,38 @@ export function ThreadOutputsSection(props: {
   const gt = useGT();
   const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const rows = useQuietThreadVisibleTurnItems(threadRef);
-  const history = useThreadHistory(threadRef);
   const [open, setOpen] = useLocalStorage(OUTPUTS_OPEN_STORAGE_KEY, true, Schema.Boolean);
   const [menu, setMenu] = useState<{ file: ThreadOutputFile; x: number; y: number } | null>(null);
-  const [uploading, setUploading] = useState<ReadonlySet<string>>(new Set());
-  const upload = useAtomCommand(filesystemEnvironment.uploadOutput, { reportFailure: false });
-  const files = deriveThreadOutputFiles(rows, props.cwd);
-  const partial = history.hasMoreHistory || rows.some((row) => row.item.deferredWork !== undefined);
+  // The server reads the whole thread history; loaded rows only tell when to ask again.
+  const [listing, setListing] = useState<{
+    key: string;
+    files: ReadonlyArray<ThreadOutputFile>;
+  } | null>(null);
+  const listOutputs = useAtomCommand(filesystemEnvironment.listThreadOutputs, {
+    reportFailure: false,
+  });
+  const { upload, uploading } = useSuzumiyaUpload(props);
+  const listingKey = `${props.environmentId}:${props.threadId}:${props.cwd}`;
+  const lastRow = rows.at(-1);
+  const historyVersion = `${rows.length}:${lastRow?.item.id ?? ""}:${lastRow?.item.status ?? ""}`;
+  const files = listing?.key === listingKey ? listing.files : [];
 
-  const uploadFile = async (file: ThreadOutputFile) => {
-    setUploading((current) => new Set(current).add(file.path));
-    const result = await upload({
+  const refresh = useStableCallback(async (key: string) => {
+    const result = await listOutputs({
       environmentId: props.environmentId,
-      input: { cwd: props.cwd, relativePath: file.path, projectName: props.projectName },
+      input: { cwd: props.cwd, threadId: props.threadId },
     });
-    setUploading((current) => {
-      const next = new Set(current);
-      next.delete(file.path);
-      return next;
-    });
-    if (result._tag === "Failure") {
-      const error = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt("Could not upload {name}", { name: file.name }),
-        ...(error instanceof Error ? { description: error.message } : {}),
-      });
-      return;
-    }
-    const folder = result.value.sharePath.slice(0, result.value.sharePath.lastIndexOf("/"));
-    const folderUrl = `${SUZUMIYA_FILES_URL}/${folder.split("/").map(encodeURIComponent).join("/")}`;
-    toastManager.add({
-      type: "success",
-      title: gt("Uploaded to Suzumiya File"),
-      description: result.value.sharePath,
-      actionProps: {
-        children: gt("Open folder"),
-        onClick: () => void ensureLocalApi().shell.openExternal(folderUrl),
-      },
-    });
-  };
+    if (result._tag === "Success") setListing({ key, files: result.value.files });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a debounce timer re-reads the server's listing while the section is open and the thread's history grows
+  useEffect(() => {
+    if (!open) return;
+    const timer = setTimeout(() => void refresh(listingKey), REFRESH_DELAY_MS);
+    return () => clearTimeout(timer);
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- historyVersion is the re-read trigger
+  }, [open, listingKey, historyVersion, refresh]);
+
+  const uploadFile = (file: ThreadOutputFile) => void upload(file.path);
 
   return (
     <ThreadDetailsSection
@@ -81,11 +74,7 @@ export function ThreadOutputsSection(props: {
     >
       {files.length === 0 ? (
         <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
-          {partial ? (
-            <T>No output files in the loaded history.</T>
-          ) : (
-            <T>No output files from this thread yet.</T>
-          )}
+          <T>No documents, slides or pages from this thread yet.</T>
         </p>
       ) : (
         <ul
@@ -122,7 +111,7 @@ export function ThreadOutputsSection(props: {
                       type="button"
                       aria-label={gt("Upload {name} to Suzumiya File", { name: file.name })}
                       disabled={uploading.has(file.path)}
-                      onClick={() => void uploadFile(file)}
+                      onClick={() => uploadFile(file)}
                       className="absolute end-1 flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 disabled:cursor-wait disabled:opacity-60 group-hover/output:opacity-100 pointer-coarse:opacity-100"
                     />
                   }
@@ -148,7 +137,7 @@ export function ThreadOutputsSection(props: {
           <MenuItem
             disabled={menu !== null && uploading.has(menu.file.path)}
             onClick={() => {
-              if (menu) void uploadFile(menu.file);
+              if (menu) uploadFile(menu.file);
               setMenu(null);
             }}
           >

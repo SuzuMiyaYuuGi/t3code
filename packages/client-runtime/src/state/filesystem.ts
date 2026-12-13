@@ -315,6 +315,11 @@ export function createFilesystemEnvironmentAtoms<R, E>(
       label: "environment-data:projects:upload-output",
       tag: WS_METHODS.projectsUploadOutput,
     }),
+    /** Documents, slides and pages one thread wrote or rendered that still exist, newest first. */
+    listThreadOutputs: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:list-thread-outputs",
+      tag: WS_METHODS.projectsListThreadOutputs,
+    }),
     approveLayoutCommands: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:workspace:approve-layout-commands",
       tag: WS_METHODS.workspaceApproveLayoutCommands,

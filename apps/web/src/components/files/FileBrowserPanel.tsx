@@ -22,6 +22,7 @@ import { toastManager } from "~/components/ui/toast";
 import { useComposerHandleContext } from "~/composerHandleContext";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { useStableCallback } from "~/hooks/useStableCallback";
+import { useSuzumiyaUpload } from "~/hooks/useSuzumiyaUpload";
 import { useTheme } from "~/hooks/useTheme";
 import { useWorkspaceMutationRefresh } from "~/hooks/useWorkspaceMutationRefresh";
 import { useFileContextMenu, type FileContextMenuAction } from "~/fileContextMenu";
@@ -193,6 +194,7 @@ export default function FileBrowserPanel({
   const composerRef = useComposerHandleContext();
   const fileContextMenu = useFileContextMenu(environmentId);
   const downloadFile = useFileDownload(environmentId);
+  const suzumiya = useSuzumiyaUpload({ environmentId, cwd, projectName });
   const {
     entries: directoryEntries,
     load,
@@ -262,6 +264,9 @@ export default function FileBrowserPanel({
         const clicked = await api.contextMenu.show(
           [
             ...(isFile ? [{ id: "open-in-new-tab", label: gt`Open in new tab` }] : []),
+            ...(item.kind !== "directory"
+              ? [{ id: "upload-suzumiya", label: gt("Upload to Suzumiya File") }]
+              : []),
             ...(canOpenPreview ? [{ id: "open-preview", label: gt`Open preview` }] : []),
             ...fileMenuItems,
             ...(downloadFile && item.kind !== "directory"
@@ -288,6 +293,10 @@ export default function FileBrowserPanel({
         }
         if (clicked === "open-preview") {
           onOpenFilePreview?.(panelPath(relativePath));
+          return;
+        }
+        if (clicked === "upload-suzumiya") {
+          await suzumiya.upload(relativePath);
           return;
         }
         if (clicked === "download") {

@@ -592,6 +592,35 @@ export class ProjectUploadOutputError extends Schema.TaggedError<ProjectUploadOu
   },
 ) {}
 
+/** Lists the documents, slides and pages one thread wrote or rendered that still exist. */
+export const ProjectListThreadOutputsInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  threadId: ThreadId,
+});
+export type ProjectListThreadOutputsInput = typeof ProjectListThreadOutputsInput.Type;
+
+export const ProjectThreadOutputFile = Schema.Struct({
+  /** Relative to `cwd` when the file sits inside it, else absolute. */
+  path: Schema.NonEmptyString,
+  name: Schema.NonEmptyString,
+  extension: Schema.String,
+});
+export type ProjectThreadOutputFile = typeof ProjectThreadOutputFile.Type;
+
+export const ProjectListThreadOutputsResult = Schema.Struct({
+  /** Newest first. */
+  files: Schema.Array(ProjectThreadOutputFile),
+});
+export type ProjectListThreadOutputsResult = typeof ProjectListThreadOutputsResult.Type;
+
+export class ProjectListThreadOutputsError extends Schema.TaggedError<ProjectListThreadOutputsError>()(
+  "ProjectListThreadOutputsError",
+  {
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 export const ProjectEnsureScratchResult = Schema.Struct({
   projectId: ProjectId,
 });

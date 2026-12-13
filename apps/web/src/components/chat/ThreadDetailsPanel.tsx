@@ -195,7 +195,10 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
         if (
           !(target instanceof Element) ||
           !event.currentTarget.contains(target) ||
-          target.closest("input, textarea, [contenteditable], a[href]") ||
+          // The file tree opens its own menu.
+          target.closest(
+            "input, textarea, [contenteditable], a[href], [data-file-browser-panel]",
+          ) ||
           (selection &&
             !selection.isCollapsed &&
             (event.currentTarget.contains(selection.anchorNode) ||
