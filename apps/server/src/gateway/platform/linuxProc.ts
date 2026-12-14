@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Uses Node APIs at this process boundary.
 import * as NodeFSP from "node:fs/promises";
 
 const TCP_LISTEN_STATE = "0A";

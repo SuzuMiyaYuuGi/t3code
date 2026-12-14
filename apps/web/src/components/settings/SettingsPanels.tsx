@@ -5,6 +5,10 @@ import { NotificationSettings } from "./NotificationSettings";
 import { AutoRetrySettings } from "./AutoRetrySettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+import {
+  DEFAULT_RESIZE_IMAGE_ATTACHMENTS,
+  useResizeImageAttachments,
+} from "../../hooks/useResizeImageAttachments";
 import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { CheckIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
@@ -37,7 +41,7 @@ import {
   managedUpdatesDenial,
   managedUpdatesMessage,
 } from "@t3tools/client-runtime/contract-labels";
-import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { desktopDownloadPage, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolvePastedPath } from "@t3tools/shared/path";
 import * as Equal from "effect/Equal";
@@ -54,6 +58,7 @@ import {
   getDesktopUpdateInstallConfirmationMessage,
   installDesktopUpdate,
   isDesktopUpdateButtonDisabled,
+  manualUpdateGuidance,
   resolveDesktopUpdateButtonAction,
 } from "../../components/desktopUpdate.logic";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
@@ -106,7 +111,6 @@ import { EMPTY_SERVER_PROVIDERS } from "../../state/server";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
-import { Textarea } from "../ui/textarea";
 
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
@@ -336,7 +340,13 @@ function AboutVersionSection() {
   };
 
   const action = updateState ? resolveDesktopUpdateButtonAction(updateState) : "none";
-  const buttonTooltip = updateState ? getDesktopUpdateButtonTooltip(updateState, messages) : null;
+  const disabledReason = getDesktopUpdateDisabledReason(updateState, updatesDenial, messages);
+  const buttonTooltip =
+    action === "none" && disabledReason !== null
+      ? null
+      : updateState
+        ? getDesktopUpdateButtonTooltip(updateState, messages)
+        : null;
   const buttonDisabled =
     action === "none"
       ? !canCheckForUpdate(updateState)
@@ -352,10 +362,27 @@ function AboutVersionSection() {
   const buttonLabel =
     actionLabel[action] ?? statusLabel[updateState?.status ?? ""] ?? gt`Check for Updates`;
   const description =
-    action === "download" || action === "install"
-      ? gt`Update available.`
-      : (getDesktopUpdateDisabledReason(updateState, updatesDenial, messages) ??
-        gt`Current version of the application.`);
+    updateState?.status === "manual" && updateState.availableVersion && !updatesDenial ? (
+      <>
+        {gt`Update ${{ version: updateState.availableVersion }} available`}.{" "}
+        {messages(manualUpdateGuidance)}{" "}
+        <Button
+          size="xs"
+          variant="link"
+          onClick={() =>
+            void ensureLocalApi().shell.openExternal(desktopDownloadPage(updateState.channel))
+          }
+        >
+          <T>Open downloads</T>
+        </Button>
+      </>
+    ) : updateState?.enabled === false && disabledReason === null ? (
+      messages(manualUpdateGuidance)
+    ) : action === "download" || action === "install" ? (
+      gt`Update available.`
+    ) : (
+      (disabledReason ?? gt`Current version of the application.`)
+    );
 
   return (
     <>
@@ -499,6 +526,7 @@ export function useSettingsRestore(onRestored?: () => void) {
   const messages = useMessages();
   const gt = useGT();
   const [hiddenNavigationEntries, setHiddenNavigationEntries] = useHiddenNavigationEntries();
+  const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
   const {
     theme,
     setTheme,
@@ -623,6 +651,9 @@ export function useSettingsRestore(onRestored?: () => void) {
       ? [gt`Markdown completion`]
       : []),
     ...(settings.sendShortcut !== DEFAULT_UNIFIED_SETTINGS.sendShortcut ? [gt`Send shortcut`] : []),
+    ...(resizeImageAttachments !== DEFAULT_RESIZE_IMAGE_ATTACHMENTS
+      ? [gt`Resize image attachments`]
+      : []),
     ...(settings.followUpBehavior !== DEFAULT_UNIFIED_SETTINGS.followUpBehavior
       ? [gt`Follow-up behavior`]
       : []),
@@ -689,16 +720,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.enableAgentBrowserAccess !== DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess
       ? [gt`Agent browser access`]
       : []),
-    ...(clientSettings.enablePromptSuggestion !== DEFAULT_UNIFIED_SETTINGS.enablePromptSuggestion
-      ? [gt`Prompt suggestion`]
-      : []),
     ...(clientSettings.claudeNativePromptSuggestions !==
     DEFAULT_UNIFIED_SETTINGS.claudeNativePromptSuggestions
       ? [gt`Claude native suggestions`]
-      : []),
-    ...(clientSettings.promptSuggestionInstructions !==
-    DEFAULT_UNIFIED_SETTINGS.promptSuggestionInstructions
-      ? [gt`Suggestion instructions`]
       : []),
   ];
 
@@ -838,12 +862,11 @@ export function useSettingsRestore(onRestored?: () => void) {
       enableAgentBrowserAccess: DEFAULT_UNIFIED_SETTINGS.enableAgentBrowserAccess,
     });
     updateClientSettings({
-      enablePromptSuggestion: DEFAULT_UNIFIED_SETTINGS.enablePromptSuggestion,
       claudeNativePromptSuggestions: DEFAULT_UNIFIED_SETTINGS.claudeNativePromptSuggestions,
-      promptSuggestionInstructions: DEFAULT_UNIFIED_SETTINGS.promptSuggestionInstructions,
       sidebarThreadOrderingMode: DEFAULT_SIDEBAR_THREAD_ORDERING_MODE,
     });
     setHiddenNavigationEntries([]);
+    setResizeImageAttachments(DEFAULT_RESIZE_IMAGE_ATTACHMENTS);
     onRestored?.();
   };
 
@@ -1411,6 +1434,7 @@ export function ChatSettingsPanel() {
   ] as const;
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
+  const [resizeImageAttachments, setResizeImageAttachments] = useResizeImageAttachments();
 
   return (
     <SettingsPageContainer>
@@ -1514,6 +1538,26 @@ export function ChatSettingsPanel() {
             </Select>
           }
         />
+        <SettingsRow
+          {...setting("resize-image-attachments")}
+          devicePreference
+          description={gt`Scale attached images to at most 2000px on the longest edge. Turn off to keep original dimensions up to 10 MB; some providers reject oversized images in long threads. Saved on this device.`}
+          resetAction={
+            resizeImageAttachments !== DEFAULT_RESIZE_IMAGE_ATTACHMENTS ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset image attachment resizing to default`}
+                onClick={() => setResizeImageAttachments(DEFAULT_RESIZE_IMAGE_ATTACHMENTS)}
+              />
+            ) : null
+          }
+          control={
+            <Switch
+              checked={resizeImageAttachments}
+              onCheckedChange={(checked) => setResizeImageAttachments(Boolean(checked))}
+              aria-label={gt`Resize image attachments`}
+            />
+          }
+        />
         <AdvancedSettings targetIds={[setting("skills-in-slash-menu").id]}>
           <SettingsRow
             {...setting("skills-in-slash-menu")}
@@ -1597,35 +1641,8 @@ export function ChatSettingsPanel() {
       </SettingsSection>
       <SettingsSection id="prompt-suggestion" title={gt`Prompt suggestion`}>
         <SettingsRow
-          {...setting("prompt-suggestion")}
-          description={gt`Show a suggested next prompt; Tab accepts it and Escape dismisses it. Saved on this client for local and remote threads, and applied from your next message.`}
-          resetAction={
-            clientSettings.enablePromptSuggestion !==
-            DEFAULT_UNIFIED_SETTINGS.enablePromptSuggestion ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset prompt suggestion to default`}
-                onClick={() =>
-                  updateClientSettings({
-                    enablePromptSuggestion: DEFAULT_UNIFIED_SETTINGS.enablePromptSuggestion,
-                  })
-                }
-              />
-            ) : null
-          }
-          control={
-            <Switch
-              checked={clientSettings.enablePromptSuggestion}
-              onCheckedChange={(checked) =>
-                updateClientSettings({ enablePromptSuggestion: Boolean(checked) })
-              }
-              aria-label={gt`Enable prompt suggestion`}
-            />
-          }
-        />
-
-        <SettingsRow
           {...setting("prompt-suggestion-claude-native")}
-          description={gt`Use Claude's built-in prediction. Each suggestion makes an extra cached request on your plan. Changes apply on your next message. Older servers keep reply suggestions.`}
+          description={gt`When Suggest next prompt is on, use Claude's built-in prediction. Off asks Claude to tag a suggestion in its reply instead. Saved on this client and applied from your next message.`}
           resetAction={
             clientSettings.claudeNativePromptSuggestions !==
             DEFAULT_UNIFIED_SETTINGS.claudeNativePromptSuggestions ? (
@@ -1643,7 +1660,6 @@ export function ChatSettingsPanel() {
           control={
             <Switch
               checked={clientSettings.claudeNativePromptSuggestions}
-              disabled={!clientSettings.enablePromptSuggestion}
               onCheckedChange={(checked) =>
                 updateClientSettings({ claudeNativePromptSuggestions: Boolean(checked) })
               }
@@ -1651,41 +1667,6 @@ export function ChatSettingsPanel() {
             />
           }
         />
-
-        <SettingsRow
-          {...setting("prompt-suggestion-instructions")}
-          description={gt`Optional guidance for reply suggestions from Codex, Antigravity, and Claude when native suggestions are off. Applied from your next message.`}
-          resetAction={
-            clientSettings.promptSuggestionInstructions !==
-            DEFAULT_UNIFIED_SETTINGS.promptSuggestionInstructions ? (
-              <SettingResetButton
-                ariaLabel={gt`Reset suggestion instructions to default`}
-                onClick={() =>
-                  updateClientSettings({
-                    promptSuggestionInstructions:
-                      DEFAULT_UNIFIED_SETTINGS.promptSuggestionInstructions,
-                  })
-                }
-              />
-            ) : null
-          }
-        >
-          <div className="mt-3 max-w-2xl pb-3.5">
-            <Textarea
-              key={clientSettings.promptSuggestionInstructions}
-              defaultValue={clientSettings.promptSuggestionInstructions}
-              onBlur={(event) => {
-                const next = event.target.value.trim();
-                if (next !== clientSettings.promptSuggestionInstructions) {
-                  updateClientSettings({ promptSuggestionInstructions: next });
-                }
-              }}
-              rows={4}
-              placeholder={gt`Favor the next verification step over new work.`}
-              aria-label={gt`Suggestion instructions`}
-            />
-          </div>
-        </SettingsRow>
       </SettingsSection>
 
       <SettingsSection id="side-threads" title={gt`Subagents and side chats`}>
@@ -2103,6 +2084,45 @@ export function DiffsSettingsPanel() {
         <PullRequestLinksOpenInAppSetting />
       </SettingsSection>
     </SettingsPageContainer>
+  );
+}
+
+function PromptSuggestionsRow() {
+  const setting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["promptSuggestionsEnabled"]);
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...setting("prompt-suggestions")}
+      settingKeys={["promptSuggestionsEnabled"]}
+      description={gt`Show a predicted next message in the empty composer after a turn. Tab uses it. Codex and Antigravity include it in their reply. Claude uses one extra cached request unless Claude native suggestions is off. Applies from your next message.`}
+      resetAction={
+        mixed ||
+        settings.promptSuggestionsEnabled !== DEFAULT_UNIFIED_SETTINGS.promptSuggestionsEnabled ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset suggest next prompt to default`}
+            onClick={() =>
+              updateSettings({
+                promptSuggestionsEnabled: DEFAULT_UNIFIED_SETTINGS.promptSuggestionsEnabled,
+              })
+            }
+          />
+        ) : null
+      }
+      control={
+        <ScopedSwitch
+          settingKeys={["promptSuggestionsEnabled"]}
+          checked={settings.promptSuggestionsEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ promptSuggestionsEnabled: Boolean(checked) })
+          }
+          aria-label={gt`Suggest next prompt`}
+        />
+      }
+    />
   );
 }
 
@@ -2558,6 +2578,7 @@ export function ThreadsSettingsPanel() {
             )
           }
         />
+        <PromptSuggestionsRow />
         <AdvancedSettings
           targetIds={[setting("thread-title-instructions").id, setting("response-streaming").id]}
         >
@@ -2809,7 +2830,12 @@ export function AboutSettingsPanel() {
             {...setting("welcome-page")}
             description={gt`See your agents, import projects, and set up your phone.`}
             control={
-              <Button size="sm" variant="outline" render={<Link to="/welcome" />}>
+              // The agents hash opens setup itself, past the first-run sign-in step.
+              <Button
+                size="sm"
+                variant="outline"
+                render={<Link to="/welcome" hash={`agents:${primaryEnvironmentId}`} />}
+              >
                 <T context="verb, opens a page">Open</T>
               </Button>
             }

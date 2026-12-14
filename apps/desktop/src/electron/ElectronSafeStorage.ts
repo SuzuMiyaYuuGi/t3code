@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Node crypto matches Chromium OSCrypt on macOS.
+// oxlint-disable effecttsgo/node-builtin-import -- Node crypto matches Chromium OSCrypt on macOS.
 import * as NodeCrypto from "node:crypto";
 
 import * as Context from "effect/Context";

@@ -8,7 +8,7 @@ import type {
   ServerProviderModel,
 } from "@t3tools/contracts";
 import { readCustomModelEntries } from "@t3tools/shared/model";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- SHA-256 fingerprints are local cache keys; Effect Crypto does not expose synchronous hashing.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- SHA-256 fingerprints are local cache keys; Effect Crypto does not expose synchronous hashing.
 import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

@@ -8,6 +8,7 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 
 import * as KeyedLock from "./KeyedLock.ts";
+import { makeController, Quiescence } from "./Quiescence.ts";
 
 describe("KeyedLock", () => {
   it.effect("runs one holder of a key at a time, waiters in the order they queued", () =>
@@ -76,12 +77,16 @@ describe("KeyedLock", () => {
         )
         .pipe(Effect.forkChild);
       yield* Deferred.await(entered);
-      const abandoned = yield* lock.withLock("key", Effect.void).pipe(Effect.forkChild);
-      const waiting = yield* lock.withLock("key", Effect.void).pipe(Effect.forkChild);
-      yield* Effect.yieldNow;
+      const abandoned = yield* lock
+        .withLock("key", Effect.die("cancelled waiter entered"))
+        .pipe(Effect.forkChild({ startImmediately: true }));
+      const waiting = yield* lock
+        .withLock("key", Effect.void)
+        .pipe(Effect.forkChild({ startImmediately: true }));
       assert.deepStrictEqual(yield* lock.activeKeys, ["key"]);
 
       yield* Fiber.interrupt(abandoned);
+      assert.isTrue(Exit.hasInterrupts(yield* Fiber.await(abandoned)));
       assert.deepStrictEqual(yield* lock.activeKeys, ["key"]);
       yield* Deferred.succeed(release, undefined);
       yield* Fiber.joinAll([holder, waiting]);
@@ -91,6 +96,37 @@ describe("KeyedLock", () => {
       );
 
       assert.deepStrictEqual(yield* lock.activeKeys, []);
+    }),
+  );
+
+  it.effect("awaitIdle waits for an uncontended lock body to finish", () =>
+    Effect.gen(function* () {
+      const quiescence = makeController();
+      const lock = yield* KeyedLock.make<string>();
+      const start = yield* Deferred.make<void>();
+      const entered = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const idle = yield* Deferred.make<void>();
+      const lockBody = Effect.yieldNow.pipe(
+        Effect.andThen(Deferred.succeed(entered, undefined)),
+        Effect.andThen(Deferred.await(release)),
+      );
+      const holder = yield* quiescence.tracker
+        .busy(Deferred.await(start).pipe(Effect.andThen(lock.withLock("key", lockBody))))
+        .pipe(
+          Effect.provideService(Quiescence, quiescence.tracker),
+          Effect.forkChild({ startImmediately: true }),
+        );
+      const observer = yield* quiescence.awaitIdle.pipe(
+        Effect.andThen(Deferred.succeed(idle, undefined)),
+        Effect.forkChild({ startImmediately: true }),
+      );
+      yield* Deferred.succeed(start, undefined);
+      yield* Deferred.await(entered);
+      assert.isFalse(yield* Deferred.isDone(idle));
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.joinAll([holder, observer]);
+      assert.isTrue(yield* Deferred.isDone(idle));
     }),
   );
 

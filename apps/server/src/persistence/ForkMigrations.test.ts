@@ -1,8 +1,8 @@
 import { assert, it } from "@effect/vitest";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- fixture UUIDs are test-only filesystem names.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- fixture UUIDs are test-only filesystem names.
 import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- fixture paths are test-only filesystem names.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- fixture paths are test-only filesystem names.
 import * as NodePath from "node:path";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";

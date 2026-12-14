@@ -1,9 +1,15 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { AgentScope } from "@t3tools/shared/AgentScope";
 import { describe, expect, it } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
 import * as OpenCodeServerLedger from "./OpenCodeServerLedger.ts";
@@ -20,6 +26,43 @@ describe("resolveOpenCodeServerPassword", () => {
 });
 
 describe("startOpenCodeServerProcess", () => {
+  it.effect("stops the agent scope if interrupted during spawn", () =>
+    Effect.gen(function* () {
+      const agentScope = yield* AgentScope;
+      const spawning = yield* Deferred.make<void>();
+      const stopped = yield* Ref.make<ReadonlyArray<string>>([]);
+      const ledger = OpenCodeServerLedger.OpenCodeServerLedger;
+      const launch = yield* OpenCodeRuntime.OpenCodeRuntime.pipe(
+        Effect.flatMap((runtime) =>
+          runtime.startOpenCodeServerProcess({
+            binaryPath: "opencode",
+            directory: process.cwd(),
+            port: 4096,
+            serverPassword: "test-password",
+          }),
+        ),
+        Effect.scoped,
+        Effect.provide(OpenCodeRuntime.layer),
+        Effect.provideService(ledger, { track: () => Effect.die("spawn never returned") }),
+        Effect.provideService(AgentScope, {
+          ...agentScope,
+          wrap: ({ command, args }) => Effect.succeed({ command, args, unit: "opencode-test" }),
+          stop: (unit) => Ref.update(stopped, (units) => [...units, unit]),
+        }),
+        Effect.provideService(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make(() =>
+            Deferred.succeed(spawning, undefined).pipe(Effect.andThen(Effect.never)),
+          ),
+        ),
+        Effect.forkChild,
+      );
+      yield* Deferred.await(spawning);
+      yield* Fiber.interrupt(launch);
+      expect(yield* Ref.get(stopped)).toEqual(["opencode-test"]);
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
   it.effect("gives a server started without a configured password a generated one", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -64,6 +107,6 @@ describe("startOpenCodeServerProcess", () => {
 
       expect(server.serverPassword).toMatch(/^[\w-]{43}$/);
       expect(yield* fs.readFileString(receivedPath)).toBe(server.serverPassword);
-    }).pipe(Effect.provide(NodeServices.layer)),
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 });

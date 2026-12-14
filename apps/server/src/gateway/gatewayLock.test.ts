@@ -14,6 +14,7 @@ import { testGatewayServices } from "./platform/testing.ts";
 const contention = vi.hoisted(() => Promise.withResolvers<void>());
 
 // Windows refuses to rename a folder onto an existing one with EPERM.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Injects Windows filesystem behavior in the lock fixture.
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   const renameSync: typeof fs.renameSync = (from, to) => {

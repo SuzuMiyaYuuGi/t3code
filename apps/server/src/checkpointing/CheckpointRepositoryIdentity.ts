@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Uses Node APIs at this process boundary.
 /**
  * Canonical Git repository/worktree identity for checkpoint sidecars.
  *

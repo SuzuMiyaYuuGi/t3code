@@ -6,14 +6,14 @@ You can think of T3 Code as an open source "bring-your-own-subscription" alterna
 
 ## Fork task completion requirements
 
-- `vp check` and `vp run typecheck` must pass before considering tasks completed.
+- `vp run check` must pass before considering tasks completed.
   - If changing native mobile code, `vp run lint:mobile` must also pass.
 - Use `vp test` for the built-in Vite+ test command and `vp run test` when you specifically need the `test` package script.
 - If you make a code change to the repository, document it in [FORK.md](./FORK.md).
 - When syncing with upstream, follow the Sync Checklist in [FORK.md](./FORK.md). If you can reach a hypervisor and have permission to drive it autonomously, launch the Fork E2E Artifacts builds on spare VMs there. Hypervisor policies differ by environment, so follow that environment's own rules. Otherwise, report the clean-machine launch as not run.
 - Keep local verification focused on the files and packages changed. Backend changes must include focused tests for the changed behavior; run targeted formatting, lint, and type checks when available.
 - Use `vp test run <test-files>` for focused built-in Vite+ tests. Use `vp run test` only when the affected package specifically requires its `test` script.
-- Reserve the required repo-wide `vp check` and `vp run typecheck` for the final QA pass unless the user explicitly requests them earlier.
+- Reserve the required repo-wide `vp run check` for the final QA pass unless the user explicitly requests them earlier.
 - After frontend feature development or any user-visible frontend behavior change, the primary agent must run one integrated verification pass for each affected client surface after integrating the work. This fork requirement overrides the browser-consent guidance below:
   - Web: use the `test-t3-app` skill. Launch one isolated environment, authenticate through the printed pairing URL, and verify the affected flow in the controlled browser.
   - Mobile: use the `test-t3-mobile` skill. Connect one representative iOS Simulator or Android Emulator available on the host to one isolated environment and verify the affected flow. On compatible macOS hosts, prefer iOS for cross-platform changes and stream it through serve-sim in the T3 Code in-app browser or another available agent browser; use Android when it is the affected or viable platform.
@@ -93,8 +93,8 @@ See [00_development.md](docs/operations/00_development.md) for setup, ports, see
 
 ## Verifying
 
-- Before you push, run `vp run check:changed`. **Do not run repo-wide checks** (`vp check`, `vp run -r test`, `vp run -r typecheck`) unless asked or required by the fork completion rules above.
-- Iterate with `vp test run <files>` (add `-t "<name>"` for large files) and `vp run typecheck` (`effect-tsgo tsrs --noEmit`). Run `node -e` snippets from the owning package (`effect` does not resolve from repo root).
+- Before you push, run `vp run check:changed`. **Do not run repo-wide checks** (`vp run -r test`) unless asked or required by the fork completion rules above—CI owns the full suite.
+- Iterate with `vp test run <files>` (add `-t "<name>"` for large files) and `vp run check <paths>` (format, lint, type errors and the Effect rules in one pass; without paths it checks the whole workspace in about a minute). Plain `vp lint` and `vp check` fail with an unknown `effecttsgo` plugin: only this script loads the Effect build of Oxlint. Run `node -e` snippets from the owning package (`effect` does not resolve from repo root).
 - Proof of a fix is not automatically a permanent test: commit a new test only when it clears the keep bar in [15_testing.md](docs/internals/15_testing.md) (zero new tests is valid, and almost never add a new standalone test file for a single bug fix). Follow [15_testing.md](docs/internals/15_testing.md) for draining async work (no sleeps/polling), web browser tests (`await using screen = await render(...)`), and real-app [Scenarios](docs/internals/15_testing.md#scenarios) (`vp run scenarios:prove`).
 - Give user-visible frontend changes one integrated pass in a real client: `test-t3-app` for web, `test-t3-mobile` for mobile (primary agent only; subagents do not launch dev servers). Inspect the rendered result and walk the flow as a user using the feature—checking layout, visual hierarchy, and ergonomics—and fix anything rough until you are satisfied before handing back. Use the free `Replay (dev)` provider unless the change depends on a real provider (then pick its cheapest model, e.g. Haiku or Luna). On mobile, run `vp run mobile:install <ios|android> [device-id]` before Metro rather than rebuilding from scratch.
 

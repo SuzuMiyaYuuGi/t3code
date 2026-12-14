@@ -224,28 +224,16 @@ describe("persistClientSettingsUpdate", () => {
     ).resolves.toMatchObject({ wordWrap: false });
   });
 
-  it("persists prompt suggestion preferences in client storage", async () => {
+  it("persists the Claude suggestion method in client storage", async () => {
     const persist = vi.fn().mockResolvedValue(undefined);
     __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
 
-    persistClientSettingsPatch(
-      {
-        enablePromptSuggestion: true,
-        promptSuggestionInstructions: "Suggest a focused next step.",
-      },
-      persist,
-    );
+    persistClientSettingsPatch({ claudeNativePromptSuggestions: false }, persist);
     await Promise.resolve();
 
-    expect(getClientSettings()).toMatchObject({
-      enablePromptSuggestion: true,
-      promptSuggestionInstructions: "Suggest a focused next step.",
-    });
+    expect(getClientSettings()).toMatchObject({ claudeNativePromptSuggestions: false });
     expect(persist).toHaveBeenCalledWith(
-      expect.objectContaining({
-        enablePromptSuggestion: true,
-        promptSuggestionInstructions: "Suggest a focused next step.",
-      }),
+      expect.objectContaining({ claudeNativePromptSuggestions: false }),
     );
   });
 });
@@ -310,29 +298,19 @@ describe("mergeEnvironmentSettings", () => {
     expect(settings.sidebarAutoSettleOnMerge).toBe(false);
   });
 
-  it("keeps client prompt suggestion preferences when an older server still returns them", () => {
+  it("keeps the client's Claude suggestion method when an older server still returns it", () => {
     const serverSettings = {
       ...DEFAULT_SERVER_SETTINGS,
-      enablePromptSuggestion: false,
       claudeNativePromptSuggestions: true,
-      promptSuggestionInstructions: "server value",
-    } as typeof DEFAULT_SERVER_SETTINGS & {
-      enablePromptSuggestion: boolean;
-      claudeNativePromptSuggestions: boolean;
-      promptSuggestionInstructions: string;
-    };
-    const clientSettings = {
-      ...DEFAULT_CLIENT_SETTINGS,
-      enablePromptSuggestion: true,
-      claudeNativePromptSuggestions: false,
-      promptSuggestionInstructions: "client value",
-    };
+    } as typeof DEFAULT_SERVER_SETTINGS & { claudeNativePromptSuggestions: boolean };
+    const clientSettings = { ...DEFAULT_CLIENT_SETTINGS, claudeNativePromptSuggestions: false };
 
     const settings = mergeEnvironmentSettings(serverSettings, clientSettings);
 
-    expect(settings.enablePromptSuggestion).toBe(true);
     expect(settings.claudeNativePromptSuggestions).toBe(false);
-    expect(settings.promptSuggestionInstructions).toBe("client value");
+    expect(settings.promptSuggestionsEnabled).toBe(
+      DEFAULT_SERVER_SETTINGS.promptSuggestionsEnabled,
+    );
   });
 });
 

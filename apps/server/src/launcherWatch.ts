@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- This type describes Node stdin.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- This type describes Node stdin.
 import type * as NodeStream from "node:stream";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";

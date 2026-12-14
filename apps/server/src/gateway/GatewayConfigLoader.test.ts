@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Drives real Node APIs in the test fixture.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -10,6 +10,7 @@ import { vi } from "vite-plus/test";
 import type { GatewayConfig } from "./GatewayConfig.ts";
 import { makeGatewayConfigSource } from "./GatewayConfigLoader.ts";
 
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- spies on reads while keeping the real filesystem fixture.
 vi.mock("node:fs/promises", { spy: true });
 
 const configText = (users: GatewayConfig["users"]) =>

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Vite configuration resolves build metadata synchronously.
+// oxlint-disable effecttsgo/node-builtin-import -- Vite configuration resolves build metadata synchronously.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
 import * as NodeZlib from "node:zlib";
@@ -461,13 +461,7 @@ export default defineConfig(({ command, mode }) => {
       : pkg.version);
   return {
     run: {
-      tasks: {
-        // A local tsbuildinfo is leftover build state, not a typecheck input.
-        typecheck: {
-          command: "effect-tsgo tsrs --noEmit",
-          cache: { input: [{ auto: true }, "!*.tsbuildinfo"] },
-        },
-      },
+      tasks: {},
     },
     assetsInclude: ["**/*.wasm"],
     plugins: [

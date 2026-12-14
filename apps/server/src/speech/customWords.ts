@@ -177,7 +177,38 @@ export function makeSpeechTextCorrector(
     return output.join("");
   };
 
-  return makeSpeechAliasCorrector(dictionary, apply);
+  const escapePattern = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const foldApostrophes = (value: string) => value.replaceAll("’", "'");
+  const escapeSpelling = (value: string) => escapePattern(value).replace(/['’]/g, "['’]");
+
+  const spellings = dictionary
+    .flatMap(({ term, aliases }) => [term, ...aliases].map((spelling) => ({ spelling, term })))
+    .sort((left, right) => right.spelling.length - left.spelling.length);
+  if (spellings.length === 0) return apply;
+  const lookup = new Map(
+    spellings.map(({ spelling, term }) => [spelling.toLocaleLowerCase(), term]),
+  );
+  const foldedLookup = new Map<string, string>();
+  for (const { spelling, term } of spellings) {
+    const key = foldApostrophes(spelling).toLocaleLowerCase();
+    if (!foldedLookup.has(key)) foldedLookup.set(key, term);
+  }
+  const branches = [...new Set(spellings.map(({ spelling }) => escapeSpelling(spelling)))];
+  const pattern = new RegExp(
+    `(?<![\\p{L}\\p{M}\\p{N}\\p{Pc}](?<![${UNSPACED_SCRIPTS}]))(?:${branches.join("|")})(?!(?![${UNSPACED_SCRIPTS}])[\\p{L}\\p{M}\\p{N}\\p{Pc}])`,
+    "giv",
+  );
+  return (text: string) => {
+    let output = "";
+    let cursor = 0;
+    for (const match of text.matchAll(pattern)) {
+      output += apply(text.slice(cursor, match.index));
+      const matched = match[0].toLocaleLowerCase();
+      output += lookup.get(matched) ?? foldedLookup.get(foldApostrophes(matched)) ?? match[0];
+      cursor = match.index + match[0].length;
+    }
+    return output + apply(text.slice(cursor));
+  };
 }
 
 export function applySpeechAliases(

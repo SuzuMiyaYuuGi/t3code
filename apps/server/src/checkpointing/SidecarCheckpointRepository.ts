@@ -4,7 +4,7 @@
  * This module intentionally never asks project Git to resolve a sidecar ref
  * and never places an index, ref, object, or reflog below a worktree's `.git`.
  */
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- sidecar locking and fingerprinting use native filesystem and hashing APIs.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
@@ -1832,7 +1832,7 @@ export const make = Effect.gen(function* () {
             return hash.digest("hex");
           },
         );
-        yield* Effect.gen(function* () {
+        const captureSnapshot = Effect.gen(function* () {
           if (input.head === undefined)
             yield* fileSystem
               .makeDirectory(indexDirectory, { recursive: true, mode: 0o700 })
@@ -2060,20 +2060,21 @@ export const make = Effect.gen(function* () {
             lastMove !== undefined && lastMove.to === headOid
               ? `${lastMove.at} ${observedMoves.filter((move) => move.at === lastMove.at).length}`
               : undefined;
+          const verifyWorkspaceTree = Effect.gen(function* () {
+            const first = yield* buildTree("initial");
+            // A second pass detects concurrent edits while reusing the index's stat data.
+            if (!first || (yield* buildTree("verification")) !== first) {
+              return yield* checkpointError(
+                "SidecarCheckpointRepository.capture",
+                input.cwd,
+                "Checkpoint workspace changed during capture verification.",
+              );
+            }
+            return first;
+          });
           const treeOid =
             input.head === undefined
-              ? yield* Effect.gen(function* () {
-                  const first = yield* buildTree("initial");
-                  // A second pass detects concurrent edits while reusing the index's stat data.
-                  if (!first || (yield* buildTree("verification")) !== first) {
-                    return yield* checkpointError(
-                      "SidecarCheckpointRepository.capture",
-                      input.cwd,
-                      "Checkpoint workspace changed during capture verification.",
-                    );
-                  }
-                  return first;
-                })
+              ? yield* verifyWorkspaceTree
               : yield* Effect.gen(function* () {
                   const entries = (yield* snapshotEntries(
                     input.cwd,
@@ -2340,6 +2341,7 @@ export const make = Effect.gen(function* () {
           }
           yield* Effect.forkIn(maintainRepository(identity, input.cwd, false), serviceScope);
         });
+        yield* captureSnapshot;
       }),
     );
   });
@@ -3291,18 +3293,15 @@ export const make = Effect.gen(function* () {
         bareGitArgs(gitDir, ["for-each-ref", "--format=%(objectname) %(refname)"]),
         { maxOutputBytes: OBJECT_LIST_MAX_BYTES, outputMode: "error" },
       );
-      const indexes: Array<string> = [];
-      for (const name of yield* indexNames) {
-        indexes.push(
-          yield* Effect.promise(() =>
-            NodeFSP.readFile(path.join(indexesDirectory, name, "index")).then(
-              (contents) =>
-                `${name} ${NodeCrypto.createHash("sha256").update(contents).digest("hex")}`,
-              () => `${name} -`,
-            ),
+      const indexes = yield* Effect.forEach(yield* indexNames, (name) =>
+        Effect.promise(() =>
+          NodeFSP.readFile(path.join(indexesDirectory, name, "index")).then(
+            (contents) =>
+              `${name} ${NodeCrypto.createHash("sha256").update(contents).digest("hex")}`,
+            () => `${name} -`,
           ),
-        );
-      }
+        ),
+      );
       return [
         refs.stdout,
         indexes.join("\n"),

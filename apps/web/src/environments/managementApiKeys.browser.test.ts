@@ -25,7 +25,7 @@ vi.mock("../connection/runtime", async () => {
         readonly expectedEnvironmentId: AuthorizedHttp["environmentId"];
       }) => Effect.Effect<AuthorizedHttp>;
     }
-    // @effect-diagnostics-next-line deterministicKeys:off
+    // oxlint-disable-next-line effecttsgo/deterministic-keys -- The key must match client-runtime's service so this layer replaces it.
   >()("@t3tools/client-runtime/authorization/service/RemoteEnvironmentAuthorization") {}
   return {
     connectionAtomRuntime: Atom.runtime(

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - process-local leases resolve native paths without a service environment.
+// oxlint-disable effecttsgo/node-builtin-import -- process-local leases resolve native paths without a service environment.
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as Deferred from "effect/Deferred";
@@ -9,9 +9,9 @@ import * as Semaphore from "effect/Semaphore";
  * - `exclusive` excludes holders of the same NodePath.
  * - `checkout` excludes holders of any path inside or above it (file restore).
  * - `shared` excludes only `checkout` holders (project-root turn start).
- * - `terminal` blocks overlapping `exclusive` work until startup finishes (terminal open).
+ * - `git` and `terminal` protect the checkout directory against overlapping exclusive work.
  */
-export type WorkspaceLeaseMode = "exclusive" | "checkout" | "shared" | "terminal";
+export type WorkspaceLeaseMode = "exclusive" | "checkout" | "shared" | "git" | "terminal";
 
 interface Holder {
   readonly cwds: ReadonlyArray<string>;
@@ -56,14 +56,17 @@ const overlaps = (left: string, right: string) => inside(left, right) || inside(
 
 const leaseConflicts = (left: Omit<Holder, "released">, right: Omit<Holder, "released">) =>
   left.cwds.some((leftCwd) =>
-    right.cwds.some((rightCwd) =>
-      left.mode === "checkout" ||
-      right.mode === "checkout" ||
-      (left.mode === "exclusive" && right.mode === "terminal") ||
-      (left.mode === "terminal" && right.mode === "exclusive")
-        ? overlaps(leftCwd, rightCwd)
-        : left.mode === "exclusive" && right.mode === "exclusive" && leftCwd === rightCwd,
-    ),
+    right.cwds.some((rightCwd) => {
+      if (left.mode === "checkout" || right.mode === "checkout") return overlaps(leftCwd, rightCwd);
+      if (left.mode === "exclusive" && right.mode === "exclusive")
+        return NodePath.relative(leftCwd, rightCwd) === "";
+      if (
+        (left.mode === "exclusive" && right.mode !== "shared") ||
+        (right.mode === "exclusive" && left.mode !== "shared")
+      )
+        return overlaps(leftCwd, rightCwd);
+      return false;
+    }),
   );
 
 /** Several paths are taken together, so one holder never waits on itself. */
@@ -105,6 +108,7 @@ const makeKeyedLease = () => {
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E, R> =>
     Effect.suspend(() => {
+      cwd = canonicalPath(cwd);
       const lease = leases.get(cwd) ?? { semaphore: Semaphore.makeUnsafe(EXCLUSIVE), users: 0 };
       leases.set(cwd, lease);
       lease.users++;
@@ -123,20 +127,43 @@ const makeKeyedLease = () => {
 
 const checkoutLease = makeKeyedLease();
 const terminalLease = makeKeyedLease();
+const turnStartLease = makeKeyedLease();
 
-// Git mutations exclude each other, but hold the folder shared so a long commit
-// or push does not keep terminals from opening there. The workspace lease also
-// blocks a checkpoint restore that overlaps this checkout.
+export const withTurnStartLease = <A, E, R>(
+  cwd: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  withWorkspaceLease(cwd, turnStartLease(cwd, EXCLUSIVE, effect), "shared");
+
+export type WithLocalChanges = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+
+// Publishing can overlap a turn start until it needs to change the checkout.
+export const withGitActionLease = <A, E, R>(
+  cwd: string,
+  run: (local: WithLocalChanges) => Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  withWorkspaceLease(
+    cwd,
+    checkoutLease(
+      cwd,
+      EXCLUSIVE,
+      run((effect) => turnStartLease(cwd, 1, effect)),
+    ),
+    "git",
+  );
+
 export const withGitCheckoutLease = <A, E, R>(
   cwd: string,
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
-  checkoutLease(cwd, EXCLUSIVE, withWorkspaceLease(cwd, effect, "shared"));
+  withWorkspaceLease(cwd, turnStartLease(cwd, 1, checkoutLease(cwd, EXCLUSIVE, effect)), "git");
 
-// Terminal startup can recreate a removed worktree, so opens on one path exclude
-// each other; they hold the folder shared so they do not wait for Git work.
 export const withTerminalLease = <A, E, R>(
   cwd: string,
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
-  terminalLease(cwd, EXCLUSIVE, withWorkspaceLease(cwd, effect, "terminal"));
+  withWorkspaceLease(
+    cwd,
+    turnStartLease(cwd, 1, terminalLease(cwd, EXCLUSIVE, effect)),
+    "terminal",
+  );

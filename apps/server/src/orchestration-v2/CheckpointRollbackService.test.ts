@@ -37,6 +37,7 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Option from "effect/Option";
 import * as Layer from "effect/Layer";
 
@@ -142,7 +143,7 @@ it.effect.each(["waiting"])(
             prepareRestore: () => Effect.void,
           }),
           Layer.mock(EventSink.EventSinkV2)({}),
-          IdAllocator.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
           layerUnusedPositions,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getCheckpointRollbackContext,
@@ -250,7 +251,7 @@ it.effect.each([
               ),
           }),
           Layer.mock(EventSink.EventSinkV2)({}),
-          IdAllocator.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
           layerUnusedPositions,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
@@ -329,7 +330,7 @@ it.effect("rejects a rollback when another provider thread became active", () =>
           prepareRestore: () => Effect.void,
         }),
         Layer.mock(EventSink.EventSinkV2)({}),
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
         layerUnusedPositions,
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThread: () => Effect.succeed(projection.thread),
@@ -415,7 +416,7 @@ it.effect("rejects a rollback when provider selection changed before execution",
           prepareRestore: () => Effect.void,
         }),
         Layer.mock(EventSink.EventSinkV2)({}),
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
         layerUnusedPositions,
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThread: () => Effect.succeed(projection.thread),
@@ -497,7 +498,7 @@ it.effect("rejects an unavailable rollback target before opening a session", () 
           prepareRestore: () => Effect.void,
         }),
         Layer.mock(EventSink.EventSinkV2)({}),
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
         layerUnusedPositions,
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThread: () => Effect.succeed(projection.thread),
@@ -548,12 +549,19 @@ it.effect.each<{
   failureAt?: string;
   interrupt?: boolean;
   compensationFails?: "remove" | "rename";
+  moveFails?: "rename" | "readDirectory";
   provider?: "retired" | "reused" | "reconciled";
 }>([
   { order: "cleanup-first", restoreFiles: true },
   { order: "rollback-first", restoreFiles: true },
   { order: "cleanup-first", restoreFiles: false, unmanaged: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true },
+  ...(["rename", "readDirectory"] as const).map((moveFails) => ({
+    order: "cleanup-first",
+    restoreFiles: true,
+    leavesFolder: true,
+    moveFails,
+  })),
   { order: "cleanup-first", restoreFiles: false, leavesFolder: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, shared: true },
   { order: "cleanup-first", restoreFiles: true, leavesFolder: true, createFails: true },
@@ -594,6 +602,7 @@ it.effect.each<{
       failureAt,
       interrupt,
       compensationFails,
+      moveFails,
       provider,
     } = row;
     const fileSystem = yield* FileSystem.FileSystem;
@@ -686,6 +695,16 @@ it.effect.each<{
           layerNoTaskFolders,
           Layer.succeed(FileSystem.FileSystem, {
             ...fileSystem,
+            readDirectory: (target, options) =>
+              moveFails === "readDirectory" && target.includes(".t3-replaced-")
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "readDirectory",
+                    }),
+                  )
+                : fileSystem.readDirectory(target, options),
             remove: (target, options) =>
               compensationFails === "remove" && target === worktreePath && calls.includes("create")
                 ? Effect.die("workspace compensation removal failed")
@@ -695,7 +714,15 @@ it.effect.each<{
               to === worktreePath &&
               from.endsWith(path.join("folder"))
                 ? Effect.die("workspace compensation rename failed")
-                : fileSystem.rename(from, to),
+                : moveFails === "rename" && from.includes(".t3-replaced-")
+                  ? Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "PermissionDenied",
+                        module: "FileSystem",
+                        method: "rename",
+                      }),
+                    )
+                  : fileSystem.rename(from, to),
           }),
           Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),
           ServerSettings.layerTest(),
@@ -768,7 +795,7 @@ it.effect.each<{
                 Effect.as([]),
               ),
           }),
-          IdAllocator.layer,
+          IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
           layerUnusedPositions,
           Layer.mock(ProjectionStore.ProjectionStoreV2)({
             getThread: () => Effect.succeed(projection.thread),
@@ -924,9 +951,14 @@ it.effect.each<{
           const siblings = yield* fileSystem.readDirectory(path.dirname(worktreePath));
           const aside = siblings.find((entry) => entry.startsWith(".t3-replaced-"));
           assert.isDefined(aside);
+          // Entries the recreated checkout lacked already moved into it, so a failed compensation
+          // leaves the user's file there; otherwise it stays in the set-aside folder.
+          const asideCopy = path.join(path.dirname(worktreePath), aside!, "folder", "unsaved.txt");
           assert.deepEqual(
             yield* fileSystem.readFile(
-              path.join(path.dirname(worktreePath), aside!, "folder", "unsaved.txt"),
+              (yield* fileSystem.exists(asideCopy))
+                ? asideCopy
+                : path.join(worktreePath, "unsaved.txt"),
             ),
             sentinel,
           );
@@ -993,12 +1025,20 @@ it.effect.each<{
       if (!recreates) {
         assert.isTrue(yield* fileSystem.exists(path.join(worktreePath, "unsaved.txt")));
       }
-      // A recreated checkout's set-aside folder is gone once the session opens.
-      assert.isFalse(
-        (yield* fileSystem.readDirectory(path.dirname(worktreePath))).some((entry) =>
-          entry.startsWith(".t3-replaced-"),
-        ),
+      const backup = (yield* fileSystem.readDirectory(path.dirname(worktreePath))).find((entry) =>
+        entry.startsWith(".t3-replaced-"),
       );
+      if (moveFails) {
+        assert.isDefined(backup);
+        assert.deepEqual(
+          yield* fileSystem.readFile(
+            path.join(path.dirname(worktreePath), backup!, "folder", "unsaved.txt"),
+          ),
+          sentinel,
+        );
+      } else {
+        assert.isUndefined(backup);
+      }
     }).pipe(Effect.provide(testLayer));
   }).pipe(
     Effect.scoped,
@@ -1159,7 +1199,7 @@ it.effect.each([
                     : Effect.succeed([]);
                 }),
             }),
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
             Layer.mock(ProjectionStore.ProjectionStoreV2)({
               getThread: (id) =>
                 Effect.succeed(
@@ -1348,7 +1388,7 @@ it.effect.each([false, ...(symlinksSupported ? [true] : [])])(
         Layer.provide(
           Layer.mergeAll(
             ThreadCommandExecutor.layer,
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
             layerUnusedPositions,
             Layer.succeed(RunFinalization.RunFinalizationObserver, {
               refreshAfterTurn: () => Effect.void,
@@ -1758,7 +1798,7 @@ const seedRollbackHistory = Effect.fn("RollbackTest.seedHistory")(function* (
     Layer.provide(
       Layer.mergeAll(
         ThreadCommandExecutor.layer,
-        IdAllocator.layer,
+        IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom)),
         TurnItemPositionStore.layer,
         Layer.mock(CheckpointService.CheckpointServiceV2)({
           repositoryScopesIfReadable: () => Effect.succeed([]),

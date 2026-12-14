@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off globalFetch:off
+// oxlint-disable effecttsgo/node-builtin-import, effecttsgo/global-fetch -- Drives real Node APIs in the test fixture.
 import * as NodeCrypto from "node:crypto";
 import * as NodeEvents from "node:events";
 import * as NodeFSP from "node:fs/promises";
@@ -22,6 +22,7 @@ const uid = NodeOS.userInfo().uid;
 
 // Every fake backend runs as this process's account. macOS netstat lists no TCP sockets under the
 // Vite+ CLI, so the adapters' own tests cover real attribution.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Models the platform socket-ownership boundary without privileged processes.
 vi.mock("./platform/GatewayPlatform.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./platform/GatewayPlatform.ts")>();
   return {

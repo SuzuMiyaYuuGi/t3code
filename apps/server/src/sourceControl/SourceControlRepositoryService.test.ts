@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off
 import { SourceControlProviderKind } from "@t3tools/contracts";
 import * as EffectNodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";

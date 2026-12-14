@@ -134,6 +134,7 @@ function layerExecutorFor(input: {
         otherWorkingThreads: () => Effect.succeed([]),
         releaseUnlessBusy: () => Effect.succeed(true),
         forgetLoadedProviderThread: () => Effect.void,
+        holdForTurnStart: (_input, effect) => effect,
         subscribePromptSuggestion: () => Stream.empty,
       }),
     ),
@@ -1208,7 +1209,9 @@ it.effect.each([3, 4])(
               attempts: [],
             } as unknown as OrchestrationV2ThreadProjection),
           dispatch: () =>
-            Ref.update(events, (entries) => [...entries, "dispatch"]).pipe(Effect.as({} as never)),
+            Ref.update(events, (entries) => [...entries, "dispatch"]).pipe(
+              Effect.as({ sequence: 1, storedEvents: [] }),
+            ),
           recoverDelegatedTask: () =>
             Ref.update(events, (entries) => [...entries, "recover-child"]),
         },

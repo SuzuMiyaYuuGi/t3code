@@ -11,6 +11,11 @@ import * as DateTime from "effect/DateTime";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Result from "effect/Result";
 
+export type ThreadHistoryRow = OrchestrationV2ProjectedTurnItem & {
+  /** The disclosure still owns its loaded rows after the last page clears the cursor. */
+  readonly workAnchorId?: string;
+};
+
 export type ThreadHistoryGapSeam = {
   readonly seamItemId: string;
   readonly ordinal: number;
@@ -97,7 +102,7 @@ function placeByOrdinal(
 
 // A page is a contiguous history range, so current rows before its first
 // visible row are older than the page start and new page rows sit just
-// before the next row both lists share.
+// before the next row both lists share. The caller knows at least one row is shared.
 function interleavePage(
   current: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   page: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
@@ -107,7 +112,6 @@ function interleavePage(
   const merged: OrchestrationV2ProjectedTurnItem[] = [];
   let pending: OrchestrationV2ProjectedTurnItem[] = [];
   let next = 0;
-  let shared = false;
   const emitCurrentThrough = (end: number) => {
     for (; next < end; next += 1) {
       const row = current[next]!;
@@ -120,49 +124,51 @@ function interleavePage(
       pending.push(row);
       continue;
     }
-    shared = true;
     emitCurrentThrough(index + 1);
     merged.push(...pending, row);
     pending = [];
   }
-  if (!shared) {
-    // Sparse previews can surround a full page without sharing a row. Compare ordinals only
-    // within each source, and leave the ordinary overlapping-page path linear.
-    const boundaries = new Map<
-      string,
-      { ordinal: number; older: number | undefined; newer: number | undefined }
-    >();
-    for (const row of page) {
-      const boundary = boundaries.get(row.sourceThreadId);
-      if (boundary === undefined) {
-        boundaries.set(row.sourceThreadId, {
-          ordinal: row.item.ordinal,
-          older: undefined,
-          newer: undefined,
-        });
-      } else {
-        boundary.ordinal = Math.min(boundary.ordinal, row.item.ordinal);
-      }
-    }
-    current.forEach((row, index) => {
-      const boundary = boundaries.get(row.sourceThreadId);
-      if (boundary === undefined) return;
-      const ordinal = row.item.ordinal;
-      if (ordinal > boundary.ordinal) boundary.newer ??= index;
-      else if (ordinal < boundary.ordinal) boundary.older = index + 1;
-    });
-    let insertionIndex: number | undefined;
-    for (const boundary of boundaries.values()) {
-      const candidate = boundary.newer ?? boundary.older;
-      if (candidate !== undefined)
-        insertionIndex = Math.min(insertionIndex ?? candidate, candidate);
-    }
-    const index = insertionIndex ?? 0;
-    return [...current.slice(0, index), ...pending, ...current.slice(index)];
-  }
   merged.push(...pending);
   emitCurrentThrough(current.length);
   return merged;
+}
+
+// Sparse previews can surround a full page that shares no row. Compare ordinals only within
+// each source and insert the whole page before the first held row newer than it.
+function placeDisjointPage(
+  current: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+  page: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
+): OrchestrationV2ProjectedTurnItem[] {
+  const boundaries = new Map<
+    string,
+    { ordinal: number; older: number | undefined; newer: number | undefined }
+  >();
+  for (const row of page) {
+    const boundary = boundaries.get(row.sourceThreadId);
+    if (boundary === undefined) {
+      boundaries.set(row.sourceThreadId, {
+        ordinal: row.item.ordinal,
+        older: undefined,
+        newer: undefined,
+      });
+    } else {
+      boundary.ordinal = Math.min(boundary.ordinal, row.item.ordinal);
+    }
+  }
+  current.forEach((row, index) => {
+    const boundary = boundaries.get(row.sourceThreadId);
+    if (boundary === undefined) return;
+    const ordinal = row.item.ordinal;
+    if (ordinal > boundary.ordinal) boundary.newer ??= index;
+    else if (ordinal < boundary.ordinal) boundary.older = index + 1;
+  });
+  let insertionIndex: number | undefined;
+  for (const boundary of boundaries.values()) {
+    const candidate = boundary.newer ?? boundary.older;
+    if (candidate !== undefined) insertionIndex = Math.min(insertionIndex ?? candidate, candidate);
+  }
+  const index = insertionIndex ?? 0;
+  return [...current.slice(0, index), ...page, ...current.slice(index)];
 }
 
 export function deferredWorkRequiresDeferredTurnPage(
@@ -223,7 +229,14 @@ export function mergeOlderHistoryIntoProjection(
   );
   const turnItemById = new Map(projection.turnItems.map((item) => [String(item.id), item]));
   const pageKeys = new Set<string>();
-  const page: OrchestrationV2ProjectedTurnItem[] = [];
+  const page: ThreadHistoryRow[] = [];
+  let overlapsCurrent = false;
+  const earlierWork =
+    work &&
+    !work.deferredTurn &&
+    !projection.runs.find((run) => run.id === anchor?.item.runId)?.completedAt
+      ? { workAnchorId: work.anchorId }
+      : undefined;
   for (const pageRow of olderItems) {
     if (
       work &&
@@ -263,7 +276,8 @@ export function mergeOlderHistoryIntoProjection(
       if (row.item.runId !== null && rolledBackRuns.has(row.item.runId)) continue;
     }
     pageKeys.add(key);
-    page.push(row);
+    if (currentByKey.has(key)) overlapsCurrent = true;
+    page.push(earlierWork ? { ...row, ...earlierWork } : row);
     if (
       (row.visibility === "local" || row.sourceThreadId === projection.thread.id) &&
       !turnItemById.has(String(row.sourceItemId))
@@ -287,7 +301,7 @@ export function mergeOlderHistoryIntoProjection(
     const item = { ...anchor.item };
     if (work.nextCursor === null) delete item.deferredWork;
     else item.deferredWork = { ...deferred, cursor: work.nextCursor };
-    const updated = { ...anchor, item };
+    const updated = { ...anchor, item, ...earlierWork };
     const section = [
       ...page,
       ...projection.visibleTurnItems
@@ -306,7 +320,9 @@ export function mergeOlderHistoryIntoProjection(
   } else {
     visible = detached
       ? placeByOrdinal(projection.visibleTurnItems, page)
-      : interleavePage(projection.visibleTurnItems, page, pageKeys);
+      : overlapsCurrent
+        ? interleavePage(projection.visibleTurnItems, page, pageKeys)
+        : placeDisjointPage(projection.visibleTurnItems, page);
   }
   if (
     visible.length === projection.visibleTurnItems.length &&
@@ -748,9 +764,20 @@ export function historyGapSeamsByRow<Row extends { readonly id: string }>(
 ): ReadonlyMap<string | null, ReadonlyArray<string>> {
   const byRow = new Map<string | null, string[]>();
   if (!seams?.length) return byRow;
-  const ordinals = rows.map(endOrdinal);
+  // Seams come in timeline order, so each search resumes at the last match: no earlier
+  // row matched the previous seam, so none can match a later one. A seam out of order
+  // starts over, reading the ordinals already computed.
+  const ordinals: Array<number | undefined> = [];
+  let index = 0;
+  let previous = -Infinity;
   for (const seam of seams) {
-    const index = ordinals.findIndex((ordinal) => ordinal !== undefined && ordinal >= seam.ordinal);
+    if (!(seam.ordinal >= previous)) index = 0;
+    previous = seam.ordinal;
+    for (; index < rows.length; index++) {
+      if (index === ordinals.length) ordinals.push(endOrdinal(rows[index]!));
+      const ordinal = ordinals[index];
+      if (ordinal !== undefined && ordinal >= seam.ordinal) break;
+    }
     const key = rows[index]?.id ?? null;
     const existing = byRow.get(key);
     if (existing) existing.push(seam.seamItemId);

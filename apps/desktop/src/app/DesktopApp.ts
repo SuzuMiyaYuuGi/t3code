@@ -1,5 +1,6 @@
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
@@ -392,6 +393,7 @@ const startup = Effect.gen(function* () {
   const safeStorage = yield* ElectronSafeStorage.ElectronSafeStorage;
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const tray = yield* DesktopTray.DesktopTray;
+  const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const previewPasskeys = yield* PreviewPasskeys.PreviewPasskeys;
 
@@ -436,7 +438,21 @@ const startup = Effect.gen(function* () {
 
   yield* appIdentity.configure;
   yield* lifecycle.register;
-  yield* clerk.configure;
+  const languageReady = yield* Deferred.make<void>();
+  const lifecycleContext =
+    yield* Effect.context<DesktopLifecycle.DesktopLifecycleRuntimeServices>();
+  yield* clerk.configure({
+    relaunch: (reason, execPath, reportFailure) =>
+      lifecycle
+        .relaunch(reason, { execPath, reportFailure })
+        .pipe(Effect.provideContext(lifecycleContext)),
+    awaitLanguageReady: Deferred.await(languageReady),
+    // Fork (DL019): one second-instance listener; activation recreates a window closed to the tray.
+    activateWindow: desktopWindow.activate.pipe(
+      Effect.withSpan("desktop.clerk.secondInstance"),
+      Effect.catchCause((cause) => Effect.logWarning("Could not activate desktop window", cause)),
+    ),
+  });
 
   yield* electronApp.whenReady.pipe(
     Effect.withSpan("desktop.electron.whenReady"),
@@ -464,7 +480,9 @@ const startup = Effect.gen(function* () {
   );
   yield* previewPasskeys.configure;
   yield* Fiber.join(frontendStarted);
-  yield* applicationMenu.configure;
+  yield* applicationMenu.configure.pipe(
+    Effect.ensuring(Deferred.succeed(languageReady, undefined)),
+  );
   yield* tray.configure;
   // Portal identity is prepared pre-ready; MIME helpers must not gate the backend or window.
   yield* linuxUrlHandler.register.pipe(Effect.forkScoped);

@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- These tests drive a Node stdin boundary.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- These tests drive a Node stdin boundary.
 import * as NodeStream from "node:stream";
 import { assert, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";

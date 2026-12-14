@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- inetd-style sockets need node:http; Effect has no incremental digest.
+// oxlint-disable effecttsgo/node-builtin-import -- inetd-style sockets need node:http; Effect has no incremental digest.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
@@ -57,7 +57,11 @@ import {
 class GatewayHelperRequestError extends Schema.TaggedError<
   GatewayHelperRequestError,
   { readonly brand: unique symbol }
->()("GatewayHelperRequestError", { status: Schema.Int, message: Schema.String }) {}
+>()("GatewayHelperRequestError", {
+  status: Schema.Int,
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Defect()),
+}) {}
 
 interface GatewayHelperOptions {
   readonly platform: GatewayPlatform;
@@ -475,7 +479,8 @@ const handleRequest = Effect.fn("GatewayHelper.handle")(function* (
     case "/v1/join": {
       const { encryptedPassword } = yield* decodeJoin(body).pipe(
         Effect.mapError(
-          () => new GatewayHelperRequestError({ status: 400, message: "Invalid join request." }),
+          (cause) =>
+            new GatewayHelperRequestError({ status: 400, message: "Invalid join request.", cause }),
         ),
       );
       const password =
@@ -497,7 +502,12 @@ const handleRequest = Effect.fn("GatewayHelper.handle")(function* (
     case "/v1/leave": {
       yield* decodeLeave(body).pipe(
         Effect.mapError(
-          () => new GatewayHelperRequestError({ status: 400, message: "Invalid leave request." }),
+          (cause) =>
+            new GatewayHelperRequestError({
+              status: 400,
+              message: "Invalid leave request.",
+              cause,
+            }),
         ),
       );
       yield* unenrollGatewayUser(platform, caller.name, { member: caller.accountId });
@@ -506,7 +516,12 @@ const handleRequest = Effect.fn("GatewayHelper.handle")(function* (
     default: {
       const { version } = yield* decodeUpdate(body).pipe(
         Effect.mapError(
-          () => new GatewayHelperRequestError({ status: 400, message: "Invalid update request." }),
+          (cause) =>
+            new GatewayHelperRequestError({
+              status: 400,
+              message: "Invalid update request.",
+              cause,
+            }),
         ),
       );
       return yield* answer(yield* updateRuntime(options, config, version));

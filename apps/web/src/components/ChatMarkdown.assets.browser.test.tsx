@@ -23,7 +23,7 @@ vi.mock(import("../state/assets"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
   const family = Atom.family((_key: string) =>
-    // @effect-diagnostics-next-line effectTryWithoutCatch:off - stands in for the RPC's UnknownError.
+    // oxlint-disable-next-line effecttsgo/effect-try-without-catch -- Stands in for the RPC's UnknownError.
     Atom.make(Effect.tryPromise(() => mint())).pipe(Atom.keepAlive),
   );
   return {

@@ -1,5 +1,5 @@
 // oxlint-disable t3code/no-test-in-loop -- These cases intentionally exercise independent provider/process variants.
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Drives real Node APIs in the test fixture.
 import * as NodePath from "node:path";
 import * as NodeOS from "node:os";
 

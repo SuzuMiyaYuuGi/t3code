@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- holds the T3 home's real SQLite ownership lock.
+// oxlint-disable effecttsgo/node-builtin-import -- holds the T3 home's real SQLite ownership lock.
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 

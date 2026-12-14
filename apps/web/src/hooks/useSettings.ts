@@ -340,14 +340,12 @@ export function mergeEnvironmentSettings(
 ): UnifiedSettings {
   // Decode drops retired client keys, but older untyped persistence adapters
   // can still return them. Server-owned values win for server settings while
-  // the prompt suggestion preference remains local to this client.
+  // the Claude suggestion method remains local to this client.
   return {
     ...clientSettings,
     ...serverSettings,
     ...resolveModelPreferences(serverSettings, clientSettings),
-    enablePromptSuggestion: clientSettings.enablePromptSuggestion,
     claudeNativePromptSuggestions: clientSettings.claudeNativePromptSuggestions,
-    promptSuggestionInstructions: clientSettings.promptSuggestionInstructions,
   };
 }
 

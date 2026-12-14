@@ -29,6 +29,7 @@ function layerService(
   return ThreadMetadataMcp.layer.pipe(
     Layer.provide(
       Layer.merge(
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Isolates metadata dispatch while checking its input boundary.
         Layer.mock(ThreadManagement.ThreadManagementService)({
           getThreadShell,
           getThreadRecords: () => Effect.die("projection must not load after shell failure"),

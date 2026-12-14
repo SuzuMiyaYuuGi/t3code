@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - Encrypts the Windows join password to the gateway's key.
+// oxlint-disable effecttsgo/node-builtin-import -- Encrypts the Windows join password to the gateway's key.
 import * as NodeCrypto from "node:crypto";
 
 import {
@@ -426,7 +426,8 @@ export const attachAtStartup = Effect.fn("desktop.gateway.attachAtStartup")(func
     status = yield* settled(status);
   }
 
-  const failure = yield* Effect.gen(function* () {
+  // Resolves to the reason the shared backend could not be used, or null once attached.
+  const attach = Effect.gen(function* () {
     if (status.backendPort === undefined) return "Shared T3 Code has no server for this account.";
     const port = status.backendPort;
     const httpBaseUrl = new URL(`http://127.0.0.1:${port}/`);
@@ -454,6 +455,7 @@ export const attachAtStartup = Effect.fn("desktop.gateway.attachAtStartup")(func
     yield* (yield* pool.primary).start;
     return null;
   });
+  const failure = yield* attach;
   if (failure === null) return "attached" as const;
 
   // A home the shared backend still holds would make the app's own backend fail or fight it.

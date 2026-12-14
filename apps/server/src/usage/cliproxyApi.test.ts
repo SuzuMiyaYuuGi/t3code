@@ -722,6 +722,7 @@ describe("CLIProxyAPI built-in management API", () => {
       const service = yield* makeUsageLimitSources.pipe(
         Effect.provideService(HttpClient.HttpClient, test.http),
         Effect.provide(
+          // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Supplies the provider registry at the external usage-service boundary.
           Layer.mergeAll(Layer.mock(SecretResolver.SecretResolver)({}), NodeCrypto.layer),
         ),
       );

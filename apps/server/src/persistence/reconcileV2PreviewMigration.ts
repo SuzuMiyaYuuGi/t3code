@@ -18,6 +18,14 @@ function v2PreviewId(
     (row) => row.name === "OrchestrationV2" && (row.id === 53 || row.id === 54),
   );
   if (!legacy) return undefined;
+  const slot55 = later.find((row) => row.id === 55);
+  if (
+    slot55 !== undefined &&
+    (legacy.id !== 54 ||
+      slot55.name !== "RemoveRedundantProjectionIndexes" ||
+      later.some((row) => row.id === 56))
+  )
+    return "invalid";
   const valid = later.every(
     (row) =>
       row === legacy ||

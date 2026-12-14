@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Effect's symlink takes no link type, and Windows links directories with a junction.
+// oxlint-disable effecttsgo/node-builtin-import -- Effect's symlink takes no link type, and Windows links directories with a junction.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 

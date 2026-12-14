@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- the fake layout is built synchronously.
+// oxlint-disable effecttsgo/node-builtin-import -- the fake layout is built synchronously.
 import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";

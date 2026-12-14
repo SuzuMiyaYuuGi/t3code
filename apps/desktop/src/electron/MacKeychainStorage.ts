@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Node's Buffer decodes the helper's base64 output.
 import * as NodeBuffer from "node:buffer";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";

@@ -587,12 +587,21 @@ describe("V2 history materialization", () => {
         const ordinary = yield* projection.getThreadHistoryPage(threadId, cursor);
         assert.equal(ordinary.items[0]?.sourceItemId, "user:25");
         const targeted = yield* projection.getThreadHistoryPage(threadId, cursor, "message:10");
-        assert.equal(targeted.items[0]?.sourceItemId, "user:10");
-        assert.equal(targeted.throughEntryRemainingItems, 0);
+        assert.equal(targeted.items[0]?.sourceItemId, "user:15");
+        assert.equal(targeted.throughEntryRemainingItems, 14);
+        assert.isTrue(targeted.hasMoreHistory);
+        assert.lengthOf(targeted.items, 150);
+        const reached = yield* projection.getThreadHistoryPage(
+          threadId,
+          targeted.nextCursor!,
+          "message:10",
+        );
+        assert.equal(reached.throughEntryRemainingItems, 0);
         assert.deepEqual(
-          targeted.items.map((row) => row.sourceItemId),
+          [...reached.items, ...targeted.items].map((row) => row.sourceItemId),
           items.slice(30).map((entry) => entry.id),
         );
+
         const conversation = yield* projection.getThreadHistoryPage(
           threadId,
           cursor,
@@ -601,23 +610,28 @@ describe("V2 history materialization", () => {
         );
         assert.equal(conversation.nextCursor, targeted.nextCursor);
         assert.equal(conversation.hasMoreHistory, targeted.hasMoreHistory);
-        assert.equal(conversation.throughEntryRemainingItems, 0);
-        assert.deepEqual(
-          conversation.items.map((row) => row.sourceItemId),
-          targeted.items
-            .filter((row) => row.item.type !== "command_execution")
-            .map((row) => row.sourceItemId),
+        assert.equal(conversation.throughEntryRemainingItems, 14);
+        const reachedConversation = yield* projection.getThreadHistoryPage(
+          threadId,
+          conversation.nextCursor!,
+          "message:10",
+          true,
         );
-        assert.equal(conversation.items.length, 110);
-        assert.equal(targeted.items.length, 165);
-        assert.isTrue(targeted.hasMoreHistory);
-        const earlier = yield* projection.getThreadHistoryPage(threadId, targeted.nextCursor!);
+        assert.equal(reachedConversation.throughEntryRemainingItems, 0);
+        assert.deepEqual(
+          [...reachedConversation.items, ...conversation.items].map((row) => row.sourceItemId),
+          items
+            .slice(30)
+            .filter((item) => item.type !== "command_execution")
+            .map((entry) => entry.id),
+        );
+        const earlier = yield* projection.getThreadHistoryPage(threadId, reached.nextCursor!);
         assert.deepEqual(
           earlier.items.map((row) => row.sourceItemId),
           items.slice(0, 30).map((entry) => entry.id),
         );
         assert.isFalse(earlier.hasMoreHistory);
-        // A client that can hold a gap gets the same rows for a target this near.
+
         const near = yield* projection.getThreadHistoryPage(
           threadId,
           cursor,
@@ -626,9 +640,15 @@ describe("V2 history materialization", () => {
           "detached",
         );
         assert.isUndefined(near.detached);
-        assert.equal(near.items[0]?.sourceItemId, "user:10");
-        // However far back the target is, one page reaches it.
-        const farthest = yield* projection.getThreadHistoryPage(threadId, cursor, "message:0");
+        assert.deepEqual(near, targeted);
+
+        const firstPage = yield* projection.getThreadHistoryPage(threadId, cursor, "message:0");
+        assert.equal(firstPage.throughEntryRemainingItems, 44);
+        const farthest = yield* projection.getThreadHistoryPage(
+          threadId,
+          firstPage.nextCursor!,
+          "message:0",
+        );
         assert.equal(farthest.items[0]?.sourceItemId, "user:0");
         assert.equal(farthest.throughEntryRemainingItems, 0);
         assert.isFalse(farthest.hasMoreHistory);

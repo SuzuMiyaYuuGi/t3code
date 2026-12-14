@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Uses Node APIs at this process boundary.
 import * as NodeFSP from "node:fs/promises";
 
 import { assert, it, describe } from "@effect/vitest";

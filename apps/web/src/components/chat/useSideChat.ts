@@ -23,9 +23,8 @@ import { useRef } from "react";
 
 import { newMessageId, newThreadId, randomUUID } from "~/lib/utils";
 import { useComposerDraftStore } from "../../composerDraftStore";
-import { getClientSettings } from "../../hooks/useSettings";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { promptSuggestionPreference } from "../../promptSuggestion.logic";
+import { readPromptSuggestionPreference } from "./usePromptSuggestion";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
@@ -151,7 +150,7 @@ export function useSideChat(input: {
           threadId: targetThreadId,
           message: { messageId: newMessageId(), role: "user", ...content },
           ...(modelSelection === undefined ? {} : { modelSelection }),
-          promptSuggestion: promptSuggestionPreference(getClientSettings()),
+          promptSuggestion: readPromptSuggestionPreference(threadRef.environmentId),
           titleSeed,
           runtimeMode,
           interactionMode: "default",

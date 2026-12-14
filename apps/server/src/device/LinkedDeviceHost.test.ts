@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The linked environment is a fake Node HTTP server.
+// oxlint-disable effecttsgo/node-builtin-import -- The linked environment is a fake Node HTTP server.
 import * as NodeHttp from "node:http";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -162,6 +162,7 @@ const makeLinkedHost = Effect.gen(function* () {
   );
   const expiries = yield* Ref.make<ReadonlyArray<string>>([]);
   const storeFails = yield* Ref.make(false);
+  // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Uses linked peer responses without opening a remote device.
   const links = Layer.mock(PeerLinks.PeerLinks)({
     get: () =>
       Effect.gen(function* () {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- real loopback HTTP is the protocol under test.
+// oxlint-disable effecttsgo/node-builtin-import -- real loopback HTTP is the protocol under test.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeHttp from "node:http";

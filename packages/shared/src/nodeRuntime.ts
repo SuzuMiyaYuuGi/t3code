@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off - Native bigint file IDs retain NTFS identities omitted by Effect inode stats.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Native bigint file IDs retain NTFS identities omitted by Effect inode stats.
 import * as NodeFSP from "node:fs/promises";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";

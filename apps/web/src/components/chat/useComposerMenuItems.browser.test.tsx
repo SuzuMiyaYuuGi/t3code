@@ -110,6 +110,7 @@ function OpenCheckpointMenu() {
   });
   const menu = useComposerMenuItems({
     composerTrigger: { kind: "slash-command", query: "undo", rangeStart: 0, rangeEnd: 5 },
+    slashCommandAtPromptStart: true,
     environmentId: thread.environmentId,
     linkedEnvironments: new Map(),
     questionAttachmentTarget: null,

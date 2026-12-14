@@ -1,11 +1,12 @@
 import { CommandId, type RunId } from "@t3tools/contracts";
+import { causeErrorTag, errorTag } from "@t3tools/shared/observability";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
@@ -474,6 +475,8 @@ export const layerExecutor: Layer.Layer<
                     const run = projection.runs.find((item) => item.id === message?.runId);
                     if (message === undefined || run === undefined) return yield* error;
                     // Reuse message ids and receipts so retries cannot duplicate messages or follow-ups.
+                    // An attempted steer keeps its source run so the orchestrator checks its Stop
+                    // marker; one never delivered queues like a normal message.
                     yield* threads
                       .dispatch({
                         type: "message.dispatch",
@@ -895,17 +898,22 @@ const isLockTimeout = (error: EffectOutbox.EffectOutboxError) =>
 const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
 const retryWhileLocked = <A>(settlement: Effect.Effect<A, EffectOutbox.EffectOutboxError>) =>
   Effect.interruptible(
+    // oxlint-disable-next-line t3code/no-unbounded-retry -- an unsettled row blocks its thread until restart, so this waits out the lock
     Effect.retry(settlement, { schedule: lockRetrySchedule, while: isLockTimeout }),
   );
 
-type ClaimFilter = Omit<Parameters<EffectOutbox.EffectOutboxV2Shape["claimNext"]>[0], "workerId">;
+type RunOnceOptions = Omit<
+  Parameters<EffectOutbox.EffectOutboxV2Shape["claimNext"]>[0],
+  "workerId"
+> & {
+  readonly onTitleClaimed?: Effect.Effect<unknown>;
+};
 
 export interface OrchestrationEffectWorkerV2Shape {
   readonly awaitWork: Effect.Effect<void>;
-  readonly runOnce: (input?: {
-    readonly maxRunningTitleGenerations?: number;
-    readonly maxRunningBackgroundEffects?: number;
-  }) => Effect.Effect<boolean, OrchestrationEffectWorkerError>;
+  readonly runOnce: (
+    input?: Omit<RunOnceOptions, "excludeRestartContinuations" | "excludeCheckpointCaptures">,
+  ) => Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly runRecoveryOnce: Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly nextClaimableAt: (input?: {
     readonly maxRunningTitleGenerations?: number;
@@ -1051,6 +1059,7 @@ export const layerWithOptions = (
           Option.Option<EffectOutbox.OrchestrationEffectV2>,
           EffectOutbox.EffectOutboxError
         >,
+        onTitleClaimed: Effect.Effect<unknown> | undefined,
       ) {
         yield* increment(orchestrationEffectClaimsTotal, {
           result: Exit.isFailure(claimExit)
@@ -1093,6 +1102,9 @@ export const layerWithOptions = (
             yield* outbox.clearCancellation(effect.id);
             return true;
           }
+          if (effect.request.type === "thread-title.generate" && onTitleClaimed) {
+            yield* onTitleClaimed;
+          }
           return false;
         }).pipe(Effect.onError((cause) => requeueClaim(effect, cause)));
         if (cancelledBeforeExecution) return true;
@@ -1132,13 +1144,25 @@ export const layerWithOptions = (
           (failure) =>
             isOrchestrationEffectExecutionError(failure) && failure.retryAfterLastAttempt === true,
         );
-        yield* Effect.logWarning("Orchestration effect execution failed", {
-          effectId: effect.id,
-          effectType: effect.request.type,
-          attemptCount: effect.attemptCount,
-          nonRetryable,
-          error,
-        });
+        if (effect.request.type !== "provider-runtime.continue") {
+          yield* Effect.logWarning("Orchestration effect execution failed", {
+            effectId: effect.id,
+            effectType: effect.request.type,
+            attemptCount: effect.attemptCount,
+            nonRetryable,
+            error,
+          });
+        } else if (!Cause.hasInterruptsOnly(exit.cause)) {
+          const failure = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+          yield* Effect.logWarning("orchestration-v2.restart-continuation.failed", {
+            effectId: effect.id,
+            threadId: effect.threadId,
+            sourceRunId: effect.request.sourceRunId,
+            errorTag: failure?.cause == null ? causeErrorTag(exit.cause) : errorTag(failure.cause),
+            attemptCount: effect.attemptCount,
+            willRetry: effect.attemptCount < maxAttempts,
+          });
+        }
         const updated = nonRetryable
           ? yield* outbox
               .succeed({ effectId: effect.id, workerId })
@@ -1169,7 +1193,7 @@ export const layerWithOptions = (
         return true;
       });
 
-      const runOnce = (filter: ClaimFilter = {}) =>
+      const runOnce = ({ onTitleClaimed, ...filter }: RunOnceOptions = {}) =>
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
             // Reserve a capture slot before claiming, so concurrent workers
@@ -1192,9 +1216,11 @@ export const layerWithOptions = (
               claimExit.value.value.request.type === "checkpoint.capture";
             if (!claimedCapture) {
               if (captureSlot) yield* Ref.update(runningCaptures, (count) => count - 1);
-              return yield* restore(runClaim(claimExit));
+              return yield* restore(runClaim(claimExit, onTitleClaimed));
             }
-            return yield* restore(runClaim(claimExit)).pipe(Effect.ensuring(releaseCaptureSlot));
+            return yield* restore(runClaim(claimExit, onTitleClaimed)).pipe(
+              Effect.ensuring(releaseCaptureSlot),
+            );
           }),
         ).pipe(
           Effect.mapError((cause) =>
@@ -1263,27 +1289,34 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
       const livenessPollIntervalMs = Number.isFinite(requestedLivenessPollIntervalMs)
         ? Math.max(1, Math.floor(requestedLivenessPollIntervalMs))
         : DEFAULT_EFFECT_WORKER_LIVENESS_POLL_INTERVAL_MS;
-      // Captures and titles share the slow-work budget so a mixture cannot occupy every worker.
+      // Captures and titles share the slow-work budget by row, so a mixture cannot occupy every
+      // worker; titles release their worker slot once claimed.
       const claimLimits =
         concurrency > 1
           ? {
               maxRunningTitleGenerations: concurrency - 1,
               maxRunningBackgroundEffects: concurrency - 1,
             }
-          : {};
+          : undefined;
       // Notifications wake promptly; availableAt persists retry timing, and liveness polling recovers missed wakeups.
       const runWorker = Effect.gen(function* () {
         while (true) {
-          const attempt = yield* worker.runOnce(claimLimits).pipe(
-            Effect.map((worked) => (worked ? ("worked" as const) : ("idle" as const))),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Orchestration effect worker failed", cause).pipe(
-                Effect.as("failed" as const),
+          const slot = yield* Deferred.make<"worked" | "idle" | "failed">();
+          yield* worker
+            .runOnce(
+              claimLimits && { ...claimLimits, onTitleClaimed: Deferred.succeed(slot, "worked") },
+            )
+            .pipe(
+              Effect.map((worked) => (worked ? ("worked" as const) : ("idle" as const))),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Orchestration effect worker failed", cause).pipe(
+                  Effect.as("failed" as const),
+                ),
               ),
-            ),
-            Effect.forkIn(scope),
-          );
-          const outcome = yield* Fiber.join(attempt).pipe(
+              Deferred.into(slot),
+              Effect.forkIn(scope),
+            );
+          const outcome = yield* Deferred.await(slot).pipe(
             Effect.timeoutOption(EFFECT_WORKER_SLOT_WAIT),
             Effect.map(Option.getOrElse(() => "worked" as const)),
           );

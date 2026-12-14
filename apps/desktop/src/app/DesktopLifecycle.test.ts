@@ -42,7 +42,7 @@ function makeElectronAppLayer(
     systemLocale: Effect.succeed("en-US"),
     preferredSystemLanguages: Effect.succeed(["en-US"]),
     whenReady: Effect.void,
-    requestSingleInstanceLock: Effect.succeed(true),
+    requestSingleInstanceLock: () => Effect.succeed(true),
     quit,
     exit,
     relaunch,
@@ -106,6 +106,7 @@ function makeDesktopWindowLayer(
     zoomMain: () => Effect.void,
     allowThreadPopout: () => Effect.void,
     revealThreadPopout: () => Effect.void,
+    threadPopout: () => Effect.succeedNone,
     runMainContentsCommand: () => Effect.void,
     syncAppearance: Effect.void,
   });
@@ -161,13 +162,9 @@ describe("DesktopLifecycle", () => {
           appListeners.get("window-all-closed")?.();
           assert.equal(quitCount, 0, "closing the UI must not stop the desktop backend");
 
-          appListeners.get("second-instance")?.();
+          appListeners.get("activate")?.();
           yield* Effect.promise(() => Promise.resolve());
-          assert.equal(
-            activateCount,
-            1,
-            "a new desktop UI instance must reopen the existing window",
-          );
+          assert.equal(activateCount, 1, "activating the app must reopen the closed window");
 
           appListeners.get("before-quit-for-update")?.();
           yield* Effect.yieldNow;

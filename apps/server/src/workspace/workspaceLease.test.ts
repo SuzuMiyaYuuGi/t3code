@@ -3,7 +3,32 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 
-import { withWorkspaceLease, type WorkspaceLeaseMode } from "./workspaceLease.ts";
+import {
+  withGitActionLease,
+  withTurnStartLease,
+  withWorkspaceLease,
+  type WorkspaceLeaseMode,
+} from "./workspaceLease.ts";
+
+it.effect("publishing keeps the checkout alive while allowing turns to start", () =>
+  Effect.gen(function* () {
+    const cwd = "/publishing-worktree";
+    const release = yield* Deferred.make<void>();
+    const cleaned = yield* Deferred.make<void>();
+    const publish = yield* withGitActionLease(cwd, (local) =>
+      local(Effect.void).pipe(Effect.andThen(Deferred.await(release))),
+    ).pipe(Effect.forkChild({ startImmediately: true }));
+    const cleanup = yield* withWorkspaceLease(cwd, Deferred.succeed(cleaned, undefined)).pipe(
+      Effect.forkChild({ startImmediately: true }),
+    );
+    yield* withTurnStartLease(cwd, Effect.void);
+    assert.isFalse(yield* Deferred.isDone(cleaned));
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(publish);
+    yield* Fiber.join(cleanup);
+    assert.isTrue(yield* Deferred.isDone(cleaned));
+  }),
+);
 
 it.effect.each<{
   readonly held: readonly [string | ReadonlyArray<string>, WorkspaceLeaseMode];

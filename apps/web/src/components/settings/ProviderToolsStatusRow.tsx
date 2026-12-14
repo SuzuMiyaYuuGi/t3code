@@ -24,6 +24,14 @@ export function ProviderToolsStatusRow(props: {
     (settings) => settings.disabledSkills,
   );
   const mcpServers = useEnvironmentSettings(environmentId, (settings) => settings.mcpServers);
+  const disabledAgentMcpServers = useEnvironmentSettings(
+    environmentId,
+    (settings) => settings.disabledAgentMcpServers,
+  );
+  const projectSettingsOverrides = useEnvironmentSettings(
+    environmentId,
+    (settings) => settings.projectSettingsOverrides,
+  );
   // One query per environment, shared with the Skills page and project MCP section.
   const result = useAtomValue(serverEnvironment.toolsInventory({ environmentId, input: {} }));
   const source = useMachineSkillsSource(environmentId)(provider);
@@ -32,6 +40,8 @@ export function ProviderToolsStatusRow(props: {
     skills: resolveMachineSkills(provider, source),
     disabledSkills,
     mcpServers,
+    disabledAgentMcpServers,
+    projectSettingsOverrides,
     inventory:
       result._tag === "Success"
         ? result.value.providers.find((provider) => provider.instanceId === instanceId)

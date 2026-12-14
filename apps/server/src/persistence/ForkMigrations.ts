@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- UUID names rollback backup files; the Effect Crypto service is unavailable at this module boundary.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- UUID names rollback backup files; the Effect Crypto service is unavailable at this module boundary.
 import * as NodeCrypto from "node:crypto";
 
 import * as Effect from "effect/Effect";
@@ -190,14 +190,20 @@ const readHistory = Effect.gen(function* () {
     : yield* sql<MigrationRow>`SELECT migration_id, name, created_at FROM effect_sql_migrations ORDER BY migration_id`;
 });
 
-const needsForkHistoryConversion = (rows: ReadonlyArray<MigrationRow>, manifest: Manifest) => {
+const needsForkHistoryConversion = (
+  rows: ReadonlyArray<Pick<MigrationRow, "migration_id" | "name">>,
+  manifest: Manifest,
+) => {
   const byName = new Map(manifest.map(([id, name]) => [name, id]));
+  const ids = new Set(manifest.map(([id]) => id));
   return rows.some(
     (row) =>
       (row.migration_id >= 59 && historicalForkRecordNames.has(row.name)) ||
       (forkMigrationManifest.some(([, name]) => name === row.name) && !byName.has(row.name)) ||
       row.name === "ThreadSummaryTimeline" ||
-      (byName.has(row.name) && byName.get(row.name) !== row.migration_id),
+      (ids.has(row.migration_id) &&
+        byName.has(row.name) &&
+        byName.get(row.name) !== row.migration_id),
   );
 };
 
@@ -305,16 +311,87 @@ export const backupMigrationHistory = Effect.fn("backupMigrationHistory")(functi
   );
 });
 
+function splitForkHistory<Row extends Pick<MigrationRow, "migration_id" | "name">>(
+  rows: ReadonlyArray<Row>,
+  manifest: Manifest,
+) {
+  const upstreamByName = new Map(manifest.map(([id, name]) => [name, id]));
+  const upstreamNames = new Map(manifest);
+  const forkNames = new Map<string, number>(forkMigrationManifest.map(([id, name]) => [name, id]));
+  const upstreamRows = new Map<number, Row>();
+  const forkRows = new Map<number, Row>();
+  const knownIds = new Set<number>();
+  for (const row of rows) {
+    const isHistoricalForkRecord =
+      row.migration_id >= 59 && historicalForkRecordNames.has(row.name);
+    // IDs 59-67 were occupied by fork migrations in deployed builds. The
+    // row's name is authoritative; do not reinterpret it as the current
+    // upstream migration with the same name.
+    if (isHistoricalForkRecord) {
+      knownIds.add(row.migration_id);
+      forkRows.set(row.migration_id, row);
+      continue;
+    }
+    // The old fork applied thread pinning at 41, but some deployments
+    // recorded a site-local timeline name in that slot. Its schema is the
+    // upstream 36 migration, so preserve that fact by name during cutover.
+    const upstreamId = row.name === "ThreadSummaryTimeline" ? 36 : upstreamByName.get(row.name);
+    const forkId = forkNames.get(row.name);
+    if (upstreamId !== undefined && upstreamNames.has(row.migration_id)) {
+      knownIds.add(row.migration_id);
+      upstreamRows.set(upstreamId, { ...row, name: upstreamNames.get(upstreamId)! });
+    } else if (forkId !== undefined) {
+      knownIds.add(row.migration_id);
+      forkRows.set(forkId, row);
+    }
+  }
+  for (const row of rows) {
+    const equivalents =
+      row.name === "CoreV2Cutover"
+        ? [53, 54, 55, 56]
+        : row.name === "ReconcileCheckpointAndTitleHistory"
+          ? [33, 34, 35]
+          : row.name === "ReconcileBranchPullRequestHistory"
+            ? [48]
+            : [];
+    for (const id of equivalents) {
+      if (!upstreamRows.has(id)) upstreamRows.set(id, { ...row, name: upstreamNames.get(id)! });
+    }
+    if (row.name === "CoreV2Cutover" && row.migration_id < 59) {
+      for (const [id, name] of forkMigrationManifest) {
+        if (id <= 11 && !forkRows.has(id)) forkRows.set(id, { ...row, migration_id: id, name });
+      }
+    }
+  }
+  return { knownIds, upstreamRows, forkRows };
+}
+
+export function reconciledForkUpstreamHistory(
+  history: ReadonlyArray<{ readonly id: number; readonly name: string }>,
+  manifest: Manifest,
+) {
+  const rows = history.map(({ id, name }) => ({ migration_id: id, name }));
+  if (!needsForkHistoryConversion(rows, manifest)) return history;
+  const { knownIds, upstreamRows } = splitForkHistory(rows, manifest);
+  const projected = new Map(
+    rows
+      .filter(({ migration_id }) => !knownIds.has(migration_id))
+      .map((row) => [row.migration_id, row]),
+  );
+  for (const [id, row] of upstreamRows) {
+    if (!projected.has(id)) projected.set(id, row);
+  }
+  return [...projected].map(([id, { name }]) => ({ id, name }));
+}
+
 /** Names identify deployed fork histories; upstream ids are never renumbered. */
 export const reconcileForkMigrationHistory = Effect.fn("reconcileForkMigrationHistory")(function* (
   manifest: Manifest,
 ) {
   const rows = yield* readHistory;
-  const upstreamByName = new Map(manifest.map(([id, name]) => [name, id]));
-  const upstreamNames = new Map(manifest);
-  const forkNames = new Map<string, number>(forkMigrationManifest.map(([id, name]) => [name, id]));
   const needsConversion = needsForkHistoryConversion(rows, manifest);
   if (!needsConversion) return;
+  const { knownIds, upstreamRows, forkRows } = splitForkHistory(rows, manifest);
   const sql = yield* SqlClient.SqlClient;
   yield* sql.withTransaction(
     Effect.gen(function* () {
@@ -323,51 +400,6 @@ export const reconcileForkMigrationHistory = Effect.fn("reconcileForkMigrationHi
       name VARCHAR(255) NOT NULL,
       created_at datetime NOT NULL DEFAULT current_timestamp
     )`;
-      const upstreamRows = new Map<number, MigrationRow>();
-      const forkRows = new Map<number, MigrationRow>();
-      const knownIds = new Set<number>();
-      for (const row of rows) {
-        const isHistoricalForkRecord =
-          row.migration_id >= 59 && historicalForkRecordNames.has(row.name);
-        // IDs 59-67 were occupied by fork migrations in deployed builds. The
-        // row's name is authoritative; do not reinterpret it as the current
-        // upstream migration with the same name.
-        if (isHistoricalForkRecord) {
-          knownIds.add(row.migration_id);
-          forkRows.set(row.migration_id, row);
-          continue;
-        }
-        // The old fork applied thread pinning at 41, but some deployments
-        // recorded a site-local timeline name in that slot. Its schema is the
-        // upstream 36 migration, so preserve that fact by name during cutover.
-        const upstreamId = row.name === "ThreadSummaryTimeline" ? 36 : upstreamByName.get(row.name);
-        const forkId = forkNames.get(row.name);
-        if (upstreamId !== undefined) {
-          knownIds.add(row.migration_id);
-          upstreamRows.set(upstreamId, { ...row, name: upstreamNames.get(upstreamId)! });
-        } else if (forkId !== undefined) {
-          knownIds.add(row.migration_id);
-          forkRows.set(forkId, row);
-        }
-      }
-      for (const row of rows) {
-        const equivalents =
-          row.name === "CoreV2Cutover"
-            ? [53, 54, 55, 56]
-            : row.name === "ReconcileCheckpointAndTitleHistory"
-              ? [33, 34, 35]
-              : row.name === "ReconcileBranchPullRequestHistory"
-                ? [48]
-                : [];
-        for (const id of equivalents) {
-          if (!upstreamRows.has(id)) upstreamRows.set(id, { ...row, name: upstreamNames.get(id)! });
-        }
-        if (row.name === "CoreV2Cutover" && row.migration_id < 59) {
-          for (const [id, name] of forkMigrationManifest) {
-            if (id <= 11 && !forkRows.has(id)) forkRows.set(id, { ...row, migration_id: id, name });
-          }
-        }
-      }
       for (const id of knownIds)
         yield* sql`DELETE FROM effect_sql_migrations WHERE migration_id = ${id}`;
       for (const [id, row] of upstreamRows) {

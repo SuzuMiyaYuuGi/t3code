@@ -1,6 +1,7 @@
 import {
   type DeviceError,
   LOCAL_DEVICE_HOST_ID,
+  managedCapabilityDenial,
   PEER_LINK_DEVICES_ROUTE_PREFIX,
   PeerLinkDeviceRequest,
   PeerLinkDeviceShutdownRequest,
@@ -102,9 +103,8 @@ const admitLink = Effect.fnUntraced(function* (
   const origin = request.headers.origin;
   if (origin !== undefined && origin !== url.origin)
     return yield* refuse(403, "origin_not_allowed", "This route does not accept browser requests.");
-  const linksEnabled = settings.getSettings.pipe(
-    Effect.map((current) => current.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
+  const linksEnabled = Effect.succeed(
+    managedCapabilityDenial(settings.managedPolicy, "linkedEnvironments") === undefined,
   );
   // Verifying renews the link's session, as each `/mcp` call does.
   const client = yield* auth.authenticateMcpClient(request).pipe(Effect.option);

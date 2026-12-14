@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- UUIDv5 hashing is synchronous and stable across retries.
+// oxlint-disable effecttsgo/node-builtin-import -- UUIDv5 hashing is synchronous and stable across retries.
 import * as NodeCrypto from "node:crypto";
 
 import {

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The agent-device forwarder is a Node HTTP boundary.
+// oxlint-disable effecttsgo/node-builtin-import -- The agent-device forwarder is a Node HTTP boundary.
 import * as NodeHttp from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";

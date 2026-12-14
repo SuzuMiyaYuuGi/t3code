@@ -1,3 +1,4 @@
+// oxlint-disable t3code/no-mock-soup-in-tests -- The electron module only loads inside Electron; these tests stub its native surface.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { describe, expect, vi } from "vite-plus/test";

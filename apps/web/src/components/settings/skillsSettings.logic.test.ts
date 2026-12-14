@@ -164,6 +164,7 @@ describe("countProviderTools", () => {
         skills,
         disabledSkills: ["hidden"],
         mcpServers,
+        disabledAgentMcpServers: [],
         inventory: inventory({
           nativeMcpServers: [native("user", true), native("user", false), native("project", true)],
         }),
@@ -174,12 +175,27 @@ describe("countProviderTools", () => {
     });
   });
 
+  it("counts the agents' own servers turned off in Settings → Tools as off", () => {
+    expect(
+      countProviderTools({
+        skills,
+        disabledSkills: [],
+        mcpServers,
+        disabledAgentMcpServers: ["user-true", "t3"],
+        inventory: inventory({
+          nativeMcpServers: [native("user", true), { ...native("user", true), name: "t3" }],
+        }),
+      }).mcpServers,
+    ).toEqual({ kind: "known", available: 4, on: 2, t3Only: false });
+  });
+
   it("ignores settings where the provider cannot hide skills or get T3 servers", () => {
     expect(
       countProviderTools({
         skills,
         disabledSkills: ["hidden"],
         mcpServers,
+        disabledAgentMcpServers: [],
         inventory: inventory({ appliesDisabledSkills: false, receivesT3McpServers: false }),
       }),
     ).toEqual({
@@ -190,7 +206,13 @@ describe("countProviderTools", () => {
 
   it("leaves skills-on and MCP counts unknown until the inventory loads", () => {
     expect(
-      countProviderTools({ skills, disabledSkills: [], mcpServers, inventory: undefined }),
+      countProviderTools({
+        skills,
+        disabledSkills: [],
+        mcpServers,
+        disabledAgentMcpServers: [],
+        inventory: undefined,
+      }),
     ).toEqual({ skills: { available: 3, on: null }, mcpServers: { kind: "unknown" } });
   });
 
@@ -200,6 +222,7 @@ describe("countProviderTools", () => {
         skills,
         disabledSkills: [],
         mcpServers,
+        disabledAgentMcpServers: [],
         inventory: inventory({ nativeMcpServers: [native("user", true)], error: "bad toml" }),
       }).mcpServers,
     ).toEqual({ kind: "unknown", error: "bad toml" });
@@ -207,8 +230,13 @@ describe("countProviderTools", () => {
 
   it("leaves the skill counts unknown while a scan lists them", () => {
     expect(
-      countProviderTools({ skills: null, disabledSkills: [], mcpServers, inventory: inventory() })
-        .skills,
+      countProviderTools({
+        skills: null,
+        disabledSkills: [],
+        mcpServers,
+        disabledAgentMcpServers: [],
+        inventory: inventory(),
+      }).skills,
     ).toEqual({ available: null, on: null });
   });
 
@@ -218,6 +246,7 @@ describe("countProviderTools", () => {
         skills,
         disabledSkills: [],
         mcpServers,
+        disabledAgentMcpServers: [],
         inventory: inventory({ nativeMcpSupported: false }),
       }).mcpServers,
     ).toEqual({ kind: "known", available: 2, on: 1, t3Only: true });

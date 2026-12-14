@@ -175,7 +175,11 @@ const fixture = Effect.fn("fixture")(function* (
   const iosAvailable = yield* Ref.make(true);
   const encoderResult = yield* Ref.make({ code: 0, stdout: " V....D libx264", stderr: "" });
   const screenshotBody = yield* Ref.make(minimalPng);
-  const listing = { hangs: false, requested: yield* Deferred.make<void>() };
+  const listing = {
+    hangs: false,
+    requested: yield* Deferred.make<void>(),
+    afterNextResult: undefined as Effect.Effect<void> | undefined,
+  };
   let booted = false;
   let shutDown = false;
   const connection = {
@@ -299,18 +303,25 @@ const fixture = Effect.fn("fixture")(function* (
         : command === "adb" && args.includes("sys.boot_completed")
           ? Effect.succeed({ code: 0, stdout: "1\n", stderr: "" })
           : Ref.get(encoderResult);
+  const hubDevices = makeDeviceHubOperations({
+    hostId: LOCAL_DEVICE_HOST_ID,
+    origin: "http://device.test",
+    http,
+    run,
+    platformAvailable: (platform) => Ref.get(platform === "ios" ? iosAvailable : androidAvailable),
+  });
   const ready: DeviceHost.DeviceHostReady = {
     nodePath: process.execPath,
     hub: { origin: "http://device.test" },
     devices: {
-      ...makeDeviceHubOperations({
-        hostId: LOCAL_DEVICE_HOST_ID,
-        origin: "http://device.test",
-        http,
-        run,
-        platformAvailable: (platform) =>
-          Ref.get(platform === "ios" ? iosAvailable : androidAvailable),
-      }),
+      ...hubDevices,
+      list: hubDevices.list.pipe(
+        Effect.tap(() => {
+          const afterResult = listing.afterNextResult;
+          listing.afterNextResult = undefined;
+          return afterResult ?? Effect.void;
+        }),
+      ),
       ...(options.endsDevices ? { endsDevices: true } : {}),
     },
     helpers: { serveSimAxSettings: null, serveSimCli: null },
@@ -478,8 +489,15 @@ describe("device setup consent", () => {
 
   it.effect("boots a stopped Android AVD and uses its emulator serial without duplicating it", () =>
     Effect.gen(function* () {
-      const { service, requests } = yield* fixture();
+      const { service, listing, requests } = yield* fixture();
       yield* service.configure({ enabled: true });
+      const oldListingReady = yield* Deferred.make<void>();
+      const releaseOldListing = yield* Deferred.make<void>();
+      listing.afterNextResult = Deferred.succeed(oldListingReady, undefined).pipe(
+        Effect.andThen(Deferred.await(releaseOldListing)),
+      );
+      const oldList = yield* Effect.forkChild(service.list);
+      yield* Deferred.await(oldListingReady);
       const session = yield* service.open({
         threadId: ThreadId.make("thread-1"),
         deviceId: "Pixel_API_35",
@@ -487,6 +505,8 @@ describe("device setup consent", () => {
       });
       expect(session.deviceId).toBe("emulator-5554");
       expect(requests.filter((url) => url.endsWith("/boot"))).toHaveLength(1);
+      yield* Deferred.succeed(releaseOldListing, undefined);
+      yield* Fiber.join(oldList);
       const state = yield* service.state;
       expect(state.devices.map((device) => device.id)).toEqual(["emulator-5554"]);
       expect(state.bootingDevices).toEqual([]);
@@ -595,7 +615,7 @@ describe("device setup consent", () => {
   );
 });
 
-// These hosts never reach a linked environment.
+// oxlint-disable-next-line t3code/no-mock-soup-in-tests -- fails the fixture if these hosts attempt to call a linked environment.
 const layerPeerLinks = Layer.mock(PeerLinks.PeerLinks)({});
 
 const layerSecretResolver = Layer.succeed(SecretResolver.SecretResolver, {
@@ -1494,7 +1514,7 @@ it.effect("reconciles SSH and linked host settings without publishing no-op chan
     expect(removed.hostStatuses[host.id]).toBeUndefined();
     expect(removedFiles).toHaveLength(1);
 
-    // Linked hosts follow the Linked environments beta: off stops them, on brings them back.
+    // Linked hosts use the same reconciliation as SSH hosts.
     const linked: LinkedDeviceHostConfig = {
       kind: "linked",
       id: "mac" as DeviceHostId,
@@ -1504,14 +1524,9 @@ it.effect("reconciles SSH and linked host settings without publishing no-op chan
     const hostIds = (state: DeviceServiceState) => state.hosts.map((entry) => entry.id);
     expect(hostIds(yield* updateWith({ linkedDeviceHosts: [linked] }))).toEqual([
       LOCAL_DEVICE_HOST_ID,
-    ]);
-    expect(hostIds(yield* updateWith({ linkedEnvironmentsEnabled: true }))).toEqual([
-      LOCAL_DEVICE_HOST_ID,
       linked.id,
     ]);
-    expect(hostIds(yield* updateWith({ linkedEnvironmentsEnabled: false }))).toEqual([
-      LOCAL_DEVICE_HOST_ID,
-    ]);
+    expect(hostIds(yield* updateWith({ linkedDeviceHosts: [] }))).toEqual([LOCAL_DEVICE_HOST_ID]);
   }).pipe(
     Effect.scoped,
     Effect.provide(
@@ -1582,6 +1597,7 @@ it.effect("asks a linked source for its platforms before anyone lists its device
         ),
       ),
       Effect.provide(
+        // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- supplies a linked peer to exercise device lifecycle against a local hub.
         Layer.mock(PeerLinks.PeerLinks)({
           get: () => Effect.succeedSome(link),
           resolve: () =>
@@ -1610,7 +1626,6 @@ it.effect("asks a linked source for its platforms before anyone lists its device
       Layer.mergeAll(
         ServerSettings.layerTest({
           enableDeviceSupport: true,
-          linkedEnvironmentsEnabled: true,
           linkedDeviceHosts: [linkedMac],
         }),
         layerSecretResolver,
@@ -2492,6 +2507,7 @@ describe("Android boot and stream readiness", () => {
       const firstListing = yield* Deferred.make<void>();
       const operations = makeOps(
         HttpClient.make((request) =>
+          // oxlint-disable-next-line eslint/require-yield -- a fake HTTP handler: the generator turns its thrown "Missing shutdown body" into a defect and needs no effect to yield
           Effect.gen(function* () {
             if (new URL(request.url).pathname === "/api/devices/shutdown") {
               if (request.body._tag !== "Uint8Array") throw new Error("Missing shutdown body");

@@ -149,7 +149,7 @@ export const renderSocketsDaemon = (socket: string, uid: number) =>
     plistKey("SockPathOwner", "\t\t\t"),
     `\t\t\t<integer>${uid}</integer>`,
     plistKey("SockPathMode", "\t\t\t"),
-    `\t\t\t<integer>${0o600}</integer>`,
+    `\t\t\t<integer>384</integer>`,
     "\t\t</dict>",
     "\t</dict>",
   ]);

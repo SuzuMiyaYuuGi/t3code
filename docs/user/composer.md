@@ -83,34 +83,14 @@ Quoted text and comments count toward the message length limit and are preserved
 
 On web and desktop, press `ArrowUp` in an empty composer to recall earlier prompts in the thread. Older prompts load as you reach them. Press `ArrowDown` to move forward. Recall restores prompt text along with thread and machine mentions. Editing a recalled prompt turns it into a normal draft.
 
-## Prompt suggestions
+## Suggested next prompt
 
-On web and desktop, enable **Settings → Chat → Prompt suggestion** to show a
-proposed next message after the agent finishes. Suggestions are off by default.
-Press `Tab` or `Right Arrow` to accept one or `Escape` to dismiss it. Typing
-hides the suggestion; clearing the composer brings it back unless you dismissed
-it.
+After a Claude, Codex, or Antigravity turn completes, the empty composer shows a predicted next message (tab complete) on web, desktop, and mobile. This is on by default. Turn it off in **Settings → Threads → Suggest next prompt** (web and desktop). Each environment keeps its own setting.
 
-Codex requires CLI version 0.165+ (update in **Settings → Providers**) and
-includes the suggestion in its ordinary reply without a separate request.
-Claude uses built-in suggestions by default, which makes an extra cached request
-on your plan and skips suggestions on the first turn and near usage limits.
-Turn off **Claude native suggestions** to have Claude include the suggestion in
-its reply instead. Custom suggestion instructions apply to Codex and to Claude
-when native suggestions are off.
-
-These preferences are saved on this client and follow your requests to local
-and remote environments. Changes take effect on your next message. Turning the
-master toggle off also hides suggestions on this client without changing other
-clients' preferences.
-
-A Claude conversation from an older version can retain its original suggestion
-instructions until compaction. Use `/clear` for a fresh session if that old
-guidance persists after changing preferences.
-
-Suggestions appear only in an empty composer on devices with a mouse or
-trackpad. Delegates, subagents, other providers, and the native mobile app do
-not offer them. Suggestions are optional; the provider may leave one out.
+- On web and desktop, press `Tab` or `Right Arrow` to accept or `Escape` to dismiss. On mobile, press `Space` to accept.
+- Codex and Antigravity include the suggestion in their reply, with no extra request.
+- Claude uses its built-in native suggestions by default: one extra cached request against your plan's usage, skipped on the first turn and near usage limits. Turn off **Settings → Chat → Claude native suggestions** to have Claude include the suggestion in its reply instead.
+- Changes apply from your next message.
 
 ## Edit an earlier prompt
 

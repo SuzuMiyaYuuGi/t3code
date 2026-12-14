@@ -9,9 +9,9 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- statfs and inode-aware walking require Node filesystem APIs.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- statfs and inode-aware walking require Node filesystem APIs.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- The filesystem walker uses native path semantics.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- The filesystem walker uses native path semantics.
 import * as NodePath from "node:path";
 
 import * as ServerConfig from "../config.ts";
@@ -168,19 +168,17 @@ const make = Effect.gen(function* () {
       ids,
       (id) =>
         Effect.gen(function* () {
-          const existing = yield* Effect.promise(async () => {
-            const results = await Promise.all(
-              paths[id].map(async (target) => {
-                try {
-                  await NodeFSP.lstat(target);
-                  return target;
-                } catch {
-                  return null;
-                }
-              }),
-            );
-            return results.filter((target): target is string => target !== null);
-          });
+          const existing = (yield* Effect.forEach(
+            paths[id],
+            (target) =>
+              Effect.promise(() =>
+                NodeFSP.lstat(target).then(
+                  () => target,
+                  () => null,
+                ),
+              ),
+            { concurrency: 8 },
+          )).filter((target) => target !== null);
           if (existing.length === 0) return { id, bytes: 0 };
           if (platform === "win32")
             return { id, bytes: yield* Effect.promise(() => walkBytes(existing)) };

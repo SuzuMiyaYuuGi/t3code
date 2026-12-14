@@ -11,7 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { resolveProviderSkillSourceKind } from "@t3tools/client-runtime/providerSkills";
 import { foldSearchQuery, rankSearchItems, scoreSearchTerms } from "@t3tools/shared/paletteSearch";
-import { isSkillDisabled } from "@t3tools/shared/agentTools";
+import { isAgentMcpServerOff, isSkillDisabled } from "@t3tools/shared/agentTools";
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 
 /**
@@ -249,6 +249,9 @@ export function countProviderTools(input: {
   readonly skills: ReadonlyArray<ServerProviderSkill> | null;
   readonly disabledSkills: ReadonlyArray<string>;
   readonly mcpServers: McpServers;
+  /** The agents' own servers T3's sessions skip, from Settings → Tools. */
+  readonly disabledAgentMcpServers: ReadonlyArray<string>;
+  readonly projectSettingsOverrides?: ProjectSettingsOverrides;
   /** Undefined while the inventory loads or after it failed. */
   readonly inventory: ToolsInventoryProvider | undefined;
 }): ProviderToolCounts {
@@ -270,8 +273,17 @@ export function countProviderTools(input: {
   if (inventory.error !== undefined) {
     return { skills: skillCounts, mcpServers: { kind: "unknown", error: inventory.error } };
   }
+  const mcpSettings = {
+    mcpServers: input.mcpServers,
+    disabledAgentMcpServers: input.disabledAgentMcpServers,
+    projectSettingsOverrides: input.projectSettingsOverrides ?? {},
+  };
   const native = inventory.nativeMcpSupported
-    ? inventory.nativeMcpServers.filter((server) => server.scope === "user")
+    ? inventory.nativeMcpServers
+        .filter((server) => server.scope === "user")
+        .map((server) => ({
+          enabled: server.enabled && !isAgentMcpServerOff(mcpSettings, server.name),
+        }))
     : [];
   const t3 = inventory.receivesT3McpServers ? Object.values(input.mcpServers) : [];
   const servers = [...native, ...t3];

@@ -3,6 +3,8 @@ import { latestExecutedRun } from "@t3tools/shared/orchestrationV2ThreadError";
 import { mFallback, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
+import type { ThreadStructureVisibleTurnItem } from "./models.ts";
+
 export type ThreadActivityStatus = "working" | "approval" | "input" | "idle";
 
 /** Background threads say these too, so a status sounds the same wherever it's heard. */
@@ -179,4 +181,57 @@ export function nextThreadAnnouncement(
     memory: { ...memory, turnRunId: null, settledRunId: next.runId },
     announcement: outcome,
   };
+}
+
+/**
+ * The suggestion while the run that produced it is the thread's latest completed run. A message
+ * promoted to Steer leaves its queued run cancelled before it started, still the latest run, so
+ * the comparison skips to the last run that ran. Detail can lag the shell, so it skips only once
+ * the runs include that cancelled run.
+ */
+export function offeredPromptSuggestion<Suggestion extends { readonly runId: RunId }>(
+  suggestion: Suggestion | null | undefined,
+  latestRun: (RunState & { readonly startedAt: string | null }) | null | undefined,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): Suggestion | null {
+  const run = announcedRun(latestRun ?? null, runs);
+  const skippedUnseenRun =
+    latestRun != null &&
+    run?.runId !== latestRun.runId &&
+    !runs.some(
+      (candidate) =>
+        candidate.id === latestRun.runId &&
+        candidate.status === "cancelled" &&
+        candidate.startedAt === null,
+    );
+  return suggestion &&
+    !skippedUnseenRun &&
+    run?.runId === suggestion.runId &&
+    run.status === "completed"
+    ? suggestion
+    : null;
+}
+
+/** A predicted next prompt and the run that produced it. */
+export interface PromptSuggestionCandidate {
+  readonly runId: RunId;
+  readonly text: string;
+}
+
+/**
+ * The suggestion an agent tagged at the end of the thread's last message, if that message is a
+ * settled assistant reply. The structure drops assistant text but keeps its suggestion, so this
+ * survives reloads and servers without native suggestions.
+ */
+export function findTaggedPromptSuggestion(
+  rows: ReadonlyArray<ThreadStructureVisibleTurnItem>,
+): PromptSuggestionCandidate | null {
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const item = rows[index]!.item;
+    if (item.type === "user_message") return null;
+    if (item.type !== "assistant_message") continue;
+    const text = item.suggestion?.trim();
+    return !item.streaming && item.runId !== null && text ? { runId: item.runId, text } : null;
+  }
+  return null;
 }

@@ -1,4 +1,3 @@
-// @effect-diagnostics nodeBuiltinImport:off - Codex launch args are built synchronously from settings.
 import * as NodeSea from "node:sea";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";

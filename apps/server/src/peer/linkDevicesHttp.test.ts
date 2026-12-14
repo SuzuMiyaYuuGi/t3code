@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - The fake hub and daemon are Node HTTP servers.
+// oxlint-disable effecttsgo/node-builtin-import -- The fake hub and daemon are Node HTTP servers.
 import * as NodeHttp from "node:http";
 
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -156,6 +156,7 @@ const serveMac = Effect.fnUntraced(function* (waitForReadiness: Effect.Effect<vo
     run: () => Effect.succeed({ stdout: "", stderr: "", code: 0 }),
     helpers: { serveSimAxSettings: null, serveSimCli: null },
   };
+  // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Stubs the device hub while exercising linked device authentication.
   const devices = Layer.mock(DeviceService.DeviceService)({
     readiness: () =>
       Ref.update(readinessCalls, (count) => count + 1).pipe(

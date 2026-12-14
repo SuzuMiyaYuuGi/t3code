@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- FileSystem.copyFile cannot request an exclusive copy.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- FileSystem.copyFile cannot request an exclusive copy.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeZlib from "node:zlib";
 import {
@@ -1155,12 +1155,12 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
             }
           };
           const onDetach = () => {
-            // Electron can detach the CDP debugger independently (for example
-            // when DevTools is opened or Chromium drops the session). Mark the
-            // cached session stale synchronously so a concurrent request creates
-            // a fresh attachment, then reattach the tab proactively.
+            // Electron emits `detach` ("target closed") when Chromium closes the debugger
+            // target, before `destroyed` flips `wc.isDestroyed()`. Mark the cached session
+            // stale synchronously so a concurrent request attaches fresh, and drop it without
+            // reattaching.
             detached = true;
-            runFork(recoverDetachedControlSession(wc, control));
+            runFork(dropDetachedControlSession(wc.id, control));
           };
           yield* Scope.addFinalizer(
             scope,
@@ -1756,7 +1756,8 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
           if (
             forwarded.command === "workspace.focusNext" ||
             forwarded.command === "workspace.focusPrevious" ||
-            forwarded.command === "preview.focusUrl"
+            forwarded.command === "preview.focusUrl" ||
+            forwarded.command === "thread.copyReference"
           ) {
             // DOM focus in the renderer cannot by itself release the guest's native keyboard focus.
             host.focus();
@@ -2777,18 +2778,13 @@ const makeNativeOperations = Effect.fn("PreviewManager.makeOperations")(function
     (effect, _tabId, _wc) => effect.pipe(Effect.ignore),
   );
 
-  // Electron emits `detach` when Chromium closes the debugger session on its
-  // own. Only the session that saw the detach is replaced: by the time the
-  // event is handled the guest may already hold a newer one, which must stay.
-  const recoverDetachedControlSession = Effect.fn("PreviewManager.recoverDetachedControlSession")(
-    function* (wc: Electron.WebContents, detached: BrowserControlSession) {
-      const outcome = yield* detachControlSession(wc.id, detached);
-      if (outcome !== "detached" || wc.isDestroyed()) return;
-      const tabId = yield* tabIdForWebContents(wc.id);
-      if (tabId === null) return;
-      yield* restoreControlSession(tabId, wc);
+  // Only the session that saw the detach is removed: by the time the event is
+  // handled the guest may already hold a newer one, which must stay.
+  const dropDetachedControlSession = Effect.fn("PreviewManager.dropDetachedControlSession")(
+    function* (webContentsId: number, detached: BrowserControlSession) {
+      yield* detachControlSession(webContentsId, detached);
     },
-    (recover) => Effect.ignore(recover),
+    (drop) => Effect.ignore(drop),
   );
 
   const setColorScheme = Effect.fn("PreviewManager.setColorScheme")(function* (

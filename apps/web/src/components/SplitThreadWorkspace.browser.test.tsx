@@ -29,11 +29,6 @@ vi.mock("../../../../packages/client-runtime/src/connection/driver.ts", async (i
   return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
 });
 
-vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
-  ...(await original()),
-  trackRpcRequestSent: () => {},
-}));
-
 it("leaves a thread the tag filter hides out of the split", async () => {
   const hidden = { ...threadWithHistory("thread-hidden", 1), tags: ["private"] };
   const shown = threadWithHistory("thread-shown", 1);

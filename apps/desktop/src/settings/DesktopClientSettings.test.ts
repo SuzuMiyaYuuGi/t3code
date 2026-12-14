@@ -25,8 +25,6 @@ const clientSettings: ClientSettings = {
   browserLinkTarget: "app",
   sideThreadOpenTarget: "main",
   browserAutoShowFloatingPreview: false,
-  enablePromptSuggestion: false,
-  promptSuggestionInstructions: "",
   browserProfiles: [{ id: "work", name: "Work", kind: "persistent" }],
   browserDefaultProfileId: "work",
   confirmQuit: "double-click",

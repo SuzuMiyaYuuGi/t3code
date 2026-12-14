@@ -1,6 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off
-// @effect-diagnostics globalTimers:off
-// @effect-diagnostics globalDate:off
+// oxlint-disable effecttsgo/node-builtin-import -- Uses Node APIs at this process boundary.
+// oxlint-disable effecttsgo/global-timers -- This host-level operation uses process time outside the app runtime.
+// oxlint-disable effecttsgo/global-date -- This host-level operation uses process time outside the app runtime.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off
+// oxlint-disable effecttsgo/node-builtin-import -- Drives real Node APIs in the test fixture.
 import * as NodePath from "node:path";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -58,6 +58,7 @@ const layerTest = CheckpointService.layer.pipe(
   ),
   Layer.provide(IdAllocator.layer),
   Layer.provide(
+    // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Injects the VCS detection failure independently of the filesystem fixture.
     Layer.mock(WorkspaceFolders.WorkspaceFolders)({
       forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
       submodules: () => Effect.succeed([]),

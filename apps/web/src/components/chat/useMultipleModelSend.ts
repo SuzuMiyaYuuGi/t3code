@@ -1,4 +1,3 @@
-import { useClientSettings } from "../../hooks/useSettings";
 import { msg, plural, part } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
@@ -14,7 +13,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigate } from "@tanstack/react-router";
 import { newMessageId } from "~/lib/utils";
 import { collapseExpandedComposerCursor } from "../../composer-logic";
-import { promptSuggestionPreference } from "../../promptSuggestion.logic";
+import { readPromptSuggestionPreference } from "./usePromptSuggestion";
 import {
   type ComposerThreadTarget,
   composerDraftHasUserContent,
@@ -84,7 +83,6 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
     setThreadError,
   } = input;
   const navigate = useNavigate();
-  const promptSuggestion = useClientSettings(promptSuggestionPreference);
   const startThreadTurn = useOrchestrationCommand(threadEnvironment.startTurn, {
     reportFailure: false,
   });
@@ -195,7 +193,7 @@ export function useMultipleModelSend(input: MultipleModelSendInput) {
                     }),
                   },
                   modelSelection: target.selection,
-                  promptSuggestion,
+                  promptSuggestion: readPromptSuggestionPreference(environmentId),
                   titleSeed: title,
                   runtimeMode,
                   interactionMode: DEFAULT_INTERACTION_MODE,

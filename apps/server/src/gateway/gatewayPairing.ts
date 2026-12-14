@@ -211,6 +211,7 @@ const mintGatewayPairingToken = Effect.fn("gatewayPairing.mintToken")(function* 
     "t3 gateway pair",
     ...(ttl === undefined ? [] : ["--ttl", ttl]),
   ]).pipe(
+    Effect.provide(FetchHttpClient.layer),
     Effect.provideService(FetchHttpClient.Fetch, loopbackFetch),
     Effect.updateService(Console.Console, (console) => ({
       ...console,

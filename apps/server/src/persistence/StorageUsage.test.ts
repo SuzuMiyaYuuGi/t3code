@@ -6,9 +6,9 @@ import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Result from "effect/Result";
 import * as Layer from "effect/Layer";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Exercises real filesystem fixtures.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercises real filesystem fixtures.
 import * as NodeFSP from "node:fs/promises";
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Builds native fixture paths.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Builds native fixture paths.
 import * as NodePath from "node:path";
 
 import * as ServerConfig from "../config.ts";
@@ -77,6 +77,7 @@ it.live("classifies disk usage and excludes nested worktrees from their parent",
           Layer.unwrap(
             Effect.gen(function* () {
               const config = yield* ServerConfig.ServerConfig;
+              // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Sets worktree locations for the real filesystem measurement.
               return Layer.mock(ServerSettings.ServerSettingsService)({
                 getSettings: Effect.succeed({
                   ...DEFAULT_SERVER_SETTINGS,
@@ -101,6 +102,7 @@ it.live("classifies disk usage and excludes nested worktrees from their parent",
 const mockLayer = (runner: ProcessRunner.ProcessRunner["Service"]) =>
   StorageUsage.layer.pipe(
     Layer.provide(
+      // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Sets worktree locations for the real filesystem measurement.
       Layer.mock(ServerSettings.ServerSettingsService)({
         getSettings: Effect.succeed(DEFAULT_SERVER_SETTINGS),
       }),
@@ -224,6 +226,7 @@ it.live(
       Effect.provide(
         StorageUsage.layer.pipe(
           Layer.provide(
+            // oxlint-disable-next-line t3code/no-mock-soup-in-tests -- Sets worktree locations for the real filesystem measurement.
             Layer.mock(ServerSettings.ServerSettingsService)({
               getSettings: Effect.sync(() => ({
                 ...DEFAULT_SERVER_SETTINGS,

@@ -689,7 +689,8 @@ describe("orchestrator MCP toolkit", () => {
               },
             },
             layerRegistry,
-          ).pipe(Layer.provide(layerContinuationProbe));
+            { continuationRequests: layerContinuationProbe },
+          );
           const layerOrchestration = Layer.merge(
             layerOrchestrator,
             ThreadManagementService.layer.pipe(
@@ -769,7 +770,7 @@ describe("orchestrator MCP toolkit", () => {
             Layer.provideMerge(layerOrchestration),
             Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
             Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+            Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
             Layer.provide(
               Layer.merge(
                 Layer.mock(RemoteDelegation.RemoteDelegation)({}),
@@ -1220,7 +1221,8 @@ describe("orchestrator MCP toolkit", () => {
             const remainder = yield* decodeThreadReadResult(remainderCall.structuredContent).pipe(
               Effect.orDie,
             );
-            expect(remainder.items[0]?.nextTextOffset).toBeNull();
+            expect(remainder.items).toHaveLength(1);
+            expect(remainder.items[0]?.nextTextOffset).toBeUndefined();
             expect(firstChunk.text + (remainder.items[0]?.text ?? "")).toBe(
               "Claude completed: Complete before a parent reads this child result directly.",
             );
@@ -4193,7 +4195,7 @@ describe("orchestrator MCP toolkit", () => {
           Layer.provide(layerUnusedScheduledTaskStub),
           Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
           Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({ get: () => Effect.succeedNone })),
           Layer.provide(Layer.mock(ThreadSearch.ThreadSearch)({})),
           Layer.provide(
             Layer.mock(ProjectService.ProjectService)({ workspaceScanDirectory: Effect.succeed }),

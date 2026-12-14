@@ -168,7 +168,7 @@ const layerFor = (state: State, options: Options) => {
           IdAllocator.layer,
           layerProjections,
           ThreadCommandExecutor.layer,
-        ),
+        ).pipe(Layer.provideMerge(layerNode)),
       ),
     ),
     CheckpointRollbackService.layer.pipe(
@@ -195,7 +195,7 @@ const layerFor = (state: State, options: Options) => {
               } as never),
           }),
           Layer.mock(RuntimePolicy.RuntimePolicyV2)({ resolve: () => Effect.succeed({} as never) }),
-        ),
+        ).pipe(Layer.provideMerge(layerNode)),
       ),
     ),
   ).pipe(Layer.provideMerge(layerNode));
