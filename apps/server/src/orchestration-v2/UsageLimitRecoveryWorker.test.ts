@@ -99,6 +99,27 @@ describe("limitRecoveryCommand arming", () => {
     assert.isNull(limitRecoveryCommand(thread, true, nowMs, true));
   });
 
+  it("only dispatches an explicitly armed retry-after continuation", () => {
+    const thread = { ...failedThread(HOUR_MS, 0), autoArmBlocked: true };
+    assert.isNull(limitRecoveryCommand(thread, true, nowMs, true));
+    assert.isNull(limitRecoveryCommand(thread, false, nowMs - 1, true));
+    assert.equal(
+      limitRecoveryCommand(
+        {
+          ...thread,
+          limitRecovery: {
+            runId: thread.latestRunId!,
+            resetAt: thread.usageLimitResetAt!,
+            autoResume: true,
+          },
+        },
+        true,
+        nowMs,
+      )?.type,
+      "message.dispatch",
+    );
+  });
+
   it("still arms a failure whose reset only just passed", () => {
     const thread = failedThread(6 * HOUR_MS, HOUR_MS);
     const arm = limitRecoveryCommand(thread, true, nowMs);

@@ -682,6 +682,25 @@ export function withoutUsageLimitNoticeRows<
   return rows.some(hidden) ? rows.filter((row) => !hidden(row)) : rows;
 }
 
+/**
+ * When a usage-limit recovery acts: the provider's reset, or else the retry time the user chose
+ * while that choice still resumes or snoozes the run. Pass `nowMs` once that time may have
+ * passed: an expired snooze-only choice is then no reset, since the server refuses to resume at it.
+ */
+export function limitRecoveryResetAt(input: {
+  readonly runId: RunId | null | undefined;
+  readonly resetAt: string | null | undefined;
+  readonly recovery: OrchestrationV2LimitRecovery | null | undefined;
+  readonly nowMs?: number | undefined;
+}): string | null {
+  const { runId, resetAt, recovery, nowMs } = input;
+  if (resetAt != null) return resetAt;
+  if (runId == null || recovery?.runId !== runId) return null;
+  if (recovery.autoResume) return recovery.resetAt;
+  if (recovery.snooze !== true) return null;
+  return nowMs !== undefined && Date.parse(recovery.resetAt) <= nowMs ? null : recovery.resetAt;
+}
+
 /** Whether a usage-limit recovery holds the thread's snooze, so its notice offers Wake now. */
 export function limitRecoveryOwnsSnooze(input: {
   readonly runId: RunId | null | undefined;
@@ -707,7 +726,11 @@ export function threadLimitRecoveryOwnsSnooze(thread: EnvironmentThreadShell): b
     thread.runtime.lastErrorClass === "usage_limit" &&
     limitRecoveryOwnsSnooze({
       runId: thread.latestRun?.runId,
-      resetAt: thread.runtime.usageLimitResetAt,
+      resetAt: limitRecoveryResetAt({
+        runId: thread.latestRun?.runId,
+        resetAt: thread.runtime.usageLimitResetAt,
+        recovery: thread.limitRecovery,
+      }),
       recovery: thread.limitRecovery,
       snoozedUntil: thread.snoozedUntil,
     })

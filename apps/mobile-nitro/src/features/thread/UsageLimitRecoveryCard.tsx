@@ -1,7 +1,10 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  limitRecoveryOwnsSnooze,
+  limitRecoveryResetAt,
+} from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
@@ -45,14 +48,29 @@ export function UsageLimitRecoveryCard(props: {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [actionPending, setActionPending] = useState(false);
-  const resetAt = thread.runtime?.usageLimitResetAt ?? null;
+  const [retryOptionsOpen, setRetryOptionsOpen] = useState(false);
+  const runId = thread.latestRun?.runId;
+  const recovery = thread.limitRecovery;
+  const providerResetAt = thread.runtime?.usageLimitResetAt ?? null;
+  // Without a provider reset, a retry time the user armed stands in for it.
+  const armedAt = limitRecoveryResetAt({ runId, resetAt: providerResetAt, recovery });
+  const resetPassed = useDeadlinePassed(armedAt === null ? null : Date.parse(armedAt));
+  const resetAt = limitRecoveryResetAt({
+    runId,
+    resetAt: providerResetAt,
+    recovery,
+    nowMs: resetPassed && armedAt !== null ? Date.parse(armedAt) : undefined,
+  });
+  const manualRetry = providerResetAt === null;
+  const code = thread.runtime?.lastErrorCode;
+  // OpenAI's partner guidelines specify the ChatGPT notice and its action.
+  const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+  const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
+  const canManualSchedule = thread.settledOverride !== "settled" && manualRetry && !chatGptLimit;
   const canSchedule =
     thread.settledOverride !== "settled" &&
     resetAt !== null &&
     Date.parse(resetAt) > Date.parse(thread.latestRun?.completedAt ?? thread.updatedAt);
-  const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));
-  const runId = thread.latestRun?.runId;
-  const recovery = thread.limitRecovery;
   const scheduled =
     recovery?.runId === runId && recovery?.resetAt === resetAt && recovery?.autoResume;
   const displayAt =
@@ -64,10 +82,6 @@ export function UsageLimitRecoveryCard(props: {
       ? thread.snoozedUntil
       : resetAt;
   const displayPassed = useDeadlinePassed(displayAt === null ? null : Date.parse(displayAt));
-  const code = thread.runtime?.lastErrorCode;
-  // OpenAI's partner guidelines specify the ChatGPT notice and its action.
-  const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
-  const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
   if (
     thread.runtime?.status !== "failed" ||
     // Older servers report ChatGPT sharing limits as provider errors.
@@ -83,12 +97,50 @@ export function UsageLimitRecoveryCard(props: {
       ? null
       : resumesUpcoming
         ? m(msg`Resumes ${{ date: resetDate }}.`)
-        : resetPassed
-          ? m(msg`Reset ${{ date: resetDate }}.`)
-          : m(msg`Resets ${{ date: resetDate }}.`);
+        : manualRetry
+          ? m(msg`Scheduled ${{ date: resetDate }}.`)
+          : resetPassed
+            ? m(msg`Reset ${{ date: resetDate }}.`)
+            : m(msg`Resets ${{ date: resetDate }}.`);
   const snoozed =
     limitRecoveryOwnsSnooze({ runId, resetAt, recovery, snoozedUntil: thread.snoozedUntil }) &&
     !resetPassed;
+
+  async function scheduleRetry(delayMinutes: number) {
+    if (!runId) return;
+    setPending(true);
+    setError(null);
+    const result = await runAtomCommand(appAtomRegistry, threadEnvironment.updateMetadata, {
+      environmentId,
+      input: {
+        threadId: thread.id,
+        limitRecovery: {
+          runId,
+          resetAt: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
+          autoResume: true,
+          // An active recovery snooze moves to the new time rather than waking the thread early.
+          ...(snoozed ? { snooze: true } : {}),
+        },
+      },
+    });
+    setPending(false);
+    if (result._tag === "Failure") {
+      setError(
+        errorDisplayMessage(squashAtomCommandFailure(result), mNow) ??
+          mNow(msg("Could not schedule retry.")),
+      );
+      return;
+    }
+    setRetryOptionsOpen(false);
+  }
+  const retryOptions = [
+    { minutes: 15, label: m(msg("15 min")) },
+    { minutes: 30, label: m(msg("30 min")) },
+    { minutes: 60, label: m(msg("1 hour")) },
+    { minutes: 120, label: m(msg("2 hours")) },
+    { minutes: 360, label: m(msg("6 hours")) },
+    { minutes: 1440, label: m(msg("1 day")) },
+  ];
 
   async function toggle(action: "resume" | "snooze") {
     if (!resetAt || !runId || !canSchedule) return;
@@ -156,14 +208,22 @@ export function UsageLimitRecoveryCard(props: {
       : resetDate !== null
         ? resumesUpcoming
           ? m(msg`Usage limit reached. Resumes ${{ date: resetDate }}.`)
-          : resetPassed
-            ? m(msg`Usage limit reached. Reset ${{ date: resetDate }}.`)
-            : m(msg`Usage limit reached. Resets ${{ date: resetDate }}.`)
-        : m(
-            msg(
-              "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
-            ),
-          );
+          : manualRetry
+            ? m(msg`Usage limit reached. Scheduled ${{ date: resetDate }}.`)
+            : resetPassed
+              ? m(msg`Usage limit reached. Reset ${{ date: resetDate }}.`)
+              : m(msg`Usage limit reached. Resets ${{ date: resetDate }}.`)
+        : canManualSchedule
+          ? m(
+              msg(
+                "Usage limit reached. The provider did not report a reset time. Retry manually or schedule a retry.",
+              ),
+            )
+          : m(
+              msg(
+                "Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.",
+              ),
+            );
 
   return (
     <View
@@ -188,7 +248,7 @@ export function UsageLimitRecoveryCard(props: {
         <Text fontSize={14} color={chatGptLimit ? theme.muted : theme.warningForeground}>
           {message}
         </Text>
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || canSchedule || canManualSchedule ? (
           // The margins cancel the 44 pt touch height so the links sit 8 pt under the text.
           <View
             layout={{
@@ -216,12 +276,39 @@ export function UsageLimitRecoveryCard(props: {
                   onPress={() => void toggle("resume")}
                 />
                 <RecoveryAction
-                  label={snoozed ? m(msg("Wake now")) : m(msg("Snooze until reset"))}
+                  label={
+                    snoozed
+                      ? m(msg("Wake now"))
+                      : manualRetry
+                        ? m(msg("Snooze until retry"))
+                        : m(msg("Snooze until reset"))
+                  }
                   disabled={pending || (!snoozed && resetPassed)}
                   onPress={() => void toggle("snooze")}
                 />
               </>
             ) : null}
+            {canManualSchedule ? (
+              <RecoveryAction
+                label={retryOptionsOpen ? m(msg("Hide retry times")) : m(msg("Schedule retry"))}
+                disabled={pending}
+                onPress={() => setRetryOptionsOpen(!retryOptionsOpen)}
+              />
+            ) : null}
+          </View>
+        ) : null}
+        {canManualSchedule && retryOptionsOpen ? (
+          <View
+            layout={{ flexDirection: "row", flexWrap: "wrap", columnGap: 16, marginBottom: -12 }}
+          >
+            {retryOptions.map((option) => (
+              <RecoveryAction
+                key={option.minutes}
+                label={option.label}
+                disabled={pending}
+                onPress={() => void scheduleRetry(option.minutes)}
+              />
+            ))}
           </View>
         ) : null}
         {error ? (

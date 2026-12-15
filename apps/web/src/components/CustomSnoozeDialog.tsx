@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from "react";
 import { T, useGT } from "gt-react";
 import { useNavigate } from "@tanstack/react-router";
-import { finishCustomSnooze } from "./customSnoozeDialogStore";
+import { finishCustomSnooze, type CustomSnoozeKind } from "./customSnoozeDialogStore";
 import {
   localSnoozeDate,
   localSnoozeTime,
@@ -42,7 +42,8 @@ function startOfLocalDay(ms: number) {
   return day;
 }
 
-export function CustomSnoozeDialog() {
+export function CustomSnoozeDialog({ kind }: { kind: CustomSnoozeKind }) {
+  const retry = kind === "retry";
   const gt = useGT();
   const locale = useFormattingLocale();
   const id = useId();
@@ -91,11 +92,13 @@ export function CustomSnoozeDialog() {
           }}
         >
           <DialogHeader>
-            <DialogTitle>
-              <T>Custom snooze</T>
-            </DialogTitle>
+            <DialogTitle>{retry ? <T>Schedule retry</T> : <T>Custom snooze</T>}</DialogTitle>
             <DialogDescription>
-              <T>Choose when snoozed threads return to your inbox.</T>
+              {retry ? (
+                <T>Choose when this thread retries.</T>
+              ) : (
+                <T>Choose when snoozed threads return to your inbox.</T>
+              )}
             </DialogDescription>
           </DialogHeader>
           <DialogPanel>
@@ -141,7 +144,10 @@ export function CustomSnoozeDialog() {
                           })}
                           <CalendarIcon className="size-4 text-muted-foreground" />
                         </PopoverTrigger>
-                        <PopoverPopup align="start" aria-label={gt`Choose snooze date`}>
+                        <PopoverPopup
+                          align="start"
+                          aria-label={retry ? gt`Choose retry date` : gt`Choose snooze date`}
+                        >
                           <Calendar
                             mode="single"
                             required
@@ -190,7 +196,7 @@ export function CustomSnoozeDialog() {
                       }}
                     >
                       <Label htmlFor={`${id}-amount`}>
-                        <T>Snooze for</T>
+                        {retry ? <T>Retry in</T> : <T>Snooze for</T>}
                       </Label>
                       <NumberFieldGroup>
                         <NumberFieldDecrement aria-label={gt`Decrease duration`} />
@@ -261,7 +267,7 @@ export function CustomSnoozeDialog() {
               <T>Cancel</T>
             </Button>
             <Button type="submit">
-              <T context="verb">Snooze</T>
+              {retry ? <T>Schedule retry</T> : <T context="verb">Snooze</T>}
             </Button>
           </DialogFooter>
         </form>

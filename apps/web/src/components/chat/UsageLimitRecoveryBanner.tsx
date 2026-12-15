@@ -7,9 +7,15 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
-import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  isIndefiniteSnooze,
+  type SnoozePreset,
+} from "@t3tools/client-runtime/state/thread-settled";
 import { deadlineStore } from "@t3tools/client-runtime/clock";
-import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  limitRecoveryOwnsSnooze,
+  limitRecoveryResetAt,
+} from "@t3tools/client-runtime/state/thread-execution";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
   CHATGPT_WORKSPACE_USAGE_LIMIT_CODE,
@@ -20,11 +26,21 @@ import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { OpenAI } from "../Icons";
 import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { Button, InlineButton } from "../ui/button";
-import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuItemDetail,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { toastManager } from "../ui/toast";
 import type { ComposerBannerStackItem } from "./ComposerBannerStack";
 import { copyAdminRequest } from "./ThreadErrorBanner";
+import { requestCustomSnooze } from "../customSnoozeDialogStore";
 
 type RecoveryProps = {
   runId: RunId;
@@ -40,7 +56,8 @@ type RecoveryProps = {
   displayPassed?: boolean;
   onChange: (recovery: OrchestrationV2LimitRecoveryUpdate) => Promise<void>;
   retryPresets?: ReadonlyArray<SnoozePreset>;
-  onScheduleRetry?: (snoozedUntil: string) => Promise<void>;
+  /** `keepSnooze`: the recovery holds an active snooze that should move to the new time. */
+  onScheduleRetry?: (snoozedUntil: string, keepSnooze: boolean) => Promise<void>;
 };
 
 function parseEpochMs(isoDate: string | null): number | null {
@@ -52,36 +69,55 @@ function parseEpochMs(isoDate: string | null): number | null {
 function limitRecoveryScheduleState(
   props: Pick<
     RecoveryProps,
-    "runId" | "resetAt" | "stoppedAt" | "settled" | "requestPending" | "recovery" | "snoozedUntil"
+    | "runId"
+    | "errorCode"
+    | "resetAt"
+    | "stoppedAt"
+    | "settled"
+    | "requestPending"
+    | "recovery"
+    | "snoozedUntil"
+    | "resetPassed"
   >,
 ) {
+  // Without a provider reset, a retry time the user armed stands in for it.
+  const armedAt = limitRecoveryResetAt(props);
+  const resetAt = limitRecoveryResetAt({
+    ...props,
+    nowMs: props.resetPassed && armedAt !== null ? Date.parse(armedAt) : undefined,
+  });
+  // OpenAI's partner guidelines fix the ChatGPT notice's actions; workspace admins own that limit.
+  const chatGptLimit =
+    props.errorCode === CHATGPT_USAGE_LIMIT_CODE ||
+    props.errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   // The server refuses recovery changes while a request is pending.
+  const canManualSchedule = !props.settled && !props.requestPending;
   const canSchedule =
-    !props.settled &&
-    !props.requestPending &&
-    props.resetAt !== null &&
-    Date.parse(props.resetAt) > Date.parse(props.stoppedAt);
+    canManualSchedule && resetAt !== null && Date.parse(resetAt) > Date.parse(props.stoppedAt);
   const resumes =
     canSchedule &&
     props.recovery?.runId === props.runId &&
-    props.recovery.resetAt === props.resetAt &&
+    props.recovery.resetAt === resetAt &&
     props.recovery.autoResume;
   const displayAt =
-    resumes &&
-    props.resetAt &&
-    props.snoozedUntil &&
-    Date.parse(props.snoozedUntil) > Date.parse(props.resetAt)
+    resumes && resetAt && props.snoozedUntil && Date.parse(props.snoozedUntil) > Date.parse(resetAt)
       ? props.snoozedUntil
-      : props.resetAt;
-  return { canSchedule, resumes, displayAt };
+      : resetAt;
+  // A provider reset that already passed leaves nothing to schedule against.
+  const canScheduleRetry =
+    props.resetAt === null ? canManualSchedule && !chatGptLimit : canSchedule;
+  return { resetAt, canSchedule, canScheduleRetry, resumes, displayAt };
 }
 
 export function useUsageLimitRecoveryBannerItem(
   props: RecoveryProps | null,
   resolve: MessageResolver = m,
 ): ComposerBannerStackItem | null {
-  const displayAt = props === null ? null : limitRecoveryScheduleState(props).displayAt;
-  const resetPassed = useDeadlinePassed(props === null ? null : parseEpochMs(props.resetAt));
+  const resetPassed = useDeadlinePassed(
+    props === null ? null : parseEpochMs(limitRecoveryResetAt(props)),
+  );
+  const displayAt =
+    props === null ? null : limitRecoveryScheduleState({ ...props, resetPassed }).displayAt;
   const displayPassed = useDeadlinePassed(parseEpochMs(displayAt));
   if (props === null) return null;
   return usageLimitRecoveryBannerItem({ ...props, resetPassed, displayPassed }, resolve);
@@ -91,8 +127,9 @@ function usageLimitRecoveryBannerItem(
   props: RecoveryProps,
   resolve: MessageResolver = m,
 ): ComposerBannerStackItem {
-  const { runId, errorCode, resetAt, timestampFormat } = props;
-  const { canSchedule, resumes, displayAt } = limitRecoveryScheduleState(props);
+  const { runId, errorCode, timestampFormat } = props;
+  const { resetAt, canSchedule, canScheduleRetry, resumes, displayAt } =
+    limitRecoveryScheduleState(props);
   const resetAtMs = parseEpochMs(resetAt);
   const displayAtMs = parseEpochMs(displayAt);
   const resetPassed = props.resetPassed ?? (resetAtMs !== null && resetAtMs <= Date.now());
@@ -100,13 +137,26 @@ function usageLimitRecoveryBannerItem(
   const workspaceLimit = errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || errorCode === CHATGPT_USAGE_LIMIT_CODE;
   const recoveryActions = canSchedule ? (
-    <RecoveryActions key={`${runId}:${resetAt}`} {...props} />
+    <RecoveryActions
+      key={`${runId}:${resetAt}`}
+      {...props}
+      resetAt={resetAt}
+      manual={props.resetAt === null}
+    />
   ) : null;
   const scheduleAction =
-    canSchedule && props.onScheduleRetry && props.retryPresets?.length ? (
+    canScheduleRetry && props.onScheduleRetry ? (
       <ScheduleRetryAction
         onScheduleRetry={props.onScheduleRetry}
-        retryPresets={props.retryPresets}
+        keepSnooze={
+          limitRecoveryOwnsSnooze({
+            runId,
+            resetAt,
+            recovery: props.recovery,
+            snoozedUntil: props.snoozedUntil,
+          }) && !resetPassed
+        }
+        retryPresets={props.retryPresets ?? []}
       />
     ) : null;
   const resumesUpcoming = resumes && !displayPassed;
@@ -114,14 +164,19 @@ function usageLimitRecoveryBannerItem(
   const formattedTime = shownAt
     ? formatUpcomingTimestamp(shownAt, timestampFormat, undefined, undefined, resolve)
     : null;
+  // Without a provider reset, the time shown is the retry time the user chose.
   const resetDescription =
     formattedTime !== null
       ? resumesUpcoming
         ? resolve(msg`Resumes ${{ time: formattedTime }}`)
-        : resetPassed
-          ? resolve(msg`Reset ${{ time: formattedTime }}`)
-          : resolve(msg`Resets ${{ time: formattedTime }}`)
-      : resolve(msg("Reset time unavailable; retry manually"));
+        : props.resetAt === null
+          ? resolve(msg`Scheduled ${{ time: formattedTime }}`)
+          : resetPassed
+            ? resolve(msg`Reset ${{ time: formattedTime }}`)
+            : resolve(msg`Resets ${{ time: formattedTime }}`)
+      : scheduleAction
+        ? resolve(msg("Reset time unavailable; retry manually or choose a retry time"))
+        : resolve(msg("Reset time unavailable; retry manually"));
   if (!chatGptLimit) {
     return {
       id: `usage-limit-recovery:${runId}`,
@@ -166,7 +221,14 @@ function usageLimitRecoveryBannerItem(
   };
 }
 
-function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: RecoveryProps) {
+function RecoveryActions({
+  runId,
+  resetAt,
+  recovery,
+  snoozedUntil,
+  onChange,
+  manual,
+}: RecoveryProps & { manual: boolean }) {
   const gt = useGT();
   const [pending, setPending] = useState(false);
 
@@ -225,7 +287,13 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
         disabled={pending || (!snoozed && resetPassed)}
         onClick={() => void toggle("snooze")}
       >
-        {pending ? gt`Saving...` : snoozed ? gt`Wake now` : gt`Snooze until reset`}
+        {pending
+          ? gt`Saving...`
+          : snoozed
+            ? gt`Wake now`
+            : manual
+              ? gt`Snooze until retry`
+              : gt`Snooze until reset`}
       </InlineButton>
     </span>
   );
@@ -234,45 +302,60 @@ function RecoveryActions({ runId, resetAt, recovery, snoozedUntil, onChange }: R
 function ScheduleRetryAction({
   retryPresets,
   onScheduleRetry,
-}: Required<Pick<RecoveryProps, "retryPresets" | "onScheduleRetry">>) {
+  keepSnooze,
+}: Required<Pick<RecoveryProps, "retryPresets" | "onScheduleRetry">> & { keepSnooze: boolean }) {
   const gt = useGT();
+  const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
+  async function schedule(retryAt: string) {
+    setPending(true);
+    try {
+      await onScheduleRetry(retryAt, keepSnooze);
+      setOpen(false);
+    } catch (cause) {
+      toastManager.add({
+        type: "error",
+        title: m(msg("Could not schedule retry")),
+        description: thrownErrorMessage(cause, m) ?? m(msg("An error occurred.")),
+      });
+    }
+    setPending(false);
+  }
+  const concretePresets = retryPresets.filter((preset) => !isIndefiniteSnooze(preset.snoozedUntil));
   return (
-    <Popover>
-      <PopoverTrigger render={<Button size="xs" variant="ghost" disabled={pending} />}>
+    <Menu open={open} onOpenChange={setOpen}>
+      <MenuTrigger render={<Button size="xs" variant="ghost" disabled={pending} />}>
         {pending ? gt`Scheduling…` : gt`Schedule retry`}
-      </PopoverTrigger>
-      <PopoverPopup aria-label={gt`Schedule retry`} width="sm" side="top" align="start">
-        <div className="flex flex-col gap-1 p-1">
-          <p className="px-2 pb-1 text-xs text-muted-foreground">
+      </MenuTrigger>
+      <MenuPopup aria-label={gt`Schedule retry`} side="top" align="end">
+        <MenuGroup>
+          <MenuGroupLabel>
             <T>Retry this thread</T>
-          </p>
-          {retryPresets.map((preset) => (
-            <Button
+          </MenuGroupLabel>
+          {/* A retry needs a concrete time, so the indefinite snooze is not offered. */}
+          {concretePresets.map((preset) => (
+            <MenuItem
               key={preset.id}
-              type="button"
-              variant="ghost"
-              className="justify-between"
               disabled={pending}
-              onClick={() => {
-                setPending(true);
-                void onScheduleRetry(preset.snoozedUntil)
-                  .catch((cause) => {
-                    toastManager.add({
-                      type: "error",
-                      title: m(msg("Could not schedule retry")),
-                      description: thrownErrorMessage(cause, m) ?? m(msg("An error occurred.")),
-                    });
-                  })
-                  .finally(() => setPending(false));
-              }}
+              onClick={() => void schedule(preset.snoozedUntil)}
             >
-              <span>{preset.label}</span>
-              <span className="text-xs text-muted-foreground">{preset.whenLabel}</span>
-            </Button>
+              {preset.label}
+              <MenuItemDetail>{preset.whenLabel}</MenuItemDetail>
+            </MenuItem>
           ))}
-        </div>
-      </PopoverPopup>
-    </Popover>
+        </MenuGroup>
+        {concretePresets.length > 0 ? <MenuSeparator /> : null}
+        <MenuItem
+          disabled={pending}
+          onClick={() => {
+            void requestCustomSnooze("retry").then((choice) => {
+              if (choice) void schedule(choice.snoozedUntil);
+            });
+          }}
+        >
+          <T>Custom time…</T>
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
   );
 }

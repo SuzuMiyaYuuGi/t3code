@@ -5954,39 +5954,143 @@ const isClaudeBlockedAssistantRateLimit = Schema.is(
 );
 
 function claudeUsageLimitResetAt(resetsAt: unknown): string | null {
-  const resetMs = typeof resetsAt === "number" ? resetsAt * 1000 : NaN;
+  const numeric =
+    typeof resetsAt === "number"
+      ? resetsAt
+      : typeof resetsAt === "string" && /^\d+(?:\.\d+)?$/u.test(resetsAt.trim())
+        ? Number(resetsAt)
+        : NaN;
+  const resetMs = numeric > 1e11 ? numeric : numeric * 1000;
   return Number.isFinite(resetMs) && resetMs > 0 && resetMs < 8.64e15
     ? DateTime.formatIso(DateTime.makeUnsafe(resetMs))
     : null;
 }
 
-function gatewayCooldownResetAt(
-  cooldown: RegExpExecArray | null,
+const CLAUDE_COOLDOWN =
+  /\((reset|retry)\s+after\s+(?:(\d+)\s*h\s*)?(?:(\d+)\s*m\s*)?(?:(\d+)\s*s\s*)?\)/gi;
+const CLAUDE_RESET_FIELD =
+  /"?\b(reset_seconds|reset_time|retry_after(?:_seconds)?|reset_at|resets_at|resetsAt)"?\s*:\s*(?:"([^"]+)"|(-?\d+(?:\.\d+)?))/gi;
+const CLAUDE_TEXT_RESET = /\bresets?(?:\s+at)?\s+(\d{1,2}):([0-5]\d)\s*([ap]m)\s*\(([^)]+)\)/i;
+
+function claudeResetHintAt(
+  text: string,
   completedAt: DateTime.Utc,
+  source: "reset" | "retry_after",
 ): string | undefined {
-  if (cooldown === null) return undefined;
-  const seconds =
-    Number(cooldown[1] ?? 0) * 3_600 + Number(cooldown[2] ?? 0) * 60 + Number(cooldown[3] ?? 0);
-  const resetMs = DateTime.toEpochMillis(completedAt) + seconds * 1_000;
-  return seconds > 0 && resetMs < 8.64e15
-    ? DateTime.formatIso(DateTime.makeUnsafe(resetMs))
+  for (const match of text.matchAll(CLAUDE_RESET_FIELD)) {
+    const key = match[1]?.toLowerCase();
+    const raw = match[2] ?? match[3];
+    if (
+      key === undefined ||
+      raw === undefined ||
+      key.startsWith("retry") !== (source === "retry_after")
+    )
+      continue;
+    const numeric = Number(raw);
+    if (!key.startsWith("retry") && key !== "reset_seconds") {
+      const parsed = Number.isFinite(numeric) ? claudeUsageLimitResetAt(numeric) : raw;
+      const timestamp = parsed === null ? Option.none() : DateTime.make(parsed);
+      if (Option.isSome(timestamp) && DateTime.isGreaterThan(timestamp.value, completedAt))
+        return DateTime.formatIso(timestamp.value);
+    }
+    if (key === "reset_seconds" || source === "retry_after") {
+      if (Number.isFinite(numeric) && numeric > 0) {
+        return DateTime.formatIso(DateTime.add(completedAt, { seconds: numeric }));
+      }
+    }
+    if ((key === "reset_time" || source === "retry_after") && /(?:\d+\s*[hms])+/i.test(raw)) {
+      const seconds = [...raw.matchAll(/(\d+)\s*([hms])/gi)].reduce(
+        (total, [, amount, unit]) =>
+          total +
+          Number(amount) *
+            (unit?.toLowerCase() === "h" ? 3600 : unit?.toLowerCase() === "m" ? 60 : 1),
+        0,
+      );
+      if (seconds > 0) return DateTime.formatIso(DateTime.add(completedAt, { seconds }));
+    }
+  }
+  if (source === "retry_after") return undefined;
+  const textual = CLAUDE_TEXT_RESET.exec(text);
+  if (textual !== null) {
+    const [, hour, minute, meridiem, zoneName] = textual;
+    const zone = DateTime.zoneMakeNamed(zoneName ?? "");
+    if (Option.isSome(zone)) {
+      const local = DateTime.toParts(DateTime.setZone(completedAt, zone.value));
+      const reset = DateTime.makeZoned(
+        {
+          year: local.year,
+          month: local.month,
+          day: local.day,
+          hour: (Number(hour) % 12) + (meridiem?.toLowerCase() === "pm" ? 12 : 0),
+          minute: Number(minute),
+        },
+        { timeZone: zone.value, adjustForTimeZone: true, disambiguation: "later" },
+      );
+      if (Option.isSome(reset)) {
+        const candidate = DateTime.isGreaterThan(reset.value, completedAt)
+          ? reset.value
+          : DateTime.add(reset.value, { days: 1 });
+        return DateTime.formatIso(candidate);
+      }
+    }
+  }
+  const iso = /\bresets?\s+at\s+((?:\d{4}-\d\d-\d\dT|\d{4}-\d\d-\d\d\s)[^\s)]+)/i.exec(text)?.[1];
+  const parsed = iso === undefined ? Option.none() : DateTime.make(iso);
+  return Option.isSome(parsed) && DateTime.isGreaterThan(parsed.value, completedAt)
+    ? DateTime.formatIso(parsed.value)
     : undefined;
 }
 
-function gateway429Cooldown(result: string) {
+function gateway429Cooldown(
+  result: string,
+  completedAt: DateTime.Utc,
+  source: "reset" | "retry_after",
+) {
   const proxyHeader =
     /^API Error: (?:Request rejected \(429\)|Server is temporarily limiting requests \(not your usage limit\)) · All credentials for model (?:requested model|[^\s()]+) are cooling down(?: via provider [^\s()]+)?(?: |$)/.exec(
       result,
     );
-  if (proxyHeader === null)
-    return /\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(result);
-
-  // The proxy appends its countdown before or after the quoted upstream error.
-  const details = result.slice(proxyHeader[0].length);
-  return (
-    /^\(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(details) ??
-    /^\(last error: [\s\S]*\) \(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)$/.exec(details)
+  const details = result.slice(proxyHeader?.[0].length ?? 0);
+  const cooldowns = [...details.matchAll(CLAUDE_COOLDOWN)];
+  // A proxy can quote an upstream countdown inside its own error details.
+  const upstreamStart = proxyHeader === null ? -1 : details.indexOf("(last error:");
+  let upstreamEnd = upstreamStart;
+  if (upstreamStart >= 0) {
+    let depth = 1;
+    while (depth > 0 && ++upstreamEnd < details.length) {
+      if (details[upstreamEnd] === "(") depth++;
+      if (details[upstreamEnd] === ")") depth--;
+    }
+  }
+  const cooldownSource = source === "reset" ? "reset" : "retry";
+  const outer = cooldowns.filter(
+    (match) => match.index < upstreamStart || match.index > upstreamEnd,
   );
+  const candidates =
+    source === "reset" && outer.some((match) => match[1]?.toLowerCase() === "retry")
+      ? [...outer, ...cooldowns]
+      : outer;
+  for (const [, kind, hours, minutes, seconds] of candidates) {
+    if (kind?.toLowerCase() !== cooldownSource) continue;
+    const delay = Number(hours ?? 0) * 3_600 + Number(minutes ?? 0) * 60 + Number(seconds ?? 0);
+    const resetMs = DateTime.toEpochMillis(completedAt) + delay * 1_000;
+    if (delay > 0 && resetMs < 8.64e15) return DateTime.formatIso(DateTime.makeUnsafe(resetMs));
+  }
+  return undefined;
+}
+
+function claudeTurnResetHint(texts: ReadonlyArray<string>, receivedAt: DateTime.Utc) {
+  for (const resetAtSource of ["reset", "retry_after"] as const) {
+    for (const text of texts) {
+      const resetAt =
+        gateway429Cooldown(text, receivedAt, resetAtSource) ??
+        claudeResetHintAt(text, receivedAt, resetAtSource);
+      if (resetAt !== undefined) {
+        return resetAtSource === "retry_after" ? { resetAt, resetAtSource } : { resetAt };
+      }
+    }
+  }
+  return undefined;
 }
 
 const CLAUDE_UNSUPPORTED_VERSION_ERROR =
@@ -6024,28 +6128,30 @@ function providerFailureFromResult(
   receivedAt: DateTime.Utc,
   failureHint?: string,
   usageLimited = false,
+  blockedAssistantTexts: ReadonlyArray<string> = [],
 ): OrchestrationV2ProviderFailure | null {
-  const gatewayResetAt =
+  const wrapped429 =
     failureHint === undefined &&
     message.subtype === "success" &&
     message.is_error &&
     message.terminal_reason === "api_error" &&
     message.api_error_status === 503
-      ? gatewayCooldownResetAt(
-          /^API Error: 503 \[[^\]\r\n]+\] \[429\]: \{"type":"error","error":\{"type":"rate_limit_error",[^\r\n]*\} \(reset after (?:(\d+)h ?)?(?:(\d+)m ?)?(?:(\d+)s)?\)/.exec(
-            message.result,
-          ),
-          receivedAt,
-        )
-      : undefined;
-  if (gatewayResetAt !== undefined) {
-    return makeProviderFailure({
-      class: "usage_limit",
-      message: "Claude API rate limit reached. Try again later.",
-      code: "api_error_429",
-      retryable: true,
-      resetAt: gatewayResetAt,
-    });
+      ? /\[429\]: [\s\S]*?rate_limit_error/i.exec(message.result)
+      : null;
+  if (wrapped429 !== null && message.subtype === "success") {
+    const cooldown = claudeTurnResetHint(
+      [message.result.slice(wrapped429.index), ...blockedAssistantTexts],
+      receivedAt,
+    );
+    if (cooldown !== undefined) {
+      return makeProviderFailure({
+        class: "usage_limit",
+        message: "Claude API rate limit reached. Try again later.",
+        code: "api_error_429",
+        retryable: true,
+        ...cooldown,
+      });
+    }
   }
   const failureClass =
     (message.subtype === "success" && message.api_error_status === 429) || usageLimited
@@ -6077,9 +6183,9 @@ function providerFailureFromResult(
   }
   const apiErrorStatus = message.api_error_status ?? null;
   // API-key sessions get no rate_limit_info, so a gateway's 429 carries its reset only as text.
-  const resetAt =
-    apiErrorStatus === 429 && message.result.startsWith("API Error:")
-      ? gatewayCooldownResetAt(gateway429Cooldown(message.result), receivedAt)
+  const cooldown =
+    apiErrorStatus === 429 || usageLimited
+      ? claudeTurnResetHint([message.result, ...blockedAssistantTexts], receivedAt)
       : undefined;
   return makeProviderFailure({
     message: listedError ?? structuredError ?? failureHint ?? message.result,
@@ -6089,11 +6195,14 @@ function providerFailureFromResult(
         : `api_error_${apiErrorStatus}`,
     class: failureClass,
     retryable: apiErrorStatus === 429 || apiErrorStatus === 529 ? true : null,
-    resetAt: resetAt ?? null,
+    ...cooldown,
   });
 }
 
-function providerFailureFromApiRetry(message: SDKAPIRetryMessage): OrchestrationV2ProviderFailure {
+function providerFailureFromApiRetry(
+  message: SDKAPIRetryMessage,
+  observedResetAt?: string | null,
+): OrchestrationV2ProviderFailure {
   const errorName = message.error.replaceAll("_", " ");
   return makeProviderFailure({
     message: `Claude API ${errorName}.`,
@@ -6108,6 +6217,7 @@ function providerFailureFromApiRetry(message: SDKAPIRetryMessage): Orchestration
           ? "transport_error"
           : "provider_error",
     retryable: true,
+    resetAt: observedResetAt ?? null,
   });
 }
 
@@ -6338,6 +6448,7 @@ interface ActiveClaudeTurnContext {
   authenticationFailureMessage: string | undefined;
   readonly rejectedRateLimitTypes: Set<string>;
   readonly rateLimitResetTimes: Map<string, string | null>;
+  readonly blockedAssistantRateLimitTexts: Set<string>;
   latestAssistantRateLimit: {
     readonly type: string | null;
     readonly resetAt: string | null;
@@ -13413,6 +13524,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               context.nativeMessageCursor = message.uuid;
               context.latestAssistantRateLimit =
                 message.error === "rate_limit" ? { type: null, resetAt: null } : null;
+              if (message.error === "rate_limit") {
+                const text = textFromClaudeContent(message.message.content).trim();
+                if (text.length > 0) context.blockedAssistantRateLimitTexts.add(text);
+              }
               if (message.error === "rate_limit" && isClaudeBlockedAssistantRateLimit(message)) {
                 const info = message.api_error_params.rate_limit_info;
                 const overageAllowed =
@@ -13644,7 +13759,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               maxAttempts: Math.max(1, Math.trunc(message.max_retries)),
               retryDelayMs: Math.max(0, Math.trunc(message.retry_delay_ms)),
             };
-            const failure = providerFailureFromApiRetry(message);
+            const observedResetAt = [
+              ...context.rateLimitResetTimes.values(),
+              context.latestAssistantRateLimit?.resetAt ?? null,
+            ]
+              .filter((value): value is string => value !== null)
+              .reduce<string | undefined>(
+                (latest, value) => (latest === undefined || value > latest ? value : latest),
+                undefined,
+              );
+            const failure = providerFailureFromApiRetry(message, observedResetAt);
             const itemOrdinal =
               previous?.itemOrdinal ??
               (yield* resolveItemOrdinal(context, `terminal-failure:${context.providerTurnId}`));
@@ -14524,6 +14648,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     bufferedResultArrivals.get(message) ?? completedAt,
                     failureHint,
                     usageLimited,
+                    [...context.blockedAssistantRateLimitTexts],
                   );
             const resultResetAt =
               resultFailure?.class === "usage_limit" ? resultFailure.resetAt : null;
@@ -14540,16 +14665,33 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ) {
               resetTimes.push(assistantLimit.resetAt);
             }
-            if (resultResetAt != null) {
-              resetTimes.push(resultResetAt);
+            const completedMs = DateTime.toEpochMillis(
+              bufferedResultArrivals.get(message) ?? completedAt,
+            );
+            const knownResetTimes = resetTimes.filter(
+              (time): time is string => time !== null && Date.parse(time) > completedMs,
+            );
+            const retryAfterOnly =
+              resultFailure?.resetAtSource === "retry_after" && knownResetTimes.length === 0;
+            if (
+              resultResetAt != null &&
+              (resultFailure?.resetAtSource !== "retry_after" || retryAfterOnly)
+            ) {
+              knownResetTimes.push(resultResetAt);
             }
             const resetAt =
-              resetTimes.length > 0 && resetTimes.every((time) => time !== null)
-                ? resetTimes.reduce((latest, time) => (time! > latest ? time! : latest), "")
+              knownResetTimes.length > 0
+                ? knownResetTimes.reduce((latest, time) => (time > latest ? time : latest), "")
                 : null;
             const terminalFailure =
               resultFailure?.class === "usage_limit"
-                ? { ...resultFailure, resetAt }
+                ? {
+                    ...resultFailure,
+                    resetAt,
+                    ...(retryAfterOnly || resultFailure.resetAtSource !== "retry_after"
+                      ? {}
+                      : { resetAtSource: "reset" as const }),
+                  }
                 : resultFailure;
             const status = interrupted
               ? "interrupted"
@@ -16476,6 +16618,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               authenticationFailureMessage: undefined,
               rejectedRateLimitTypes: new Set(),
               rateLimitResetTimes: new Map(),
+              blockedAssistantRateLimitTexts: new Set(),
               latestAssistantRateLimit: null,
               compactionFailure: null,
               nativeSessionTitle: null,

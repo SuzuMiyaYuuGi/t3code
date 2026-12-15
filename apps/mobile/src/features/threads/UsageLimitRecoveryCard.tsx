@@ -2,7 +2,10 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { AsyncResult } from "effect/reactivity";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  limitRecoveryOwnsSnooze,
+  limitRecoveryResetAt,
+} from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
@@ -34,14 +37,29 @@ export function UsageLimitRecoveryCard({
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const resetAt = thread.runtime?.usageLimitResetAt ?? null;
+  const runId = thread.latestRun?.runId;
+  const recovery = thread.limitRecovery;
+  const providerResetAt = thread.runtime?.usageLimitResetAt ?? null;
+  // Without a provider reset, a retry time the user armed stands in for it.
+  const armedAt = limitRecoveryResetAt({ runId, resetAt: providerResetAt, recovery });
+  const resetPassed = useDeadlinePassed(armedAt === null ? null : Date.parse(armedAt));
+  const resetAt = limitRecoveryResetAt({
+    runId,
+    resetAt: providerResetAt,
+    recovery,
+    nowMs: resetPassed && armedAt !== null ? Date.parse(armedAt) : undefined,
+  });
+  const manualRetry = providerResetAt === null;
+  const code = thread.runtime?.lastErrorCode;
+  // OpenAI's partner guidelines specify the ChatGPT notice and its action.
+  const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
+  const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
+  const canManualSchedule = thread.settledOverride !== "settled" && manualRetry && !chatGptLimit;
+  const [retryOptionsOpen, setRetryOptionsOpen] = useState(false);
   const canSchedule =
     thread.settledOverride !== "settled" &&
     resetAt !== null &&
     Date.parse(resetAt) > Date.parse(thread.latestRun?.completedAt ?? thread.updatedAt);
-  const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));
-  const runId = thread.latestRun?.runId;
-  const recovery = thread.limitRecovery;
   const scheduled =
     recovery?.runId === runId && recovery?.resetAt === resetAt && recovery?.autoResume;
   const displayAt =
@@ -55,10 +73,6 @@ export function UsageLimitRecoveryCard({
   const displayPassed = useDeadlinePassed(displayAt === null ? null : Date.parse(displayAt));
   const [copied, setCopied] = useState(false);
   const [actionPending, setActionPending] = useState(false);
-  const code = thread.runtime?.lastErrorCode;
-  // OpenAI's partner guidelines specify the ChatGPT notice and its action.
-  const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
-  const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
   if (
     thread.runtime?.status !== "failed" ||
     // Older servers report ChatGPT sharing limits as provider errors.
@@ -82,9 +96,11 @@ export function UsageLimitRecoveryCard({
       ? null
       : resumesUpcoming
         ? gt`Resumes ${{ date: resetDate }}.`
-        : resetPassed
-          ? gt`Reset ${{ date: resetDate }}.`
-          : gt`Resets ${{ date: resetDate }}.`;
+        : manualRetry
+          ? gt`Scheduled ${{ date: resetDate }}.`
+          : resetPassed
+            ? gt`Reset ${{ date: resetDate }}.`
+            : gt`Resets ${{ date: resetDate }}.`;
   const snoozed =
     limitRecoveryOwnsSnooze({
       runId,
@@ -92,6 +108,39 @@ export function UsageLimitRecoveryCard({
       recovery,
       snoozedUntil: thread.snoozedUntil,
     }) && !resetPassed;
+  async function scheduleRetry(delayMinutes: number) {
+    if (!runId) return;
+    setPending(true);
+    setError(null);
+    const result = await updateMetadata({
+      environmentId,
+      input: {
+        threadId: thread.id,
+        limitRecovery: {
+          runId,
+          resetAt: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
+          autoResume: true,
+          // An active recovery snooze moves to the new time rather than waking the thread early.
+          ...(snoozed ? { snooze: true } : {}),
+        },
+      },
+    });
+    setPending(false);
+    if (AsyncResult.isFailure(result)) {
+      const cause = squashAtomCommandFailure(result);
+      setError(errorDisplayMessage(cause, m) ?? gt`Could not schedule retry.`);
+      return;
+    }
+    setRetryOptionsOpen(false);
+  }
+  const retryOptions = [
+    { minutes: 15, label: gt`15 min` },
+    { minutes: 30, label: gt`30 min` },
+    { minutes: 60, label: gt`1 hour` },
+    { minutes: 120, label: gt`2 hours` },
+    { minutes: 360, label: gt`6 hours` },
+    { minutes: 1440, label: gt`1 day` },
+  ];
   async function toggle(action: "resume" | "snooze") {
     if (!resetAt || !runId || !canSchedule) return;
     if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
@@ -178,12 +227,16 @@ export function UsageLimitRecoveryCard({
               : resetDate !== null
                 ? resumesUpcoming
                   ? gt`Usage limit reached. Resumes ${{ date: resetDate }}.`
-                  : resetPassed
-                    ? gt`Usage limit reached. Reset ${{ date: resetDate }}.`
-                    : gt`Usage limit reached. Resets ${{ date: resetDate }}.`
-                : gt`Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.`}
+                  : manualRetry
+                    ? gt`Usage limit reached. Scheduled ${{ date: resetDate }}.`
+                    : resetPassed
+                      ? gt`Usage limit reached. Reset ${{ date: resetDate }}.`
+                      : gt`Usage limit reached. Resets ${{ date: resetDate }}.`
+                : canManualSchedule
+                  ? gt`Usage limit reached. The provider did not report a reset time. Retry manually or schedule a retry.`
+                  : gt`Usage limit reached. The provider did not report a reset time. Retry manually when your limit is available.`}
         </Text>
-        {chatGptLimit || canSchedule ? (
+        {chatGptLimit || canSchedule || canManualSchedule ? (
           // The margins cancel the 44pt touch height so the links sit 8pt under the text.
           <View className="-mb-3 -mt-2 flex-row flex-wrap gap-x-4">
             {chatGptLimit ? (
@@ -208,12 +261,38 @@ export function UsageLimitRecoveryCard({
                   onPress={() => void toggle("resume")}
                 />
                 <RecoveryAction
-                  label={snoozed ? gt`Wake now` : gt`Snooze until reset`}
+                  label={
+                    snoozed
+                      ? gt`Wake now`
+                      : manualRetry
+                        ? gt`Snooze until retry`
+                        : gt`Snooze until reset`
+                  }
                   disabled={pending || (!snoozed && resetPassed)}
                   onPress={() => void toggle("snooze")}
                 />
               </>
             ) : null}
+            {canManualSchedule ? (
+              <RecoveryAction
+                label={retryOptionsOpen ? gt`Hide retry times` : gt`Schedule retry`}
+                disabled={pending}
+                onPress={() => setRetryOptionsOpen(!retryOptionsOpen)}
+              />
+            ) : null}
+          </View>
+        ) : null}
+        {canManualSchedule && retryOptionsOpen ? (
+          <View className="-mb-3 flex-row flex-wrap gap-x-4">
+            {retryOptions.map((option) => (
+              <RecoveryAction
+                key={option.minutes}
+                label={option.label}
+                accessibilityLabel={gt`Retry in ${{ duration: option.label }}`}
+                disabled={pending}
+                onPress={() => void scheduleRetry(option.minutes)}
+              />
+            ))}
           </View>
         ) : null}
         {error ? (
@@ -229,12 +308,14 @@ export function UsageLimitRecoveryCard({
 function RecoveryAction(props: {
   readonly label: string;
   readonly role?: "button" | "link";
+  readonly accessibilityLabel?: string;
   readonly disabled: boolean;
   readonly onPress: () => void;
 }) {
   return (
     <Pressable
       accessibilityRole={props.role ?? "button"}
+      accessibilityLabel={props.accessibilityLabel}
       accessibilityState={{ disabled: props.disabled }}
       disabled={props.disabled}
       hitSlop={{ left: 8, right: 8 }}

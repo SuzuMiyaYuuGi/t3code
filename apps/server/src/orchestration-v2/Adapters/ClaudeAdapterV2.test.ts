@@ -5460,6 +5460,71 @@ describe("ClaudeAdapterV2 streaming, thinking, tool outputs, errors, usage & com
       result:
         "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down",
     },
+    {
+      name: "CPA retry-after cooldown with nested upstream rate limit",
+      retryAfterOnly: true,
+      status: 429,
+      cooldown: "",
+      seconds: 38 * 60 + 19,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down via provider claude (last error: rate_limit_error: This request would exceed your account's rate limit. Please try again later.) (retry after 38m19s)",
+    },
+    {
+      name: "429 reset after wins over retry after",
+      status: 429,
+      cooldown: "",
+      seconds: 120,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (retry after 30m) (reset after 2m)",
+    },
+    {
+      name: "503 wrapped reset field wins over retry after",
+      status: 503,
+      cooldown: "",
+      seconds: 120,
+      proxy: false,
+      result:
+        'API Error: 503 [429]: {"type":"rate_limit_error","retry_after":1800,"reset_seconds":120} (retry after 30m)',
+    },
+    {
+      name: "429 SDK reset wins over longer retry after",
+      status: 429,
+      cooldown: "",
+      seconds: 120,
+      proxy: true,
+      sdkResetSeconds: 120,
+      result: "API Error: Rate limited (retry after 30m)",
+    },
+    {
+      name: "CPA retry-after cooldown with spaced duration units",
+      retryAfterOnly: true,
+      status: 429,
+      cooldown: "",
+      seconds: 1 * 3_600 + 2 * 60 + 3,
+      proxy: true,
+      result:
+        "API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (retry after 1h 2m 3s)",
+    },
+    {
+      name: "429 JSON reset seconds",
+      status: 429,
+      cooldown: "",
+      seconds: 90,
+      proxy: true,
+      result:
+        'API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down {"reset_seconds":"90"}',
+    },
+    {
+      name: "429 expired absolute reset with reset seconds",
+      status: 429,
+      cooldown: "",
+      seconds: 90,
+      proxy: true,
+      result:
+        'API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down {"reset_at":"1969-12-31T23:00:00Z","reset_seconds":"90"}',
+    },
   ])("recovers wrapped & direct gateway limits: $name", (row) =>
     Effect.gen(function* () {
       const h = yield* makeClaudeHarness();
@@ -5495,6 +5560,14 @@ describe("ClaudeAdapterV2 streaming, thinking, tool outputs, errors, usage & com
       assert.equal(
         terminal.failure.class,
         row.seconds > 0 || row.proxy ? "usage_limit" : "provider_error",
+      );
+      assert.equal(
+        terminal.failure.resetAtSource,
+        "retryAfterOnly" in row
+          ? "retry_after"
+          : row.name.includes("SDK reset wins")
+            ? "reset"
+            : undefined,
       );
       if (row.seconds > 0) {
         assert.equal(
@@ -11431,6 +11504,63 @@ it.effect.each([
             DateTime.makeUnsafe(DateTime.toEpochMillis(now) + input.seconds * 1_000),
           )
         : null,
+    );
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(IdAllocator.layer, McpProviderSessions.layer, NodeServices.layer).pipe(
+        Layer.provideMerge(NodeCrypto.layer),
+      ),
+    ),
+  ),
+);
+
+it.effect.each([
+  {
+    assistantHint: "retry after 2m 5s",
+    result: "Claude API rate limit reached.",
+    source: "retry_after",
+  },
+  {
+    assistantHint: "reset after 2m 5s",
+    result: "Claude API rate limit reached. (retry after 30m)",
+    source: undefined,
+  },
+])("uses the blocked assistant’s $assistantHint with a final 429", (input) =>
+  Effect.gen(function* () {
+    const h = yield* makeWakeHarness;
+    const now = yield* DateTime.now;
+    yield* h.runtime.startTurn(
+      makeClaudeTestTurnInput({
+        threadId: h.threadId,
+        providerThread: h.providerThread,
+        now,
+        attemptId: RunAttemptId.make("attempt-claude-assistant-cooldown"),
+        text: "Continue.",
+        attachments: [],
+      }),
+    );
+    yield* Queue.offerAll(h.sdkMessages, [
+      makeAssistantErrorFrame({
+        uuid: "00000000-0000-4000-8000-000000000676",
+        error: "rate_limit",
+        text: `API Error: Request rejected (429) · All credentials for model claude-opus-5-5 are cooling down (${input.assistantHint})`,
+      }),
+      makeResultFrame({
+        uuid: "00000000-0000-4000-8000-000000000677",
+        result: input.result,
+        terminalReason: "api_error",
+        isError: true,
+        apiErrorStatus: 429,
+      }),
+    ]);
+    const terminal = yield* Queue.take(h.terminalReceipts);
+    assert.equal(terminal.status, "failed");
+    if (terminal.status !== "failed") return;
+    assert.equal(terminal.failure.class, "usage_limit");
+    assert.equal(terminal.failure.resetAtSource, input.source);
+    assert.equal(
+      terminal.failure.resetAt,
+      DateTime.formatIso(DateTime.makeUnsafe(DateTime.toEpochMillis(now) + 125_000)),
     );
   }).pipe(
     Effect.provide(

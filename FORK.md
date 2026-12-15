@@ -1080,6 +1080,20 @@ When a live provider question is answered, T3 records the answer on the question
 
 **Last updated:** 2026-12-11
 
+### DL080 — Quota reset parsing, quiet auto-resume, and manual retry scheduling
+
+Provider quota parsers now extract reset and retry-after times from CLIProxyAPI `(retry after ...)` and JSON `reset_seconds` / `reset_time` / `reset_at` payloads across Claude, Antigravity, and Codex (including Antigravity `model_cooldown` and retired-prompt anchoring, Claude assistant-message fallback and partial-window resets, and Codex 429 stream/connection errors, dual error-text extraction, and next-day time-of-day rollover), preferring a usable reset hint over retry-after. Retry-after alone gets one automatic continuation. If that continuation also reports only retry-after, the failure reaches parents and waiters and the thread can still be resumed manually.
+
+When a thread hits `usage_limit` with a parsed reset time and `autoResumeLimitedThreads` is enabled, recovery arms before delegated completion delivery so parent threads and watchers (`delegate_task`, `t3_thread_wait`, scheduled tasks, workflows, and remote delegation) wait through the reset and follow `usageLimitContinuationOfRunId` instead of firing premature failure pings. Waiters wake immediately when recovery metadata changes or a thread settles, archives, or deletes; archiving disarms recovery; and archived, settled, or deleted delegated children no longer keep their parents open.
+
+When a reset time cannot be parsed (`failure.resetAt === null`), users can choose a retry time manually from the usage-limit recovery banner on web (presets plus `Custom time…` via `CustomSnoozeDialog`) and mobile / mobile-nitro (`15 min` to `1 day` presets), excluding ChatGPT partner-guideline notices. The server also accepts a manual retry time after a retry-after continuation fails. It dispatches scheduled continuations, preserves active snooze when rescheduling, and clears expired snooze-only schedules.
+
+**Implementation evidence:** `apps/server/src/orchestration-v2/{ProjectionStore,Orchestrator,ThreadManagementService}.ts`, `apps/server/src/orchestration-v2/Adapters/{ClaudeAdapterV2,CodexAdapterV2}.ts`, `apps/server/src/provider/{codexUsageLimits.ts,acp/AntigravityTurnOutcome.ts}`, `packages/client-runtime/src/state/threadExecution.ts`, `apps/web/src/components/{ChatView,CustomSnoozeDialog,LazyRootDialogs,customSnoozeDialogStore}.tsx` (`.ts`), `apps/web/src/components/chat/UsageLimitRecoveryBanner.tsx`, `apps/mobile/src/features/threads/UsageLimitRecoveryCard.tsx`, `apps/mobile-nitro/src/features/thread/UsageLimitRecoveryCard.tsx`, regenerated and localized `apps/{web,mobile}/src/i18n/translations/*.json`, and focused tests.
+
+**Recorded validation:** Focused server tests pass (400 tests across `runtimeLayer.test.ts`, `DelegatedCompletionDelivery.test.ts`, `ClaudeAdapterV2.test.ts`, `CodexAdapterV2.test.ts`, `codexUsageLimits.test.ts`, `AntigravityTurnOutcome.test.ts`), focused client tests pass (1,698 tests across `threadExecution.test.ts`, `UsageLimitRecoveryCard.test.tsx`, `reactCompilerCoverage.test.ts`), and repo-wide `vp run check` (9,042 files), `vp run lint:mobile`, and `vp run i18n:check` pass. (`ProjectionStore.test.ts` retains two pre-existing `statement.stat is not a function` failures unrelated to this change.)
+
+**Last updated:** 2026-12-15
+
 ## Sync Checklist
 
 Project-specific checks every upstream sync runs, in addition to the full test suite, `vp run check` (format, lint, type-aware Effect checks, and marketing typecheck), builds, and a smoke test of upstream and fork features.

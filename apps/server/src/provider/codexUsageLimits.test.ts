@@ -227,26 +227,53 @@ describe("codexMessageResetAt", () => {
   const at = (iso: string) => DateTime.makeUnsafe(iso);
   const failedAt = at("2026-11-07T03:00:00Z"); // 09:00 in Dhaka
 
+  const resetAt = (...args: Parameters<typeof codexMessageResetAt>) =>
+    codexMessageResetAt(...args)?.resetAt;
+
+  it.each([
+    ["429 (retry after 30m) (reset after 2m)", "2026-11-07T03:02:00.000Z", "reset"],
+    ['429 (retry after 30m) {"reset_seconds":120}', "2026-11-07T03:02:00.000Z", "reset"],
+    ['429 {"retryDelay":"30m"} Resets in 2m.', "2026-11-07T03:02:00.000Z", "reset"],
+    ["429 (retry after 2m)", "2026-11-07T03:02:00.000Z", "retry_after"],
+  ])("extracts the reset source from %s", (message, resetAt, resetAtSource) => {
+    expect(codexMessageResetAt(message, failedAt, dhaka)).toEqual({ resetAt, resetAtSource });
+  });
+
   // Codex prints local time without seconds, so the parsed reset is the minute after.
   it("reads Codex's same-day and dated reset text in Codex's zone", () => {
-    expect(
-      codexMessageResetAt("You’ve hit your usage limit. Try again at 3:37 PM.", failedAt, dhaka),
-    ).toBe("2026-11-07T09:38:00.000Z");
-    expect(
-      codexMessageResetAt("Upgrade, or try again at Dec 1st, 2026 12:05 AM.", failedAt, dhaka),
-    ).toBe("2026-11-30T18:06:00.000Z");
-    expect(codexMessageResetAt("Try again at 12:30 PM.", failedAt, dhaka)).toBe(
-      "2026-11-07T06:31:00.000Z",
+    expect(resetAt("You’ve hit your usage limit. Try again at 3:37 PM.", failedAt, dhaka)).toBe(
+      "2026-11-07T09:38:00.000Z",
     );
+    expect(resetAt("Upgrade, or try again at Dec 1st, 2026 12:05 AM.", failedAt, dhaka)).toBe(
+      "2026-11-30T18:06:00.000Z",
+    );
+    expect(resetAt("Try again at 12:30 PM.", failedAt, dhaka)).toBe("2026-11-07T06:31:00.000Z");
   });
 
   it("takes the later instant of a repeated DST hour", () => {
     // 1:30 AM occurs twice in New York on Nov 1st, 2026: 05:30Z (EDT) and 06:30Z (EST).
     const newYork = DateTime.zoneMakeNamedUnsafe("America/New_York");
     for (const iso of ["2026-11-01T05:15:00Z", "2026-11-01T06:15:00Z"]) {
-      expect(codexMessageResetAt("Try again at 1:30 AM.", at(iso), newYork)).toBe(
-        "2026-11-01T06:31:00.000Z",
-      );
+      expect(resetAt("Try again at 1:30 AM.", at(iso), newYork)).toBe("2026-11-01T06:31:00.000Z");
     }
+  });
+
+  it("reads gateway, JSON, and 24-hour reset hints", () => {
+    const failed = at("2026-11-07T03:00:00Z");
+    expect(resetAt("429 (retry after 1h 2m 3s)", failed, dhaka)).toBe("2026-11-07T04:02:03.000Z");
+    expect(
+      resetAt(
+        '{"reset_seconds":90,"reset_time":"2h57m10s","reset_at":"2026-11-09T01:05:00Z"}',
+        failed,
+        dhaka,
+      ),
+    ).toBe("2026-11-09T01:05:00.000Z");
+    expect(resetAt("Try again at 15:37.", failed, dhaka)).toBe("2026-11-07T09:38:00.000Z");
+    expect(resetAt("Try again at 3:00 AM.", at("2026-11-07T00:00:00Z"), dhaka)).toBe(
+      "2026-11-07T21:01:00.000Z",
+    );
+    expect(resetAt('{"reset_at":"2026-11-07T02:00:00Z","reset_seconds":90}', failed, dhaka)).toBe(
+      "2026-11-07T03:01:30.000Z",
+    );
   });
 });

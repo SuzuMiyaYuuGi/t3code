@@ -1,8 +1,35 @@
-import { CommandId, MessageId, type OrchestrationV2Command } from "@t3tools/contracts";
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Command,
+  type OrchestrationV2ProviderFailure,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts";
+import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
 import * as DateTime from "effect/DateTime";
 import type * as ProjectionStore from "./ProjectionStore.ts";
 
 export const MAX_OVERDUE_ARM_MS = 24 * 60 * 60 * 1000;
+
+export function hasExhaustedUsageLimitRetry(
+  run: OrchestrationV2Run | null | undefined,
+  failure: OrchestrationV2ProviderFailure | null | undefined,
+  runs?: ReadonlyArray<OrchestrationV2Run>,
+  turnItems?: ReadonlyArray<OrchestrationV2TurnItem>,
+): boolean {
+  if (
+    failure?.class !== "usage_limit" ||
+    failure.resetAtSource !== "retry_after" ||
+    run?.usageLimitContinuationOfRunId === undefined
+  ) {
+    return false;
+  }
+  if (runs === undefined || turnItems === undefined) return true;
+  const previousRun = runs.find((candidate) => candidate.id === run.usageLimitContinuationOfRunId);
+  if (previousRun === undefined) return false;
+  return latestRootProviderFailure(previousRun, turnItems)?.resetAtSource === "retry_after";
+}
 
 export function limitRecoveryCommand(
   thread: ProjectionStore.ProjectionLimitRecoveryCandidate,
@@ -30,7 +57,7 @@ export function limitRecoveryCommand(
   const identity = `${thread.id}:${thread.latestRunId}:${resetMs}`;
   const recovery = thread.limitRecovery;
   if (recovery?.runId !== thread.latestRunId || recovery.resetAt !== thread.usageLimitResetAt) {
-    if (nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
+    if (thread.autoArmBlocked || nowMs - resetMs > MAX_OVERDUE_ARM_MS) return null;
     if (!autoResume && (!snooze || resetMs <= nowMs)) return null;
     return {
       type: "thread.metadata.update",

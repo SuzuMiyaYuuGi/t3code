@@ -47,6 +47,21 @@ it("redacts credentials and URL secrets from provider failures", () => {
   assert.notInclude(failure.message, "sk-abcdefghijklmnop");
 });
 
+it("preserves reset provenance with a valid usage-limit reset time", () => {
+  const hint = { resetAt: "2026-12-15T12:00:00Z", resetAtSource: "retry_after" } as const;
+  assert.deepInclude(makeProviderFailure({ ...hint, class: "usage_limit" }), {
+    resetAt: "2026-12-15T12:00:00.000Z",
+    resetAtSource: "retry_after",
+  });
+  assert.isUndefined(makeProviderFailure({ ...hint, class: "provider_error" }).resetAtSource);
+  assert.isUndefined(
+    makeProviderFailure({ ...hint, class: "usage_limit", resetAt: null }).resetAtSource,
+  );
+  assert.isUndefined(
+    makeProviderFailure({ ...hint, class: "usage_limit", resetAt: "invalid" }).resetAtSource,
+  );
+});
+
 it("redacts credentials whose key names end in a credential word", () => {
   const failure = makeProviderFailure({
     code: '{"refresh_token":"code value"}',

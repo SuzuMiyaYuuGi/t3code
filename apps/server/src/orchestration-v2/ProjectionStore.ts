@@ -243,7 +243,7 @@ export type ProjectionLimitRecoveryCandidate = Pick<
   | "updatedAt"
   | "limitRecovery"
   | "snoozedUntil"
->;
+> & { readonly autoArmBlocked?: boolean };
 
 export type ProjectionThreadPullRequests = Pick<
   OrchestrationV2AppThread,
@@ -541,6 +541,7 @@ export interface ProjectionRecordFilter {
   readonly stopRunIds?: ReadonlyArray<RunId>;
   /** For each run in `runIds`, follows its earliest restart continuation at each hop. */
   readonly includeRestartContinuations?: true;
+  readonly includeUsageLimitContinuations?: true;
   /** Keeps only the run referenced by this message's current `run_id`. */
   readonly runForMessageId?: MessageId;
   /** Keeps only the earliest `user_message` turn item for this message, in ordinal then ID order. */
@@ -4710,6 +4711,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadId: ThreadId,
       ids: ReadonlyArray<RunId>,
       includeContinuations?: true,
+      includeUsageLimitContinuations?: true,
     ) => {
       const knownIds = sql`SELECT value FROM json_each(${encodeIdList(ids)})`;
       if (includeContinuations !== true) return sql`AND run_id IN (${knownIds})`;
@@ -4728,6 +4730,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               AND json_extract(continuation.payload_json, '$.restartContinuationOfRunId') = +run_chain.run_id
             ORDER BY continuation.ordinal ASC LIMIT 1
           ) FROM run_chain WHERE run_chain.run_id IS NOT NULL
+          ${
+            includeUsageLimitContinuations === true
+              ? sql`
+            UNION
+            SELECT continuation.run_id
+            FROM run_chain
+            JOIN orchestration_v2_projection_runs AS source
+              ON source.run_id = run_chain.run_id AND source.status = 'failed'
+            JOIN orchestration_v2_projection_runs AS continuation
+              ON continuation.thread_id = ${threadId}
+              AND continuation.ordinal > source.ordinal
+              AND json_extract(continuation.payload_json, '$.usageLimitContinuationOfRunId') = source.run_id
+          `
+              : sql``
+          }
         )
         SELECT run_id FROM run_chain WHERE run_id IS NOT NULL
       )`;
@@ -5275,7 +5292,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     OR run_id IN (SELECT value FROM json_each(${recentRunIds}))
                   )`
               }
-              ${selectedRunIds === undefined ? sql`` : runIdsMatch(threadId, selectedRunIds, filter?.includeRestartContinuations)}
+              ${selectedRunIds === undefined ? sql`` : runIdsMatch(threadId, selectedRunIds, filter?.includeRestartContinuations, filter?.includeUsageLimitContinuations)}
               ${
                 filter?.runForMessageId === undefined
                   ? sql``
@@ -6421,14 +6438,43 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const getLimitRecoveryCandidates = Effect.fn("ProjectionStore.getLimitRecoveryCandidates")(
       function* (options: Parameters<ProjectionStoreV2Shape["getLimitRecoveryCandidates"]>[0]) {
+        const autoArmBlocked = sql`
+          (json_extract(item.payload_json, '$.failure.resetAtSource') IS 'retry_after'
+          AND json_extract(r.payload_json, '$.usageLimitContinuationOfRunId') IS NOT NULL
+          AND EXISTS (
+            SELECT 1
+            FROM orchestration_v2_projection_runs prev_run
+            INNER JOIN orchestration_v2_projection_turn_items prev_item
+              ON prev_item.thread_id = prev_run.thread_id
+             AND prev_item.run_id = prev_run.run_id
+             AND prev_item.node_id = json_extract(prev_run.payload_json, '$.rootNodeId')
+             AND prev_item.type = 'error'
+             AND prev_item.status = 'failed'
+            WHERE prev_run.thread_id = t.thread_id
+              AND prev_run.run_id = json_extract(r.payload_json, '$.usageLimitContinuationOfRunId')
+              AND json_extract(prev_item.payload_json, '$.failure.resetAtSource') IS 'retry_after'
+          ))
+        `;
+        const providerResetAt = sql`json_extract(item.payload_json, '$.failure.resetAt')`;
+        const armedResetAt = sql`json_extract(t.payload_json, '$.limitRecovery.resetAt')`;
+        const matchesRun = sql`(json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id)`;
+        const effectiveResetAt = sql`COALESCE(
+          CASE WHEN ${autoArmBlocked} AND ${matchesRun} THEN ${armedResetAt} END,
+          ${providerResetAt},
+          CASE WHEN ${matchesRun} THEN ${armedResetAt} END
+        )`;
         const rows = yield* sql<{
           readonly payload_json: string;
           readonly run_id: string;
           readonly completed_at: string | null;
+          readonly reset_at: string | null;
+          readonly auto_arm_blocked: number;
           readonly failure_payload_json: string;
           readonly last_error: string | null;
         }>`
           SELECT t.payload_json, r.run_id, r.completed_at,
+            ${effectiveResetAt} AS reset_at,
+            ${autoArmBlocked} AS auto_arm_blocked,
             item.payload_json AS failure_payload_json,
             (
               SELECT json_extract(session.payload_json, '$.lastError')
@@ -6482,17 +6528,17 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             AND json_extract(t.payload_json, '$.settledOverride') IS NOT 'settled'
             AND json_valid(item.payload_json)
             AND json_extract(item.payload_json, '$.failure.class') = 'usage_limit'
-            AND json_extract(item.payload_json, '$.failure.resetAt') IS NOT NULL
-            AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(COALESCE(r.completed_at, json_extract(t.payload_json, '$.updatedAt')))
+            AND julianday(${effectiveResetAt}) >
+              julianday(COALESCE(r.completed_at, json_extract(t.payload_json, '$.updatedAt')))
             AND (
               (
-                json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id
-                AND json_extract(t.payload_json, '$.limitRecovery.resetAt') IS json_extract(item.payload_json, '$.failure.resetAt')
+                ${matchesRun}
+                AND ${armedResetAt} IS ${effectiveResetAt}
                 AND json_extract(t.payload_json, '$.limitRecovery.autoResume') = 1
                 AND (
                   ${booleanInt(options.includePendingResumes === true)}
                   OR (
-                    julianday(json_extract(item.payload_json, '$.failure.resetAt')) <= julianday(${DateTime.formatIso(options.now)})
+                    julianday(${effectiveResetAt}) <= julianday(${DateTime.formatIso(options.now)})
                     AND (
                       json_extract(t.payload_json, '$.snoozedUntil') IS NULL
                       OR julianday(json_extract(t.payload_json, '$.snoozedUntil')) <= julianday(${DateTime.formatIso(options.now)})
@@ -6501,13 +6547,11 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 )
               )
               OR (
-                (
-                  json_extract(t.payload_json, '$.limitRecovery.runId') IS NOT r.run_id
-                  OR json_extract(t.payload_json, '$.limitRecovery.resetAt') IS NOT json_extract(item.payload_json, '$.failure.resetAt')
-                )
+                NOT ${autoArmBlocked}
+                AND (NOT ${matchesRun} OR ${armedResetAt} IS NOT ${effectiveResetAt})
                 AND (
                   ${booleanInt(options.autoResume)}
-                  OR (${booleanInt(options.snooze)} AND julianday(json_extract(item.payload_json, '$.failure.resetAt')) > julianday(${DateTime.formatIso(options.now)}))
+                  OR (${booleanInt(options.snooze)} AND julianday(${effectiveResetAt}) > julianday(${DateTime.formatIso(options.now)}))
                 )
                 -- A subagent of a settled, archived or deleted parent is abandoned work.
                 AND NOT EXISTS (
@@ -6541,7 +6585,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id: thread.id,
             status: "failed",
             lastErrorClass: summary.lastErrorClass,
-            usageLimitResetAt: summary.usageLimitResetAt,
+            usageLimitResetAt: row.reset_at,
+            ...(row.auto_arm_blocked === 1 ? { autoArmBlocked: true } : {}),
             latestRunId: RunId.make(row.run_id),
             latestRunCompletedAt:
               row.completed_at === null ? null : DateTime.makeUnsafe(row.completed_at),

@@ -212,7 +212,11 @@ export function codexUsageLimitResetAt(
 }
 
 const CODEX_RESET_TEXT =
-  /[Tt]ry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([AP]M)\./;
+  /[Tt]ry again at (?:([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2})(?:\s*([AP]M))?\.?/;
+const CODEX_COOLDOWN =
+  /\b(reset(?:s\s+in|\s+after)|retry\s+after)\s+((?:\d+(?:\.\d+)?\s*[hms]\s*)+)(?!\w|\.\d)/gi;
+const CODEX_RESET_FIELD =
+  /"?\b(reset_seconds|reset_time|retry_after(?:_seconds)?|retryDelay|reset_at|resets_at|resetsAt|quotaResetDelay|quotaResetTimeStamp)"?\s*:\s*(?:"([^"]+)"|((?:\d+(?:\.\d+)?\s*[hms]\s*)+|-?\d+(?:\.\d+)?))/gi;
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** The zone Codex prints reset times in: its own `TZ`, else the server's. */
@@ -235,26 +239,86 @@ export function codexMessageResetAt(
   message: string,
   failedAt: DateTime.DateTime,
   zone: DateTime.TimeZone,
-): string | null {
+): { resetAt: string; resetAtSource: "reset" | "retry_after" } | null {
+  const fromDelay = (raw: string) => {
+    if (raw.startsWith("-")) return undefined;
+    const seconds = [...raw.matchAll(/(\d+(?:\.\d+)?)\s*([hms])/gi)].reduce(
+      (total, [, amount, unit]) =>
+        total +
+        Number(amount) *
+          (unit?.toLowerCase() === "h" ? 3600 : unit?.toLowerCase() === "m" ? 60 : 1),
+      0,
+    );
+    return seconds > 0 ? DateTime.formatIso(DateTime.add(failedAt, { seconds })) : undefined;
+  };
+  let retryAt: string | undefined;
+  for (const [, kind, raw] of message.matchAll(CODEX_COOLDOWN)) {
+    if (raw === undefined) continue;
+    const resetAt = fromDelay(raw);
+    if (resetAt === undefined) continue;
+    if (kind?.toLowerCase().startsWith("reset")) return { resetAt, resetAtSource: "reset" };
+    retryAt ??= resetAt;
+  }
+  let relativeResetAt: string | undefined;
+  for (const match of message.matchAll(CODEX_RESET_FIELD)) {
+    const key = match[1]?.toLowerCase();
+    const raw = match[2] ?? match[3];
+    if (key === undefined || raw === undefined) continue;
+    const numeric = Number(raw);
+    const retry = key.startsWith("retry");
+    if (!retry && key !== "reset_seconds" && key !== "quotaresetdelay") {
+      const timestamp = Number.isFinite(numeric)
+        ? DateTime.make(numeric > 1e11 ? numeric : numeric * 1000)
+        : DateTime.make(raw);
+      if (Option.isSome(timestamp) && DateTime.isGreaterThan(timestamp.value, failedAt))
+        return { resetAt: DateTime.formatIso(timestamp.value), resetAtSource: "reset" };
+    }
+    if (retry || key === "reset_seconds" || key === "reset_time" || key === "quotaresetdelay") {
+      const resetAt =
+        Number.isFinite(numeric) && key !== "reset_time"
+          ? numeric > 0
+            ? DateTime.formatIso(DateTime.add(failedAt, { seconds: numeric }))
+            : undefined
+          : fromDelay(raw);
+      if (retry) retryAt ??= resetAt;
+      else relativeResetAt ??= resetAt;
+    }
+  }
+  if (relativeResetAt !== undefined) return { resetAt: relativeResetAt, resetAtSource: "reset" };
+  const retry =
+    retryAt === undefined ? null : { resetAt: retryAt, resetAtSource: "retry_after" as const };
   const match = CODEX_RESET_TEXT.exec(message);
-  if (!match) return null;
+  if (!match) return retry;
   const [, month, day, year, hour, minute, meridiem] = match;
   const monthIndex = month === undefined ? undefined : MONTHS.indexOf(month);
-  if (monthIndex === -1) return null;
+  if (monthIndex === -1) return retry;
   const today = DateTime.toParts(DateTime.setZone(failedAt, zone));
   const reset = DateTime.makeZoned(
     {
       year: monthIndex === undefined ? today.year : Number(year),
       month: monthIndex === undefined ? today.month : monthIndex + 1,
       day: monthIndex === undefined ? today.day : Number(day),
-      hour: (Number(hour) % 12) + (meridiem === "PM" ? 12 : 0),
+      hour:
+        meridiem === undefined
+          ? Number(hour)
+          : (Number(hour) % 12) + (meridiem.toUpperCase() === "PM" ? 12 : 0),
       minute: Number(minute),
     },
     // The repeated hour at a DST fall-back takes its later instant so a resume never fires early.
     { timeZone: zone, adjustForTimeZone: true, disambiguation: "later" },
   );
-  if (Option.isNone(reset)) return null;
+  if (Option.isNone(reset)) return retry;
   // Codex drops the seconds, so the next minute is the first one past the reset.
   const resetAt = DateTime.add(reset.value, { minutes: 1 });
-  return DateTime.isGreaterThan(resetAt, failedAt) ? DateTime.formatIso(resetAt) : null;
+  if (DateTime.isGreaterThan(resetAt, failedAt))
+    return { resetAt: DateTime.formatIso(resetAt), resetAtSource: "reset" };
+  // Codex's undated form names the next reset time in its local calendar. A
+  // limit reported after that time belongs to the next day, not an unknown reset.
+  if (month === undefined) {
+    const nextDay = DateTime.add(resetAt, { days: 1 });
+    return DateTime.toEpochMillis(nextDay) - DateTime.toEpochMillis(failedAt) <= 86_400_000
+      ? { resetAt: DateTime.formatIso(nextDay), resetAtSource: "reset" }
+      : retry;
+  }
+  return retry;
 }

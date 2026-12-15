@@ -5845,6 +5845,11 @@ it.layer(layerTest)("usage-limit recovery", (it) => {
     "stop-before-arm-mismatched-recovery",
   ] as const)("guards a scheduled usage-limit continuation against %s", (scenario) =>
     Effect.gen(function* () {
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({
+        autoResumeLimitedThreads: false,
+        snoozeLimitedThreads: false,
+      });
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const events = yield* EventSink.EventSinkV2;
       const threadId = ThreadId.make(`recovery:${scenario}`);
@@ -6497,7 +6502,32 @@ Do not repeat completed work, start new work, or expand the user's requested sco
           (row) => row.id === threadId,
         )!;
         assert.isDefined(rearmed);
-        const freshResume = limitRecoveryCommand(rearmed, true, DateTime.toEpochMillis(sweep.now));
+        const current = yield* orchestrator.getThreadProjection(threadId);
+        const error = current.turnItems.find((item) => item.type === "error");
+        assert.isDefined(error);
+        if (error?.type === "error") {
+          yield* events.write({
+            events: [
+              {
+                id: EventId.make("recovery:manual-reset-null"),
+                type: "turn-item.updated",
+                threadId,
+                occurredAt: sweep.now,
+                payload: { ...error, failure: { ...error.failure, resetAt: null } },
+              },
+            ],
+          });
+        }
+        const manual = (yield* projections.getLimitRecoveryCandidates({
+          ...sweep,
+          now: DateTime.makeUnsafe(Date.parse(resetAt)),
+        })).find((row) => row.id === threadId);
+        assert.isDefined(manual);
+        const freshResume = limitRecoveryCommand(
+          manual!,
+          true,
+          DateTime.toEpochMillis(DateTime.makeUnsafe(Date.parse(resetAt))),
+        );
         assert.isNotNull(freshResume);
         yield* orchestrator.dispatch(freshResume!);
         assert.lengthOf((yield* orchestrator.getThreadProjection(threadId)).runs, 2);
@@ -6540,6 +6570,11 @@ Do not repeat completed work, start new work, or expand the user's requested sco
     "guards a scheduled usage-limit continuation against %s",
     (scenario) =>
       Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          autoResumeLimitedThreads: false,
+          snoozeLimitedThreads: false,
+        });
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const events = yield* EventSink.EventSinkV2;
         const threadId = ThreadId.make(`recovery:${scenario}`);
@@ -6624,7 +6659,6 @@ Do not repeat completed work, start new work, or expand the user's requested sco
         });
         const delegated = scenario === "auto-settle" || scenario === "auto-settle-disabled";
         if (delegated) {
-          const settings = yield* ServerSettings.ServerSettingsService;
           yield* settings.updateSettings({ autoResumeLimitedThreads: scenario === "auto-settle" });
           yield* Effect.addFinalizer(() =>
             settings.updateSettings({ autoResumeLimitedThreads: false }).pipe(Effect.ignore),

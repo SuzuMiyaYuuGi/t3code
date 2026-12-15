@@ -18,6 +18,7 @@ import {
   ThreadTokenUsageSnapshot,
 } from "@t3tools/contracts";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import { hasExhaustedUsageLimitRetry } from "./usageLimitRecovery.ts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ThreadViewers from "./ThreadViewers.ts";
 import * as Context from "effect/Context";
@@ -482,7 +483,13 @@ const layerBase: Layer.Layer<
         const current = yield* projectionStore.getThreadRecords(
           event.threadId,
           ["runs", "turnItems", "providerSessions"],
-          { turnItemTypes: ["error"], turnItemRunId: run.id },
+          {
+            turnItemTypes: ["error"],
+            turnItemRunIds:
+              run.usageLimitContinuationOfRunId !== undefined
+                ? [run.id, run.usageLimitContinuationOfRunId]
+                : [run.id],
+          },
         );
         const previous = current.runs.find((row) => row.id === run.id);
         if (previous?.status === "rolled_back") continue;
@@ -511,12 +518,14 @@ const layerBase: Layer.Layer<
                 : [],
             )
             .at(-1) ?? current.thread;
-        const failure = latestRootProviderFailure(run, [
+        const combinedTurnItems = [
           ...current.turnItems,
           ...events.flatMap((row) => (row.type === "turn-item.updated" ? [row.payload] : [])),
-        ]);
+        ];
+        const failure = latestRootProviderFailure(run, combinedTurnItems);
         if (
           failure === null ||
+          hasExhaustedUsageLimitRetry(run, failure, current.runs, combinedTurnItems) ||
           thread.archivedAt !== null ||
           thread.deletedAt !== null ||
           thread.settledOverride === "settled"

@@ -24,6 +24,8 @@ import {
   deriveThreadActivityRun,
   deriveThreadRuntime,
   isBackgroundWorkStopPending,
+  limitRecoveryOwnsSnooze,
+  limitRecoveryResetAt,
   presentRunStop,
   threadRuntimeHasInterruptibleRun,
 } from "./threadExecution.ts";
@@ -601,5 +603,45 @@ describe("isBackgroundWorkStopPending", () => {
     expect(isBackgroundWorkStopPending(accepted, "env:thread", [{ taskId: "next" }], false)).toBe(
       false,
     );
+  });
+});
+
+describe("limitRecoveryResetAt", () => {
+  const runId = RunId.make("run-limit");
+  const chosen = "2026-07-28T11:00:00.000Z";
+
+  it("uses an armed manual retry time when the provider reported no reset", () => {
+    const recovery = { runId, resetAt: chosen, autoResume: false, snooze: true };
+    const resetAt = limitRecoveryResetAt({ runId, resetAt: null, recovery });
+    expect(resetAt).toBe(chosen);
+    expect(limitRecoveryOwnsSnooze({ runId, resetAt, recovery, snoozedUntil: chosen })).toBe(true);
+    expect(
+      limitRecoveryResetAt({ runId, resetAt: null, recovery: { ...recovery, snooze: false } }),
+    ).toBeNull();
+    expect(
+      limitRecoveryResetAt({
+        runId: RunId.make("run-other"),
+        resetAt: null,
+        recovery: { runId, resetAt: chosen, autoResume: true },
+      }),
+    ).toBeNull();
+  });
+
+  it("drops a snooze-only retry time once it passes, but keeps an armed auto-resume", () => {
+    const passed = Date.parse(chosen);
+    const recovery = { runId, resetAt: chosen, autoResume: false, snooze: true };
+    expect(limitRecoveryResetAt({ runId, resetAt: null, recovery, nowMs: passed - 1 })).toBe(
+      chosen,
+    );
+    expect(limitRecoveryResetAt({ runId, resetAt: null, recovery, nowMs: passed })).toBeNull();
+    expect(
+      limitRecoveryResetAt({
+        runId,
+        resetAt: null,
+        recovery: { ...recovery, autoResume: true },
+        nowMs: passed,
+      }),
+    ).toBe(chosen);
+    expect(limitRecoveryResetAt({ runId, resetAt: chosen, recovery, nowMs: passed })).toBe(chosen);
   });
 });

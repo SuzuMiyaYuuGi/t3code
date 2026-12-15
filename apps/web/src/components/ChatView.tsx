@@ -140,6 +140,7 @@ import {
   pendingProviderStartup,
   deriveThreadStructureRuntime,
   limitRecoveryOwnsSnooze,
+  limitRecoveryResetAt,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   resolveWorkflowOpening,
@@ -1372,7 +1373,11 @@ export default function ChatView(props: ChatViewProps) {
   // The recovery banner offers Wake now for a snooze it set.
   const limitRecoveryHoldsSnooze = limitRecoveryOwnsSnooze({
     runId: limitRecoveryRun?.runId,
-    resetAt: serverRuntime?.usageLimitResetAt,
+    resetAt: limitRecoveryResetAt({
+      runId: limitRecoveryRun?.runId,
+      resetAt: serverRuntime?.usageLimitResetAt,
+      recovery: activeThreadShell?.limitRecovery,
+    }),
     recovery: activeThreadShell?.limitRecovery,
     snoozedUntil: activeThreadShell?.snoozedUntil,
   });
@@ -3232,10 +3237,26 @@ export default function ChatView(props: ChatViewProps) {
             if (result._tag === "Failure") throw squashAtomCommandFailure(result);
           },
           retryPresets,
-          onScheduleRetry: async (snoozedUntil) => {
-            const resetAt = serverRuntime?.usageLimitResetAt;
-            if (resetAt === null || resetAt === undefined)
-              throw new Error(gt`Reset time unavailable.`);
+          onScheduleRetry: async (snoozedUntil, keepSnooze) => {
+            const resetAt = serverRuntime?.usageLimitResetAt ?? null;
+            if (resetAt === null) {
+              // Without a provider reset, the chosen time is the reset; an active recovery
+              // snooze moves with it rather than waking the thread early.
+              const armed = await updateThreadMetadata({
+                environmentId,
+                input: {
+                  threadId: activeThreadShell.id,
+                  limitRecovery: {
+                    runId: limitRecoveryRun.runId,
+                    resetAt: snoozedUntil,
+                    autoResume: true,
+                    ...(keepSnooze ? { snooze: true } : {}),
+                  },
+                },
+              });
+              if (armed._tag === "Failure") throw squashAtomCommandFailure(armed);
+              return;
+            }
             // Snooze first: the recovery worker waits out an active snooze, so arming auto-resume
             // second can never resume at the provider's earlier reset.
             const snoozed = await snoozeThread({

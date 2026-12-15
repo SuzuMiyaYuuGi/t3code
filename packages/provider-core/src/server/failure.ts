@@ -348,6 +348,7 @@ export function makeProviderFailure(input: {
   readonly class?: OrchestrationV2ProviderFailureClass;
   readonly retryable?: boolean | null;
   readonly resetAt?: string | null;
+  readonly resetAtSource?: OrchestrationV2ProviderFailure["resetAtSource"];
   readonly verificationUrl?: unknown;
 }): OrchestrationV2ProviderFailure {
   const curated = curatedCauseMessages(input.cause);
@@ -371,7 +372,10 @@ export function makeProviderFailure(input: {
     ...(input.class === "usage_limit" &&
     input.resetAt != null &&
     Number.isFinite(Date.parse(input.resetAt))
-      ? { resetAt: DateTime.formatIso(DateTime.makeUnsafe(input.resetAt)) }
+      ? {
+          resetAt: DateTime.formatIso(DateTime.makeUnsafe(input.resetAt)),
+          ...(input.resetAtSource === undefined ? {} : { resetAtSource: input.resetAtSource }),
+        }
       : {}),
     ...(verificationUrl === undefined ? {} : { verificationUrl }),
   };

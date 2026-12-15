@@ -13,6 +13,7 @@ import {
   MessageId,
   type ModelSelection,
   NodeId,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   ProjectId,
@@ -2905,6 +2906,17 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
 
     it.effect("tracks a child's usage-limit auto-resume as a follow-up", () =>
       Effect.gen(function* () {
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const { autoResumeLimitedThreads, snoozeLimitedThreads } = yield* settings.getSettings;
+        yield* settings.updateSettings({
+          autoResumeLimitedThreads: false,
+          snoozeLimitedThreads: false,
+        });
+        yield* Effect.addFinalizer(() =>
+          settings
+            .updateSettings({ autoResumeLimitedThreads, snoozeLimitedThreads })
+            .pipe(Effect.ignore),
+        );
         const orchestrator = yield* Orchestrator.OrchestratorV2;
         const eventSink = yield* EventSink.EventSinkV2;
         const now = yield* DateTime.now;
@@ -3355,6 +3367,7 @@ it.layer(layerTest)("delegated auto retry", (it) => {
     index: number,
     code: string = "timeout",
     started: boolean = true,
+    failure?: OrchestrationV2ProviderFailure,
   ) {
     const sink = yield* EventSink.EventSinkV2;
     const now = yield* DateTime.now;
@@ -3382,7 +3395,7 @@ it.layer(layerTest)("delegated auto retry", (it) => {
             startedAt: now,
             completedAt: now,
             updatedAt: now,
-            failure: {
+            failure: failure ?? {
               class: "provider_error",
               message: `Original timeout ${index}`,
               code,
@@ -3415,6 +3428,165 @@ it.layer(layerTest)("delegated auto retry", (it) => {
       failureAt: pending.autoRetry!.failureAt,
     });
   });
+  it.effect.each(["retry_after", "reset"] as const)(
+    "handles a delegated retry-after continuation that reports %s",
+    (source) =>
+      Effect.gen(function* () {
+        const seeded = yield* seedRetry(`quota-retry-once:${source}`);
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagement.ThreadManagementService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const settings = yield* ServerSettings.ServerSettingsService;
+        const { autoResumeLimitedThreads } = yield* settings.getSettings;
+        yield* settings.updateSettings({ autoResumeLimitedThreads: true });
+        yield* Effect.addFinalizer(() =>
+          settings.updateSettings({ autoResumeLimitedThreads }).pipe(Effect.ignore),
+        );
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { minutes: 1 }));
+        const transient = {
+          class: "usage_limit",
+          message: "Provider asked us to retry after a minute.",
+          code: "429",
+          retryable: true,
+          resetAt,
+          resetAtSource: "retry_after",
+        } satisfies OrchestrationV2ProviderFailure;
+        const readParentTask = orchestrator
+          .getThreadProjection(seeded.parentThreadId)
+          .pipe(
+            Effect.map((projection) =>
+              projection.subagents.find((task) => task.id === seeded.taskId)!,
+            ),
+          );
+        const afterSequence = yield* orchestrator.getThreadEventSequence(seeded.threadId);
+        const waiter = yield* threads
+          .waitForThread({
+            projectId: seeded.projectId,
+            threadId: seeded.threadId,
+            runId: seeded.run.id,
+            timeoutMs: 600_000,
+          })
+          .pipe(Effect.forkScoped);
+        yield* failRetry(seeded.run, 1, "429", true, transient);
+        yield* orchestrator
+          .streamStoredEventsFrom({
+            threadId: seeded.threadId,
+            afterSequence,
+            eventType: "thread.metadata-updated",
+          })
+          .pipe(
+            Stream.filter(
+              ({ event }) =>
+                event.type === "thread.metadata-updated" &&
+                event.payload.limitRecovery?.runId === seeded.run.id,
+            ),
+            Stream.runHead,
+          );
+        assert.isNull((yield* readParentTask).result);
+        assert.isUndefined(waiter.pollUnsafe());
+
+        yield* TestClock.adjust("1 minute");
+        const resumedAt = yield* DateTime.now;
+        const sweep = {
+          threadId: seeded.threadId,
+          now: resumedAt,
+          autoResume: true,
+          snooze: false,
+        };
+        const [armed] = yield* projections.getLimitRecoveryCandidates(sweep);
+        assert.isDefined(armed);
+        const resume = limitRecoveryCommand(armed!, true, DateTime.toEpochMillis(resumedAt));
+        assert(resume?.type === "message.dispatch");
+        yield* orchestrator.dispatch(resume);
+        const continuation = (yield* orchestrator.getThreadProjection(seeded.threadId)).runs.at(
+          -1,
+        )!;
+        assert.equal(continuation.usageLimitContinuationOfRunId, seeded.run.id);
+        assert.isUndefined(waiter.pollUnsafe());
+
+        if (source === "retry_after") {
+          yield* settings.updateSettings({
+            autoRetry: {
+              enabled: true,
+              triggers: [
+                {
+                  id: "quota-continuation",
+                  name: "Quota continuation",
+                  enabled: true,
+                  message: "Continue",
+                  condition: { kind: "error_message", value: transient.message },
+                },
+              ],
+            },
+          });
+        }
+        const secondReset = DateTime.formatIso(DateTime.add(resumedAt, { minutes: 1 }));
+        const beforeSecond = yield* orchestrator.getThreadEventSequence(seeded.threadId);
+        yield* failRetry(continuation, 2, "429", true, {
+          ...transient,
+          resetAt: secondReset,
+          resetAtSource: source,
+        });
+        if (source === "reset") {
+          yield* orchestrator
+            .streamStoredEventsFrom({
+              threadId: seeded.threadId,
+              afterSequence: beforeSecond,
+              eventType: "thread.metadata-updated",
+            })
+            .pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "thread.metadata-updated" &&
+                  event.payload.limitRecovery?.runId === continuation.id,
+              ),
+              Stream.runHead,
+            );
+          assert.equal((yield* readParentTask).result, null);
+          assert.isTrue(yield* orchestrator.delegatedTaskResultPending(seeded.threadId));
+          assert.isUndefined(waiter.pollUnsafe());
+          return;
+        }
+        const arm = {
+          commandId: CommandId.make("quota-retry-once:duplicate-arm"),
+          threadId: seeded.threadId,
+          limitRecovery: { runId: continuation.id, resetAt: secondReset, autoResume: true },
+        };
+        yield* orchestrator.autoArmLimitRecovery(arm);
+        assert.isEmpty(yield* projections.getLimitRecoveryCandidates(sweep));
+        const result = yield* Fiber.join(waiter);
+        assert.equal(result.run?.id, continuation.id);
+        assert.equal(result.run?.status, "failed");
+        assert.isFalse(result.timedOut);
+        yield* orchestrator.recoverDelegatedTasks;
+        const failedTask = yield* readParentTask;
+        assert.equal(failedTask.status, "failed");
+        assert.equal(failedTask.result, transient.message);
+        assert.notEqual(
+          (yield* orchestrator.getThreadProjection(seeded.threadId)).thread.limitRecovery?.runId,
+          continuation.id,
+        );
+
+        const manualAt = DateTime.add(resumedAt, { minutes: 5 });
+        yield* orchestrator.dispatch({
+          type: "thread.metadata.update",
+          ...arm,
+          commandId: CommandId.make("quota-retry-once:manual-arm"),
+          limitRecovery: { ...arm.limitRecovery, resetAt: DateTime.formatIso(manualAt) },
+        });
+        const [manual] = yield* projections.getLimitRecoveryCandidates({ ...sweep, now: manualAt });
+        const manualResume = limitRecoveryCommand(manual!, true, DateTime.toEpochMillis(manualAt));
+        assert(manualResume?.type === "message.dispatch");
+        yield* TestClock.adjust("5 minutes");
+        yield* orchestrator.dispatch(manualResume);
+        assert.equal(
+          (yield* orchestrator.getThreadProjection(seeded.threadId)).runs.at(-1)
+            ?.usageLimitContinuationOfRunId,
+          continuation.id,
+        );
+      }),
+  );
   it.effect("does not retry a failed result restored from rolled-back history", () =>
     Effect.gen(function* () {
       const seeded = yield* seedRetry("retry-restored-history");

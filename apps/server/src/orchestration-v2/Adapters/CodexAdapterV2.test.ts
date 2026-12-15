@@ -3090,7 +3090,7 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
   const allowanceResetAt = "2033-05-19T07:20:00.000Z";
 
   it.effect.each([
-    { name: "account-unavailable", account: null, expectedClass: "provider_error" as const },
+    { name: "account-unavailable", account: null, expectedClass: "usage_limit" as const },
     {
       name: "exhausted-account",
       account: exhaustedAllowance,
@@ -3175,6 +3175,34 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
       error: {
         message: "You’ve hit your usage limit. Try again at Nov 11th, 2033 3:37 PM.",
         codexErrorInfo: "usageLimitExceeded",
+      },
+      expectedClass: "usage_limit" as const,
+      expectedResetAt: DateTime.formatIso(
+        DateTime.makeZonedUnsafe(
+          { year: 2033, month: 11, day: 11, hour: 15, minute: 38 },
+          { timeZone: DateTime.zoneMakeLocal(), adjustForTimeZone: true },
+        ),
+      ),
+    },
+    {
+      name: "retry-after-only",
+      error: {
+        message: "You’ve hit your usage limit. (retry after 2m)",
+        codexErrorInfo: "usageLimitExceeded",
+      },
+      expectedClass: "usage_limit" as const,
+      retryAfterOnly: true,
+    },
+    {
+      name: "notification-details-reset",
+      notification: {
+        message: "Provider stopped.",
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+        additionalDetails: "Try again at Nov 11th, 2033 3:37 PM.",
+      },
+      error: {
+        message: "Provider stopped. (retry after 180m)",
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
       },
       expectedClass: "usage_limit" as const,
       expectedResetAt: DateTime.formatIso(
@@ -3293,6 +3321,10 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
       if ("expectedCode" in testCase) assert.equal(terminal.failure.code, testCase.expectedCode);
       if ("expectedMessage" in testCase)
         assert.include(terminal.failure.message, testCase.expectedMessage);
+      assert.equal(
+        terminal.failure.resetAtSource,
+        "retryAfterOnly" in testCase ? "retry_after" : undefined,
+      );
       if ("expectedResetAt" in testCase)
         assert.equal(terminal.failure.resetAt, testCase.expectedResetAt);
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),

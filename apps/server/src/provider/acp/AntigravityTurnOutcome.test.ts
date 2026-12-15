@@ -90,9 +90,12 @@ const STATUS_NOT_FOUND_ERROR = Buffer.concat([
 const STATUS_QUOTA_ERROR = Buffer.concat([
   Buffer.from([0x12, 0x6e]),
   Buffer.from(
-    "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s.",
+    "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s. (retry after 1h)",
   ),
 ]);
+const MODEL_COOLDOWN_ERROR = errorPayload(
+  '{"error":{"code":"model_cooldown","message":"All credentials for model gemini-4-neon-high are cooling down via provider antigravity","model":"gemini-4-neon-high","provider":"antigravity","reset_seconds":10631,"reset_time":"2h57m10s"}}',
+);
 // Antigravity 1.5 can attach the quota details only as the HTTP JSON body, pretty-printed or compact.
 const jsonQuotaError = (metadata: Record<string, string>, compact = false) => {
   const response = {
@@ -238,6 +241,30 @@ describe("watchAntigravityPromptOutcome", () => {
           "1970-01-01T00:00:42.000Z",
         );
       }
+      const mixed = yield* turn([
+        [USER_INPUT, input],
+        [
+          ERROR_MESSAGE,
+          errorPayload('{"code":"model_cooldown","retry_after":1800,"reset_seconds":120}'),
+        ],
+      ]);
+      assert.equal(mixed?.failure.resetAt, "1970-01-01T00:02:00.000Z");
+      assert.notEqual(mixed?.failure.resetAtSource, "retry_after");
+      const modelCooldown = yield* turn([
+        [USER_INPUT, input],
+        [ERROR_MESSAGE, MODEL_COOLDOWN_ERROR],
+      ]);
+      assert.equal(modelCooldown?.failure.class, "usage_limit");
+      assert.equal(modelCooldown?.failure.code, "MODEL_COOLDOWN");
+      assert.equal(modelCooldown?.failure.resetAt, "1970-01-01T02:57:11.000Z");
+      const expiredAbsolute = yield* turn([
+        [USER_INPUT, input],
+        [
+          ERROR_MESSAGE,
+          jsonQuotaError({ quotaResetTimeStamp: "1969-12-31T23:59:00Z", quotaResetDelay: "42s" }),
+        ],
+      ]);
+      assert.equal(expiredAbsolute?.failure.resetAt, "1970-01-01T00:00:42.000Z");
       // The earlier error step is outside this turn.
       assert.isUndefined(
         yield* turn(
@@ -261,6 +288,7 @@ describe("watchAntigravityPromptOutcome", () => {
           message: "Resource has been exhausted (e.g. check quota).",
           code: "RESOURCE_EXHAUSTED",
           retryable: true,
+          resetAtSource: "retry_after",
           resetAt: "1970-01-01T00:00:42.000Z",
         }),
       );
@@ -287,8 +315,8 @@ describe("watchAntigravityPromptOutcome", () => {
           retryable: true,
         },
       );
-      // A prompt the watchdog retired keeps an absolute reset time but drops a relative one.
-      assert.deepEqual(
+      // A retired prompt still anchors a relative reset at the check time.
+      assert.isString(
         (yield* turn(
           [
             [USER_INPUT, input],
@@ -297,7 +325,6 @@ describe("watchAntigravityPromptOutcome", () => {
           undefined,
           { retired: true },
         ))?.failure.resetAt,
-        undefined,
       );
       assert.equal(
         (yield* turn(

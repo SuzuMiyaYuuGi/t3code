@@ -1162,7 +1162,9 @@ const make = Effect.gen(function* () {
       getProjectThreadRecords(
         input,
         ["runs"],
-        runIds === undefined ? undefined : { runIds, includeRestartContinuations: true },
+        runIds === undefined
+          ? undefined
+          : { runIds, includeRestartContinuations: true, includeUsageLimitContinuations: true },
       ).pipe(Effect.map(({ runs }) => runs));
     // Send now cancels a queued run and moves its message into the running turn, which then
     // answers for it.
@@ -1219,9 +1221,22 @@ const make = Effect.gen(function* () {
             : found;
       if (current.id === steeredIntoRunId) anchorRun = current;
       targetRunId = current.id;
-      const run = latestRestartContinuation(runs, current);
+      let run = latestRestartContinuation(runs, current);
+      while (run.status === "failed") {
+        const continuation = runs.findLast(
+          (candidate) =>
+            candidate.usageLimitContinuationOfRunId === run.id &&
+            !(candidate.status === "cancelled" && candidate.startedAt === null),
+        );
+        if (continuation === undefined) break;
+        run = latestRestartContinuation(runs, continuation);
+      }
+      const usageLimitPending =
+        run.status === "failed" &&
+        (yield* orchestrator.usageLimitRecoveryPending(run).pipe(Effect.mapError(loadError)));
       const pending =
-        isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run));
+        usageLimitPending ||
+        (isTerminalRunStatus(run.status) && (yield* orchestrator.restartContinuationPending(run)));
       const owesOutput =
         input.untilOutput === true &&
         run.status === "completed" &&
@@ -1349,6 +1364,9 @@ const make = Effect.gen(function* () {
         (
           [
             "run.updated",
+            "thread.metadata-updated",
+            "thread.settled",
+            "thread.archived",
             "thread.deleted",
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
             // What delegated work reads besides runs: tasks and their
@@ -1373,7 +1391,8 @@ const make = Effect.gen(function* () {
             stored.event.type !== "run.updated" ||
             stored.event.payload.id === targetRunId ||
             (input.runId === undefined && stored.event.payload.ordinal < selectedRun.ordinal) ||
-            stored.event.payload.restartContinuationOfRunId !== undefined,
+            stored.event.payload.restartContinuationOfRunId !== undefined ||
+            stored.event.payload.usageLimitContinuationOfRunId !== undefined,
         ),
       ),
       initial.pending

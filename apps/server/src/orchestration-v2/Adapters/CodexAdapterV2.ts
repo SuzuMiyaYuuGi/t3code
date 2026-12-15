@@ -1527,10 +1527,12 @@ function codexUsageLimitError(
   code: string | null,
   errorInfo: CodexErrorInfo | null | undefined,
 ): boolean {
+  const transport429 = codexErrorHttpStatus(errorInfo) === 429;
   return (
     code === "usageLimitExceeded" ||
     code === "rateLimitExceeded" ||
-    codexExhaustionHttpStatus(errorInfo) === 429
+    codexExhaustionHttpStatus(errorInfo) === 429 ||
+    transport429
   );
 }
 
@@ -1582,18 +1584,38 @@ function withCodexManagedFailure(
       };
 }
 
-function failureResetAt(
+function failureResetHint(
   failure: OrchestrationV2ProviderFailure,
   snapshot: CodexRateLimitSnapshot | undefined,
   /** Read the failure text against when Codex reported it; omit to use the snapshot only. */
-  text?: { readonly failedAt: DateTime.Utc; readonly zone: DateTime.TimeZone },
+  text?: {
+    readonly failedAt: DateTime.Utc;
+    readonly zone: DateTime.TimeZone;
+    readonly messages?: ReadonlyArray<string>;
+  },
 ) {
   // Sharing caps have no reset timestamp in the ordinary Codex allowance snapshot.
-  if (classifyCodexManagedError(failure.code)?.usageLimit) return null;
-  return (
-    activeCodexUsageLimit(snapshot, text?.failedAt)?.resetAt ??
-    (text === undefined ? null : codexMessageResetAt(failure.message, text.failedAt, text.zone))
-  );
+  if (classifyCodexManagedError(failure.code)?.usageLimit) return { resetAt: null };
+  const resetAt = activeCodexUsageLimit(snapshot, text?.failedAt)?.resetAt;
+  if (resetAt != null) return { resetAt };
+  let definitive: NonNullable<ReturnType<typeof codexMessageResetAt>> | undefined;
+  let retry: NonNullable<ReturnType<typeof codexMessageResetAt>> | undefined;
+  if (text !== undefined) {
+    for (const message of text.messages ?? [failure.message]) {
+      const hint = codexMessageResetAt(message, text.failedAt, text.zone);
+      if (
+        hint?.resetAtSource === "reset" &&
+        (definitive === undefined || hint.resetAt > definitive.resetAt)
+      )
+        definitive = hint;
+      if (
+        hint?.resetAtSource === "retry_after" &&
+        (retry === undefined || hint.resetAt > retry.resetAt)
+      )
+        retry = hint;
+    }
+  }
+  return definitive ? { resetAt: definitive.resetAt } : (retry ?? { resetAt: null });
 }
 
 interface ActiveCodexTurnContext extends CodexSteerState {
@@ -1610,6 +1632,7 @@ interface ActiveCodexTurnContext extends CodexSteerState {
   latestProviderFailure?: {
     readonly needsQuotaCheck?: boolean;
     readonly nativeMessage: string;
+    readonly nativeDetails?: string;
     readonly nativeCode: string | null;
     readonly errorInfo?: CodexErrorInfo | null;
     readonly failure: OrchestrationV2ProviderFailure;
@@ -5879,12 +5902,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             );
             const snapshot = yield* Ref.get(rateLimitSnapshot);
             for (const item of (yield* Ref.get(limitedTurnItems)).values()) {
-              const resetAt = failureResetAt(item.failure, snapshot);
-              if (resetAt === null || item.failure.resetAt != null) continue;
+              const { resetAt } = failureResetHint(item.failure, snapshot);
+              if (
+                resetAt === null ||
+                (item.failure.resetAt != null && item.failure.resetAtSource !== "retry_after")
+              )
+                continue;
               const updated = {
                 ...item,
                 updatedAt: yield* DateTime.now,
-                failure: { ...item.failure, resetAt },
+                failure: {
+                  ...item.failure,
+                  resetAt,
+                  ...(item.failure.resetAtSource === "retry_after"
+                    ? { resetAtSource: "reset" as const }
+                    : {}),
+                },
               };
               yield* Ref.update(limitedTurnItems, (current) =>
                 new Map(current).set(item.providerThreadId!, updated),
@@ -6220,6 +6253,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             if (!payload.willRetry) {
               context.latestProviderFailure = {
                 nativeMessage: payload.error.message,
+                ...(payload.error.additionalDetails?.trim()
+                  ? { nativeDetails: payload.error.additionalDetails.trim() }
+                  : {}),
                 nativeCode: notificationCode,
                 ...(payload.error.codexErrorInfo === undefined
                   ? {}
@@ -7610,9 +7646,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   failure.class === "usage_limit"
                     ? {
                         ...failure,
-                        resetAt: failureResetAt(failure, yield* Ref.get(rateLimitSnapshot), {
+                        ...failureResetHint(failure, yield* Ref.get(rateLimitSnapshot), {
                           failedAt: input.completedAt,
                           zone: codexZone,
+                          messages: [
+                            input.failureMessage,
+                            input.context.latestProviderFailure?.nativeMessage,
+                            input.context.latestProviderFailure?.nativeDetails,
+                            input.providerRetry?.nativeMessage,
+                            input.providerRetry?.nativeDetails,
+                          ].filter((value): value is string => value !== undefined),
                         }),
                       }
                     : failure,
@@ -7663,7 +7706,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             current = {
               ...event,
               failure: limit
-                ? { ...event.failure, class: "usage_limit", resetAt: limit.resetAt }
+                ? {
+                    ...event.failure,
+                    class: "usage_limit",
+                    resetAt: limit.resetAt ?? event.failure.resetAt ?? null,
+                    ...(limit.resetAt == null ? {} : { resetAtSource: "reset" as const }),
+                  }
                 : makeProviderFailure({
                     class: "provider_error",
                     code: event.failure.code,
@@ -7671,16 +7719,28 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     retryable: false,
                   }),
             };
-          } else if (event.status === "failed" && event.failure.class === "usage_limit") {
-            current = {
-              ...event,
-              failure: {
-                ...event.failure,
-                resetAt:
-                  event.failure.resetAt ??
-                  failureResetAt(event.failure, yield* Ref.get(rateLimitSnapshot)),
-              },
-            };
+          }
+          if (current.status === "failed" && current.failure.class === "usage_limit") {
+            const { failure } = current;
+            const snapshot = yield* Ref.get(rateLimitSnapshot);
+            const failedAt = yield* DateTime.now;
+            if (failure.resetAt == null) {
+              const hint = failureResetHint(failure, snapshot, {
+                failedAt,
+                zone: codexZone,
+                messages: [
+                  failure.message,
+                  context.latestProviderFailure?.nativeMessage,
+                  context.latestProviderFailure?.nativeDetails,
+                ].filter((value): value is string => value !== undefined),
+              });
+              current = { ...current, failure: { ...failure, ...hint } };
+            } else if (failure.resetAtSource === "retry_after") {
+              const resetAt = activeCodexUsageLimit(snapshot, failedAt)?.resetAt;
+              if (resetAt != null) {
+                current = { ...current, failure: { ...failure, resetAt, resetAtSource: "reset" } };
+              }
+            }
           }
           yield* emitProviderEvent(current);
           if (current.status === "failed" && current.failure.class === "usage_limit") {

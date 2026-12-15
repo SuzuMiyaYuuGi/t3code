@@ -55,20 +55,25 @@ const decodeVerificationErrorInfo = Schema.decodeUnknownOption(
   }),
 );
 // Details arrive as a Go map (`reason:QUOTA_EXHAUSTED`) or as the HTTP JSON body (`"reason": "QUOTA_EXHAUSTED"`).
-const QUOTA_EXHAUSTED = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/;
+const QUOTA_EXHAUSTED = /\b(?:reason"?\s*:\s*"?)?QUOTA_EXHAUSTED\b/i;
+const MODEL_COOLDOWN = /\bmodel_cooldown\b/i;
 // Claude rejects a saved thinking block without a valid signature. It sits in the native
 // history, so every later prompt to that session fails the same way.
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
 const RESET_DELAY =
-  /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
+  /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?\s*(?:ns|us|µs|μs|ms|h|m|s)\s*)+)(?=[\s\]",}])/i;
 // google.rpc.RetryInfo, which plain rate limits carry instead of a quota reset.
 const RETRY_DELAY =
-  /\bretryDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
+  /\bretryDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?\s*(?:ns|us|µs|μs|ms|h|m|s)\s*)+)(?=[\s\]",}])/i;
 // Antigravity 1.5 may state the reset only in the message: "... Resets in 4m42s.".
-const RESETS_IN = /\bResets in ((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?!\w|\.\d)/;
+const RESETS_IN = /\bResets in ((?:\d+(?:\.\d+)?\s*(?:ns|us|µs|μs|ms|h|m|s)\s*)+)(?!\w|\.\d)/i;
 const GO_DURATION_PART = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|h|m|s)/g;
+const RESET_FIELD =
+  /\b(reset_seconds|retry_after_seconds|retry_after|reset_time|reset_at|resets_at|resetsAt)"?\s*:\s*(?:"([^"]+)"|(-?\d+(?:\.\d+)?))/gi;
+const COOLDOWN =
+  /\b(reset|retry)\s+after\s+((?:\d+(?:\.\d+)?\s*(?:ns|us|µs|μs|ms|h|m|s)\s*)+)(?!\w|\.\d)/gi;
 const GO_DURATION_UNIT_MS: Record<string, number> = {
   ns: 1e-6,
   us: 1e-3,
@@ -181,18 +186,64 @@ const lastStepAfter =
     };
   };
 
-function resetAtFrom(text: string, now: DateTime.Utc | undefined): string | undefined {
-  // makeProviderFailure drops a timestamp that does not parse, so fall back to the delay.
+function resetHintFrom(text: string, now: DateTime.Utc | undefined) {
+  if (now === undefined) return undefined;
+  const parseTimestamp = (value: string): string | undefined => {
+    const numeric = Number(value);
+    const parsed = Number.isFinite(numeric)
+      ? DateTime.make(numeric > 1e11 ? numeric : numeric * 1000)
+      : DateTime.make(value);
+    return Option.isSome(parsed) && DateTime.isGreaterThan(parsed.value, now)
+      ? DateTime.formatIso(parsed.value)
+      : undefined;
+  };
+  const fromDelay = (value: string | undefined) => {
+    if (value === undefined) return undefined;
+    let delayMs = 0;
+    for (const [, amount, unit] of value
+      .replace(/\s/g, "")
+      .toLowerCase()
+      .matchAll(GO_DURATION_PART)) {
+      delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit!] ?? 0);
+    }
+    return delayMs > 0
+      ? DateTime.formatIso(DateTime.add(now, { milliseconds: delayMs }))
+      : undefined;
+  };
   const timestamp = RESET_TIMESTAMP.exec(text)?.[1];
-  if (timestamp !== undefined && Option.isSome(DateTime.make(timestamp))) return timestamp;
-  const delay =
-    RESET_DELAY.exec(text)?.[1] ?? RETRY_DELAY.exec(text)?.[1] ?? RESETS_IN.exec(text)?.[1];
-  if (delay === undefined || now === undefined) return undefined;
-  let delayMs = 0;
-  for (const [, amount, unit] of delay.matchAll(GO_DURATION_PART)) {
-    delayMs += Number(amount) * (GO_DURATION_UNIT_MS[unit!] ?? 0);
+  const absoluteResetAt = timestamp === undefined ? undefined : parseTimestamp(timestamp);
+  if (absoluteResetAt !== undefined) return { resetAt: absoluteResetAt };
+  let relativeResetAt: string | undefined;
+  let retryAt: string | undefined;
+  for (const [, field, quoted, unquoted] of text.matchAll(RESET_FIELD)) {
+    const key = field?.toLowerCase();
+    const value = quoted ?? unquoted;
+    if (key === undefined || value === undefined) continue;
+    if (key.startsWith("retry_after")) {
+      if (!value.startsWith("-")) {
+        retryAt ??= fromDelay(Number.isFinite(Number(value)) ? `${value}s` : value);
+      }
+    } else if (key === "reset_seconds") {
+      if (Number(value) > 0) relativeResetAt ??= fromDelay(`${value}s`);
+    } else {
+      const resetAt = parseTimestamp(value);
+      if (resetAt !== undefined) return { resetAt };
+      if (key === "reset_time") relativeResetAt ??= fromDelay(value);
+    }
   }
-  return delayMs > 0 ? DateTime.formatIso(DateTime.add(now, { milliseconds: delayMs })) : undefined;
+  for (const [, kind, value] of text.matchAll(COOLDOWN)) {
+    if (kind?.toLowerCase() === "reset") relativeResetAt ??= fromDelay(value);
+    else retryAt ??= fromDelay(value);
+  }
+  const resetAt =
+    relativeResetAt ??
+    fromDelay(RESET_DELAY.exec(text)?.[1]) ??
+    fromDelay(RESETS_IN.exec(text)?.[1]);
+  if (resetAt !== undefined) return { resetAt };
+  retryAt ??= fromDelay(RETRY_DELAY.exec(text)?.[1]);
+  return retryAt === undefined
+    ? undefined
+    : { resetAt: retryAt, resetAtSource: "retry_after" as const };
 }
 
 // Reorders STATUS_ERROR's groups to API_ERROR's: HTTP status, message, status name.
@@ -264,14 +315,14 @@ function turnFailure(
   const apiError = API_ERROR.exec(text) ?? statusError(text);
   const reusable = (failure: OrchestrationV2ProviderFailure) =>
     ({ failure, threadDisposition: "reusable" }) as const;
-  if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) {
+  if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text) || MODEL_COOLDOWN.test(text)) {
     return reusable(
       makeProviderFailure({
         class: "usage_limit",
         message: "You have reached your Antigravity quota for this period.",
-        code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
+        code: apiError?.[3] ?? (MODEL_COOLDOWN.test(text) ? "MODEL_COOLDOWN" : "QUOTA_EXHAUSTED"),
         retryable: true,
-        resetAt: resetAtFrom(text, now) ?? null,
+        ...resetHintFrom(text, now),
       }),
     );
   }
@@ -322,7 +373,11 @@ function turnFailure(
     );
   }
   const [, httpStatus, message, status] = apiError;
-  const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
+  const rateLimited =
+    httpStatus === "429" ||
+    status?.toUpperCase() === "RESOURCE_EXHAUSTED" ||
+    MODEL_COOLDOWN.test(text) ||
+    QUOTA_EXHAUSTED.test(text);
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
   const failure = makeProviderFailure({
@@ -330,7 +385,7 @@ function turnFailure(
     message: message!.trim(),
     code: status ?? null,
     retryable: rateLimited || transientNotFound || Number(httpStatus) >= 500,
-    resetAt: resetAtFrom(text, now) ?? null,
+    ...resetHintFrom(text, now),
   });
   return transientNotFound
     ? { failure, threadDisposition: "reusable", resumeWith: "continue" }
@@ -437,9 +492,11 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
           Effect.orElseSucceed(() => undefined),
         )
       : undefined;
-    // A retired prompt's check runs long after the error, so a relative delay has no anchor.
+    // Retired prompts still need a valid anchor for relative reset hints.
     const retired = options?.retired === true;
-    const now = retired ? undefined : yield* DateTime.now;
+    // Retired checks may happen after the provider error, but a current anchor still
+    // preserves relative reset hints (the server only needs a usable resume time).
+    const now = yield* DateTime.now;
     const failure = turnFailure(result.stopReason, step, now);
     // The reply finished but session/prompt never answered.
     const finished = retired && failure === undefined && step?.plannerFinal === true;
