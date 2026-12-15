@@ -1523,6 +1523,36 @@ function codexErrorHttpStatus(errorInfo: CodexErrorInfo | null | undefined): num
     : null;
 }
 
+function codexLostStatus(errorInfo: CodexErrorInfo | null | undefined, code: string | null) {
+  return (
+    codexTerminalErrorNeedsEvidence(errorInfo, code) ||
+    (code === "responseStreamDisconnected" && codexErrorHttpStatus(errorInfo) === null)
+  );
+}
+
+// A failed response stream may flatten a structured overload to "other".
+// Require an explicit capacity message, not just a 503 or a dropped connection.
+function isCodexCapacityFailure(
+  errorInfo: CodexErrorInfo | null | undefined,
+  message: string | undefined,
+  details?: string,
+): boolean {
+  const code = codexErrorInfoCode(errorInfo);
+  if (code === "serverOverloaded") return true;
+  if (codexErrorHttpStatus(errorInfo) !== 503 && !codexLostStatus(errorInfo, code)) return false;
+
+  return [message, details].some((value) => {
+    if (!value) return false;
+    const detail = value.replace(
+      /^(?:unexpected status 503(?: Service Unavailable)?|stream disconnected before completion):\s*/iu,
+      "",
+    );
+    return /^(?:the |selected )?(?:server|model) is (?:currently )?(?:overloaded|at capacity)\b/iu.test(
+      detail,
+    );
+  });
+}
+
 function codexUsageLimitError(
   code: string | null,
   errorInfo: CodexErrorInfo | null | undefined,
@@ -7609,6 +7639,25 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     );
               const retry = input.providerRetry;
               const notification = input.context.latestProviderFailure;
+              // A final "other" notification can obscure the 429 from the same reconnect.
+              if (
+                codexLostStatus(input.failureErrorInfo, failureCode ?? null) &&
+                input.failureMessage !== undefined
+              ) {
+                const evidence =
+                  notification?.failure.class === "usage_limit" ||
+                  (notification !== undefined &&
+                    !codexLostStatus(notification.errorInfo, notification.nativeCode))
+                    ? notification
+                    : retry;
+                if (
+                  evidence?.failure.class === "usage_limit" &&
+                  (input.failureMessage === evidence.nativeMessage ||
+                    input.failureMessage === evidence.nativeDetails)
+                ) {
+                  failure = { ...evidence.failure, retryable: false };
+                }
+              }
               // Codex 0.164 reports an exhausted stream error as `other` with the same details.
               if (
                 codexTerminalErrorNeedsEvidence(input.failureErrorInfo, failure.code) &&
@@ -8467,10 +8516,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           terminal: Parameters<typeof finalizeCodexTurn>[0],
         ) {
           const context = terminal.context;
-          const code =
-            terminal.failureErrorInfo == null
-              ? context.latestProviderFailure?.nativeCode
-              : codexErrorInfoCode(terminal.failureErrorInfo);
+          const errorInfo = terminal.failureErrorInfo ?? context.latestProviderFailure?.errorInfo;
+          const code = codexErrorInfoCode(errorInfo);
           if (
             terminal.status !== "failed" ||
             context.subagent !== null ||
@@ -8484,7 +8531,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             code === "other" &&
             context.promptPending === false &&
             Option.isSome(decodeLateInterrupt(message));
-          if (code !== "serverOverloaded" && !lateInterrupt) return false;
+          if (
+            !lateInterrupt &&
+            !isCodexCapacityFailure(
+              errorInfo,
+              message,
+              context.latestProviderFailure?.nativeDetails,
+            )
+          )
+            return false;
           const reason = lateInterrupt ? "lateInterrupt" : "capacity";
           const maxAttempts = lateInterrupt ? 1 : CODEX_CAPACITY_MAX_RETRIES;
 
@@ -8498,6 +8553,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const previous = (yield* Ref.get(providerRetries)).get(context.providerTurnId);
               if (
                 attempt > maxAttempts ||
+                (codexLostStatus(errorInfo, code) &&
+                  (context.latestProviderFailure?.failure.class === "usage_limit" ||
+                    previous?.failure.class === "usage_limit")) ||
                 (previous !== undefined && retryRemainingMs(previous, now) <= retryDelayMs) ||
                 (yield* Ref.get(interruptingNativeTurns)).has(terminal.nativeTurnId)
               )

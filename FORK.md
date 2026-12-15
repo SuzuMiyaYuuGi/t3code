@@ -164,11 +164,13 @@ An authenticated Codex app-server probe gives model and skill discovery its rema
 
 The fork's optional discovery behavior composes with upstream startup-work grace and shared app-server retirement. The V2 adapter treats retryable native turn errors as warnings and converts typed non-retryable errors to a failed terminal turn, leaving an available session ready to accept a follow-up. A dead app-server makes the session unavailable.
 
+When Codex reports an overloaded server through HTTP 503 or a failed response stream, T3 continues the same thread under the existing capacity retry limit. It sends no duplicate prompt and keeps the selected model. A generic 503 or dropped stream alone does not trigger continuation. HTTP 429 still follows the usage-limit policy.
+
 **Implementation evidence:** `apps/server/src/provider/CodexProvider.ts`, `CodexProvider.catalog.test.ts`, and `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts` and its tests, `packages/provider-core/src/server/ProviderAdapter.ts`, and `packages/contracts/src/orchestrationV2.ts`.
 
 **Recorded validation:** catalog fixtures replay skills/model RPC errors and a slow startup refresh. Adapter replays cover retryable errors, terminal failures and retirement of an unresponsive shared app-server. An earlier live Codex shim check retained the configured instance after either discovery RPC failed.
 
-**Last updated:** 2026-12-01
+**Last updated:** 2026-12-15
 
 ### DL014 — Loadable checkpoint diffs with a legacy baseline fallback
 
