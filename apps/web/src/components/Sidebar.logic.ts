@@ -153,20 +153,25 @@ export function setFileDragActive(setActive: (active: boolean) => void, active: 
 }
 
 /**
- * A clock that advances exactly when a snooze wake time passes, so a woken
- * thread leaves the shelf on time without a per-second clock.
+ * A clock that advances exactly when a snooze wake or mute end passes, so a woken
+ * thread leaves the shelf and a mute icon clears on time without a per-second clock.
  */
 export function useSnoozeWakeClock(
-  threads: ReadonlyArray<{ readonly snoozedUntil?: string | null | undefined }>,
+  threads: ReadonlyArray<{
+    readonly snoozedUntil?: string | null | undefined;
+    readonly mutedUntil?: string | null | undefined;
+  }>,
 ): number {
   const [clockMs, setClockMs] = React.useState(() => Date.now());
   const wakeTimes: number[] = [];
   let nextWakeAt: number | null = null;
   for (const thread of threads) {
-    const wakeAt = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
-    if (!(wakeAt > clockMs)) continue;
-    wakeTimes.push(wakeAt);
-    if (nextWakeAt === null || wakeAt < nextWakeAt) nextWakeAt = wakeAt;
+    for (const until of [thread.snoozedUntil, thread.mutedUntil]) {
+      const wakeAt = until == null ? Number.NaN : Date.parse(until);
+      if (!(wakeAt > clockMs)) continue;
+      wakeTimes.push(wakeAt);
+      if (nextWakeAt === null || wakeAt < nextWakeAt) nextWakeAt = wakeAt;
+    }
   }
   const woke = useDeadlinePassed(nextWakeAt);
   // Advancing to the latest wake that has passed skips every wake that elapsed

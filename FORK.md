@@ -1086,11 +1086,45 @@ Provider quota parsers now extract reset and retry-after times from CLIProxyAPI 
 
 When a thread hits `usage_limit` with a parsed reset time and `autoResumeLimitedThreads` is enabled, recovery arms before delegated completion delivery so parent threads and watchers (`delegate_task`, `t3_thread_wait`, scheduled tasks, workflows, and remote delegation) wait through the reset and follow `usageLimitContinuationOfRunId` instead of firing premature failure pings. Waiters wake immediately when recovery metadata changes or a thread settles, archives, or deletes; archiving disarms recovery; and archived, settled, or deleted delegated children no longer keep their parents open.
 
-When a reset time cannot be parsed (`failure.resetAt === null`), users can choose a retry time manually from the usage-limit recovery banner on web (presets plus `Custom time…` via `CustomSnoozeDialog`) and mobile / mobile-nitro (`15 min` to `1 day` presets), excluding ChatGPT partner-guideline notices. The server also accepts a manual retry time after a retry-after continuation fails. It dispatches scheduled continuations, preserves active snooze when rescheduling, and clears expired snooze-only schedules.
+Whenever a `usage_limit` error is detected (including ChatGPT notices and runs whose reported provider reset has already passed), users can schedule a retry from the usage-limit recovery banner on web (presets plus `Custom time…` via `CustomSnoozeDialog`) and mobile / mobile-nitro (`15 min` to `1 day` presets), gated consistently on unsettled threads with no pending runtime request. On web, the trigger uses the same `InlineButton` style and action group as `Cancel auto-resume` and `Wake now`, and switches its label to `Reschedule` once a retry is already armed (matching mobile). When a future provider reset exists, choosing a later time snoozes first and arms auto-resume at the provider reset; when the provider reset is absent or has already passed, the chosen time is saved directly as `limitRecovery.resetAt` and honored by candidate selection, continuation validation, and client display.
 
 **Implementation evidence:** `apps/server/src/orchestration-v2/{ProjectionStore,Orchestrator,ThreadManagementService}.ts`, `apps/server/src/orchestration-v2/Adapters/{ClaudeAdapterV2,CodexAdapterV2}.ts`, `apps/server/src/provider/{codexUsageLimits.ts,acp/AntigravityTurnOutcome.ts}`, `packages/client-runtime/src/state/threadExecution.ts`, `apps/web/src/components/{ChatView,CustomSnoozeDialog,LazyRootDialogs,customSnoozeDialogStore}.tsx` (`.ts`), `apps/web/src/components/chat/UsageLimitRecoveryBanner.tsx`, `apps/mobile/src/features/threads/UsageLimitRecoveryCard.tsx`, `apps/mobile-nitro/src/features/thread/UsageLimitRecoveryCard.tsx`, regenerated and localized `apps/{web,mobile}/src/i18n/translations/*.json`, and focused tests.
 
-**Recorded validation:** Focused server tests pass (400 tests across `runtimeLayer.test.ts`, `DelegatedCompletionDelivery.test.ts`, `ClaudeAdapterV2.test.ts`, `CodexAdapterV2.test.ts`, `codexUsageLimits.test.ts`, `AntigravityTurnOutcome.test.ts`), focused client tests pass (1,698 tests across `threadExecution.test.ts`, `UsageLimitRecoveryCard.test.tsx`, `reactCompilerCoverage.test.ts`), and repo-wide `vp run check` (9,042 files), `vp run lint:mobile`, and `vp run i18n:check` pass. (`ProjectionStore.test.ts` retains two pre-existing `statement.stat is not a function` failures unrelated to this change.)
+**Recorded validation:** Focused server and client tests pass (including `threadExecution.test.ts` and `Orchestrator.control-reads.test.ts`), `vp run lint:mobile`, `vp run i18n:check`, and repo-wide `vp run check` pass.
+
+**Last updated:** 2026-12-15
+
+### DL081 — Thread muting, scheduled messages, and recent thread-view switching
+
+Threads can be muted with the same duration options as snooze (configured presets, `Indefinitely`, and `Custom…` via `CustomSnoozeDialog`) from the sidebar menu, thread header menu, and command palette. Muting persists `mutedUntil` and `mutedAt` on the V2 thread projection (`thread.mute` / `thread.unmute`), suppresses non-error, non-approval, and non-question notifications, sounds, screen-reader announcements, and mobile push completions (checked against both current time and completion timestamp, and retained across unmute), and renders a `VolumeOffIcon` before status/age across all sidebar row layouts plus an unmute status line in the thread view. Muting does not affect snooze, settled state, or agent observers (`t3_thread_read`, `t3_thread_wait`, parent completion wakes).
+
+Messages can be scheduled for a future time or duration by holding `Ctrl+Shift` (`Cmd+Shift` on macOS), which swaps the send button to a clock icon whether the thread is idle or running and opens `ScheduleMessageDialog` with the user's concrete snooze presets, custom date/time or duration picker, and a `Steer` / `Queue` delivery toggle defaulting to `Steer`. Scheduled messages persist in `orchestration_v2_scheduled_messages` (fork migration `017_ScheduledMessages.ts`) with idempotent `clientRequestId` support, uploaded attachment claiming and context remapping, atomic SQL dispatch claims (`pending` → `dispatching`), startup recovery of interrupted dispatches, and a `ScheduledMessagesBar` above the composer for viewing, sending now, or cancelling pending and failed entries.
+
+`Ctrl+Tab` (`thread.recentNext`) and `Ctrl+Shift+Tab` (`thread.recentPrevious`) cycle through an MRU stack of recent thread views where all panes of a split-view group count as one view. Releasing `Ctrl` commits the landed view to the top of the stack, and each step revalidates surviving threads and split-group membership.
+
+**Implementation evidence:** `packages/contracts/src/{scheduledMessage,orchestrationV2,orchestrationV2ShellWire,rpc,keybindings,baseSchemas,clientRpcPermissions}.ts`, `packages/shared/src/keybindings.ts`, `packages/client-runtime/src/state/{models,orchestrationV2Projection,threadSettled,threadCommands,scheduledMessages,server}.ts`, `packages/client-runtime/src/operations/commands.ts`, `apps/server/src/persistence/{ForkMigrations.ts,Migrations/017_ScheduledMessages.ts}`, `apps/server/src/scheduledMessages/ScheduledMessageService.ts`, `apps/server/src/orchestration-v2/{Orchestrator,ProjectionStore,ShellStream,runtimeLayer}.ts`, `apps/server/src/relay/AgentAwarenessRelay.ts`, `apps/server/src/ws.ts`, `apps/web/src/{recentThreadViewsStore,keybindings}.ts`, `apps/web/src/routes/_chat.tsx`, `apps/web/src/components/{ThreadNotificationCoordinator,BackgroundThreadAnnouncer,Sidebar,CustomSnoozeDialog,CommandPaletteThreadActions}.tsx`, `apps/web/src/components/sidebar/SidebarThreadRow.tsx`, `apps/web/src/components/chat/{ComposerPrimaryActions,ChatComposer,ScheduleMessageDialog,ScheduledMessagesBar,useThreadLifecycle}.tsx`, `apps/web/src/components/settings/KeybindingsSettings.logic.ts`, and focused tests.
+
+**Recorded validation:** Focused server, client-runtime, and web tests pass (`ScheduledMessageService.test.ts`, `ws.test.ts`, `AgentAwarenessRelay.test.ts`, `ThreadNotificationCoordinator.logic.test.ts`, `recentThreadViewsStore.test.ts`, `ForkMigrations.test.ts`, `RpcAuthorization.test.ts`), live isolated web verification confirmed `Ctrl+Tab` switching, `Ctrl+Shift` send-icon swap, `ScheduleMessageDialog`, `ScheduledMessagesBar`, thread muting, and the sidebar `VolumeOffIcon` across layouts with zero page errors, and `vp run i18n:check`, `vp run lint:mobile`, and repo-wide `vp run check` pass.
+
+**Last updated:** 2026-12-15
+
+### DL082 — Expected long-running storage measurement spans
+
+Walking worktrees for `server.getStorageUsage` routinely exceeds the 1-second slow-span diagnostics threshold. `TraceDiagnostics` excludes `ws.rpc.server.getStorageUsage`, `StorageUsage.measure`, and `StorageUsage.sharedMeasure` from `slowSpanCount` and `slowestSpans` so normal storage checks do not trigger slow-span warnings.
+
+**Implementation evidence:** `apps/server/src/diagnostics/TraceDiagnostics.ts` and `TraceDiagnostics.test.ts`.
+
+**Recorded validation:** `vp test run apps/server/src/diagnostics/TraceDiagnostics.test.ts` (3 tests) and repo-wide `vp run check` pass.
+
+**Last updated:** 2026-12-15
+
+### DL083 — Antigravity provider automatic ACP installation
+
+When an Antigravity provider instance (machine-wide or project-enabled) is enabled, configured with credentials for its selected auth method, has no custom `binaryPath` override, and finishes probing as uninstalled (`installed: false` after initial check completes), the server automatically triggers `ProviderInstallation.start` in the background. Attempts are deduplicated per instance and configuration fingerprint so failed installs do not retry in a loop until configuration or enablement changes.
+
+**Implementation evidence:** `apps/server/src/provider/AntigravityAutoInstall.ts`, `apps/server/src/provider/AntigravityAutoInstall.test.ts`, and `apps/server/src/server.ts`.
+
+**Recorded validation:** `vp test run apps/server/src/provider/AntigravityAutoInstall.test.ts` and repo-wide `vp run check` pass.
 
 **Last updated:** 2026-12-15
 

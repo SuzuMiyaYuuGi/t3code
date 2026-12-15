@@ -20,6 +20,9 @@ export type ThreadActionMenuId =
   | "snooze"
   | `snooze:${string}`
   | "unsnooze"
+  | "mute"
+  | `mute:${string}`
+  | "unmute"
   | GroupMenuId
   | "rename"
   | "regenerate-title"
@@ -120,6 +123,8 @@ export interface ThreadActionMenuState {
   readonly autoSettleEnabled: boolean;
   readonly isSnoozed: boolean;
   readonly canSnoozeNow: boolean;
+  /** Mute quiets completion alerts and offers the snooze durations; servers with snooze have it. */
+  readonly isMuted?: boolean;
   readonly isRegeneratingTitle: boolean;
   /** Archive rejects attached providers, so disable it while running. */
   readonly isRunning: boolean;
@@ -195,7 +200,10 @@ export function isThreadTriageAction(action: string): boolean {
     action === "unsettle" ||
     action === "snooze" ||
     action === "unsnooze" ||
-    action.startsWith("snooze:")
+    action.startsWith("snooze:") ||
+    action === "mute" ||
+    action === "unmute" ||
+    action.startsWith("mute:")
   );
 }
 
@@ -267,18 +275,20 @@ function withShortcutDetails(
   });
 }
 
+/** Snooze and mute offer the same durations. */
 function snoozeChildren(
   presets: ReadonlyArray<SnoozePreset>,
   resolve: MessageResolver,
+  prefix: "snooze" | "mute" = "snooze",
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
   return [
     ...presets.map((preset) => ({
-      id: `snooze:${preset.id}` as const,
+      id: `${prefix}:${preset.id}` as const,
       label: preset.label,
       detail: preset.whenLabel,
     })),
     {
-      id: "snooze:custom" as const,
+      id: `${prefix}:custom` as const,
       label: resolve(msg("Custom…")),
       separatorBefore: presets.length > 0,
     },
@@ -390,6 +400,16 @@ export function buildSidebarThreadMenuItems(
                 label: resolve(msg({ context: "verb, snooze the thread" })`Snooze`),
                 disabled: !state.canSnoozeNow,
                 children: snoozeChildren(state.snoozePresets, resolve),
+              },
+          state.isMuted
+            ? {
+                id: "unmute" as const,
+                label: resolve(msg({ context: "verb, unmute the thread's notifications" })`Unmute`),
+              }
+            : {
+                id: "mute" as const,
+                label: resolve(msg({ context: "verb, mute the thread's notifications" })`Mute`),
+                children: snoozeChildren(state.snoozePresets, resolve, "mute"),
               },
         ]
       : []),
@@ -591,6 +611,14 @@ export function buildThreadActionMenuItems(
                 icon: "clock",
                 disabled: !state.canSnoozeNow,
                 children: snoozeChildren(state.snoozePresets, resolve),
+              },
+          state.isMuted
+            ? { id: "unmute" as const, label: resolve(msg("Unmute thread")), icon: "volume-2" }
+            : {
+                id: "mute" as const,
+                label: resolve(msg("Mute thread")),
+                icon: "volume-off",
+                children: snoozeChildren(state.snoozePresets, resolve, "mute"),
               },
         ]
       : []),

@@ -347,6 +347,16 @@ export function useThreadActions() {
     { reportFailure: false },
     threadTriagePermitted,
   );
+  const muteThreadMutation = useOrchestrationCommand(
+    threadEnvironment.mute,
+    { reportFailure: false },
+    threadTriagePermitted,
+  );
+  const unmuteThreadMutation = useOrchestrationCommand(
+    threadEnvironment.unmute,
+    { reportFailure: false },
+    threadTriagePermitted,
+  );
   const markThreadUnread = useMarkThreadUnread();
   const createProjectFromThread = useAtomCommand(projectEnvironment.createFromThread, {
     reportFailure: false,
@@ -1146,6 +1156,18 @@ export function useThreadActions() {
     return result;
   };
 
+  // Mute changes only this thread's alerts, so it needs no undo: Unmute sits in the same menus.
+  const muteThread = (target: ScopedThreadRef, mutedUntil: string) =>
+    muteThreadMutation({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, mutedUntil },
+    });
+  const unmuteThread = (target: ScopedThreadRef) =>
+    unmuteThreadMutation({
+      environmentId: target.environmentId,
+      input: { threadId: target.threadId, reason: "user" },
+    });
+
   const runUndoPlan = (target: ScopedThreadRef, plan: ThreadUndo.ThreadUndoPlan) => {
     let cancelledOnDevice = false;
     return ThreadUndo.executeThreadUndo(
@@ -1221,6 +1243,8 @@ export function useThreadActions() {
     unsettleThread,
     snoozeThread,
     unsnoozeThread,
+    muteThread,
+    unmuteThread,
     pinThread,
     unpinThread,
     confirmAndUnpinThread,

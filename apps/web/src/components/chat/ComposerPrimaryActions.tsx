@@ -10,6 +10,7 @@ import { msg, useGT, useMessages } from "gt-react";
 import {
   CheckIcon,
   ChevronLeftIcon,
+  ClockIcon,
   Minimize2Icon,
   PlayIcon,
   CornerUpRightIcon,
@@ -288,15 +289,16 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     : undefined;
   const environmentIdentificationMode = useEnvironmentIdentificationMode();
   const shortcutModifiers = useShortcutModifierState();
+  const primaryModifierHeld = isMacPlatform(navigator.platform)
+    ? shortcutModifiers.metaKey
+    : shortcutModifiers.ctrlKey;
   const isQueuing =
     !isEditingQueuedMessage &&
     resolveComposerDispatchMode({
       running: isRunning,
       activeTurnDefault: followUpBehavior,
       canSteer,
-      alternateModifier: isMacPlatform(navigator.platform)
-        ? shortcutModifiers.metaKey
-        : shortcutModifiers.ctrlKey,
+      alternateModifier: primaryModifierHeld,
     }) === "queue";
   const alternateAction = alternateComposerDispatchAction(followUpBehavior);
   const isSendDisabled = !canOperateThread || sendDisabledReason !== null;
@@ -403,6 +405,9 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
   }
 
   const showResume = canResume && !hasSendableContent && !isEditingQueuedMessage;
+  // Ctrl/Cmd+Shift turns the send button into "schedule", idle or running.
+  const isScheduling =
+    !showResume && !isEditingQueuedMessage && primaryModifierHeld && shortcutModifiers.shiftKey;
 
   const compactTokens =
     compactBeforeSendTokens !== null && !showResume && !isEditingQueuedMessage
@@ -414,13 +419,15 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
     ? gt`Resume thread`
     : isEditingQueuedMessage
       ? gt`Update queued message`
-      : compactsBeforeSend
-        ? gt`Compact and send`
-        : isQueuing
-          ? gt`Queue message`
-          : isRunning
-            ? gt`Steer message`
-            : gt`Submit message`;
+      : isScheduling
+        ? gt`Schedule message`
+        : compactsBeforeSend
+          ? gt`Compact and send`
+          : isQueuing
+            ? gt`Queue message`
+            : isRunning
+              ? gt`Steer message`
+              : gt`Submit message`;
   const submitStatus = isEnvironmentUnavailable
     ? gt`Environment disconnected`
     : isSendHeld
@@ -444,11 +451,13 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         : gt`Click to queue, ${{ modifier }}-click to steer`;
   const submitTooltip =
     submitStatus ??
-    (compactsBeforeSend
-      ? gt`Summarize ${{ tokens: compactTokens }} tokens of history, then send`
-      : isRunning && !isEditingQueuedMessage && canSteer
-        ? dispatchTooltip
-        : submitLabel);
+    (isScheduling
+      ? submitLabel
+      : compactsBeforeSend
+        ? gt`Summarize ${{ tokens: compactTokens }} tokens of history, then send`
+        : isRunning && !isEditingQueuedMessage && canSteer
+          ? dispatchTooltip
+          : submitLabel);
 
   const isBusyOrHeld = isSendBusy || isSendHeld;
   const sendButton = (
@@ -489,6 +498,8 @@ export const ComposerPrimaryActions = memo(function ComposerPrimaryActions({
         <PlayIcon className="size-4 fill-current" aria-hidden="true" />
       ) : isEditingQueuedMessage ? (
         <CheckIcon className="size-4" aria-hidden="true" />
+      ) : isScheduling ? (
+        <ClockIcon className="size-4" aria-hidden="true" />
       ) : isRunning && isQueuing ? (
         <ListPlusIcon className="size-4" aria-hidden="true" />
       ) : isRunning ? (

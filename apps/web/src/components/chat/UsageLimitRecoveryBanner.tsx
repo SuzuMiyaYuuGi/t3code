@@ -86,27 +86,22 @@ function limitRecoveryScheduleState(
     ...props,
     nowMs: props.resetPassed && armedAt !== null ? Date.parse(armedAt) : undefined,
   });
-  // OpenAI's partner guidelines fix the ChatGPT notice's actions; workspace admins own that limit.
-  const chatGptLimit =
-    props.errorCode === CHATGPT_USAGE_LIMIT_CODE ||
-    props.errorCode === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   // The server refuses recovery changes while a request is pending.
   const canManualSchedule = !props.settled && !props.requestPending;
   const canSchedule =
     canManualSchedule && resetAt !== null && Date.parse(resetAt) > Date.parse(props.stoppedAt);
-  const resumes =
-    canSchedule &&
+  const scheduled =
     props.recovery?.runId === props.runId &&
     props.recovery.resetAt === resetAt &&
     props.recovery.autoResume;
+  const resumes = canSchedule && scheduled;
   const displayAt =
     resumes && resetAt && props.snoozedUntil && Date.parse(props.snoozedUntil) > Date.parse(resetAt)
       ? props.snoozedUntil
       : resetAt;
-  // A provider reset that already passed leaves nothing to schedule against.
-  const canScheduleRetry =
-    props.resetAt === null ? canManualSchedule && !chatGptLimit : canSchedule;
-  return { resetAt, canSchedule, canScheduleRetry, resumes, displayAt };
+  // A rate limit always offers a manual retry, even without a usable provider reset.
+  const canScheduleRetry = canManualSchedule;
+  return { resetAt, canSchedule, canScheduleRetry, scheduled, resumes, displayAt };
 }
 
 export function useUsageLimitRecoveryBannerItem(
@@ -128,7 +123,7 @@ function usageLimitRecoveryBannerItem(
   resolve: MessageResolver = m,
 ): ComposerBannerStackItem {
   const { runId, errorCode, timestampFormat } = props;
-  const { resetAt, canSchedule, canScheduleRetry, resumes, displayAt } =
+  const { resetAt, canSchedule, canScheduleRetry, scheduled, resumes, displayAt } =
     limitRecoveryScheduleState(props);
   const resetAtMs = parseEpochMs(resetAt);
   const displayAtMs = parseEpochMs(displayAt);
@@ -148,6 +143,7 @@ function usageLimitRecoveryBannerItem(
     canScheduleRetry && props.onScheduleRetry ? (
       <ScheduleRetryAction
         onScheduleRetry={props.onScheduleRetry}
+        scheduled={scheduled}
         keepSnooze={
           limitRecoveryOwnsSnooze({
             runId,
@@ -158,6 +154,13 @@ function usageLimitRecoveryBannerItem(
         }
         retryPresets={props.retryPresets ?? []}
       />
+    ) : null;
+  const actions =
+    recoveryActions !== null || scheduleAction !== null ? (
+      <span className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
+        {recoveryActions}
+        {scheduleAction}
+      </span>
     ) : null;
   const resumesUpcoming = resumes && !displayPassed;
   const shownAt = resumesUpcoming ? displayAt : resetAt;
@@ -185,12 +188,7 @@ function usageLimitRecoveryBannerItem(
       icon: <GaugeIcon />,
       title: resolve(msg("Usage limit reached")),
       description: resetDescription,
-      actions: (
-        <>
-          {recoveryActions}
-          {scheduleAction}
-        </>
-      ),
+      actions,
     };
   }
   // OpenAI's partner guidelines specify this ChatGPT notice and its actions.
@@ -207,8 +205,7 @@ function usageLimitRecoveryBannerItem(
       : resetDescription,
     actions: (
       <>
-        {recoveryActions}
-        {scheduleAction}
+        {actions}
         {workspaceLimit ? (
           <Button size="xs" variant="ghost" onClick={copyAdminRequest}>
             <T>Copy request for admin</T>
@@ -272,7 +269,7 @@ function RecoveryActions({
   }
   // Inline errors would widen the actions column and crush the title.
   return (
-    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 px-1">
+    <>
       <InlineButton touchTarget="padded" disabled={pending} onClick={() => void toggle("resume")}>
         {pending
           ? gt`Saving...`
@@ -295,15 +292,19 @@ function RecoveryActions({
               ? gt`Snooze until retry`
               : gt`Snooze until reset`}
       </InlineButton>
-    </span>
+    </>
   );
 }
 
 function ScheduleRetryAction({
   retryPresets,
   onScheduleRetry,
+  scheduled,
   keepSnooze,
-}: Required<Pick<RecoveryProps, "retryPresets" | "onScheduleRetry">> & { keepSnooze: boolean }) {
+}: Required<Pick<RecoveryProps, "retryPresets" | "onScheduleRetry">> & {
+  keepSnooze: boolean;
+  scheduled: boolean;
+}) {
   const gt = useGT();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
@@ -324,8 +325,8 @@ function ScheduleRetryAction({
   const concretePresets = retryPresets.filter((preset) => !isIndefiniteSnooze(preset.snoozedUntil));
   return (
     <Menu open={open} onOpenChange={setOpen}>
-      <MenuTrigger render={<Button size="xs" variant="ghost" disabled={pending} />}>
-        {pending ? gt`Scheduling…` : gt`Schedule retry`}
+      <MenuTrigger render={<InlineButton touchTarget="padded" disabled={pending} />}>
+        {pending ? gt`Scheduling…` : scheduled ? gt`Reschedule` : gt`Schedule retry`}
       </MenuTrigger>
       <MenuPopup aria-label={gt`Schedule retry`} side="top" align="end">
         <MenuGroup>

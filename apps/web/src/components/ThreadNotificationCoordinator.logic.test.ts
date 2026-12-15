@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import {
   createThreadNotificationGate,
   isSnoozedForNotification,
+  isMutedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -26,8 +27,9 @@ const woke = (at: number): ThreadNotificationObservation => ({
   ...completed(at),
   backgroundWake: true,
 });
-const visible = { archived: false, quiet: false, snoozed: false };
+const visible = { archived: false, quiet: false, snoozed: false, muted: false };
 const snoozed = { ...visible, snoozed: true };
+const muted = { ...visible, muted: true };
 
 function fakeTimers(): Disposable {
   vi.useFakeTimers();
@@ -46,6 +48,17 @@ function harness() {
 }
 
 describe("createThreadNotificationGate", () => {
+  it("suppresses a delayed completion from inside the mute window", () => {
+    const { observe, notify } = harness();
+    const thread = { mutedAt: "2026-01-01T00:00:00Z", mutedUntil: "2026-01-01T01:00:00Z" };
+    const at = Date.parse("2026-01-01T00:30:00Z");
+    observe(working);
+    observe(completed(at), {
+      ...visible,
+      muted: isMutedForNotification(thread, at, Date.parse("2026-01-01T02:00:00Z")),
+    });
+    expect(notify).not.toHaveBeenCalled();
+  });
   it("skips a completion seen while snoozed, but still notifies attention", () => {
     const { notify, observe } = harness();
     observe(working);
@@ -54,6 +67,35 @@ describe("createThreadNotificationGate", () => {
     expect(notify).not.toHaveBeenCalled();
     observe({ ...working, attention: "run-2:approval" }, snoozed);
     expect(notify.mock.calls).toEqual([["thread", "input"]]);
+  });
+
+  // Sound, toasts, and OS notifications all come from this one notify, so muting it mutes them all.
+  it("skips a muted completion, but still notifies failures, approvals, and questions", () => {
+    const { notify, observe } = harness();
+    observe(working, muted);
+    observe(completed(1), muted);
+    observe({ ...completed(1) });
+    expect(notify).not.toHaveBeenCalled();
+    observe({ ...working, attention: "run-2:failed" }, muted);
+    observe({ ...working, attention: "run-3:limited" }, muted);
+    observe({ ...working, attention: "approval:req-1", requestId: "req-1" }, muted);
+    observe({ ...working, attention: "input:req-2", requestId: "req-2" }, muted);
+    expect(notify.mock.calls).toEqual([
+      ["thread", "input"],
+      ["thread", "input"],
+      ["thread", "input"],
+      ["thread", "input"],
+    ]);
+  });
+
+  it("drops a muted background-wake completion waiting out its grace", () => {
+    using _timers = fakeTimers();
+    const { notify, observe } = harness();
+    observe(waking);
+    observe(woke(1));
+    observe(woke(1), muted);
+    vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
+    expect(notify).not.toHaveBeenCalled();
   });
 
   it("notifies a completion immediately and only once", () => {

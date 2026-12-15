@@ -40,6 +40,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import {
   createThreadNotificationGate,
+  isMutedForNotification,
   isSnoozedForNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
@@ -370,6 +371,7 @@ export function startThreadNotifications(
         quiet:
           state.raw.latestRunStopRequested === true || !inProjectScope(environmentId, state.thread),
         snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
+        muted: isMutedForNotification(state.thread, state.completedAt, now),
       });
     }
   };

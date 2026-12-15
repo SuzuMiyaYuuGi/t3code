@@ -23,6 +23,8 @@ import {
   SquareArrowOutUpRightIcon,
   TimerIcon,
   Trash2Icon,
+  Volume2Icon,
+  VolumeOffIcon,
 } from "lucide-react";
 
 import { useThreadActionMenu } from "../hooks/useThreadActionMenu";
@@ -56,6 +58,8 @@ const ICONS: Record<string, LucideIcon> = {
   "square-arrow-out-up-right": SquareArrowOutUpRightIcon,
   timer: TimerIcon,
   trash: Trash2Icon,
+  "volume-2": Volume2Icon,
+  "volume-off": VolumeOffIcon,
 };
 
 // The palette has its own rows for these, and no inline title editor for rename.
@@ -67,6 +71,8 @@ const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
 
 const SEARCH_TERMS: Partial<Record<ThreadActionMenuId, ReadonlyArray<string>>> = {
   popout: ["popout", "pop out", "detach", "window", "new window", "main window"],
+  mute: ["mute", "silence", "quiet", "notifications", "sound"],
+  unmute: ["unmute", "notifications", "sound"],
 };
 
 /** The open thread's menu actions (settle, pin, snooze, archive...) as palette rows. */

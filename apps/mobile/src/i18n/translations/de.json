@@ -4306,6 +4306,7 @@
   "0f85bd956bec463c": "Bis zum Wiederholen zurückstellen",
   "ed41217140d59b44": "Bis zur Zurücksetzung zurückstellen",
   "c3b9fd40eef8142f": "Zeiten ausblenden",
+  "98d20fc35db64719": "Reschedule",
   "b20c3b25a9724e41": "Wiederholung planen",
   "d168aa43f84324d6": "Projekt und Basisbranch prüfen",
   "246f4ced8ab2303e": "Basis-Branch fetchen",
@@ -8647,6 +8648,8 @@
   "8d962e28492f3fd6": [["minutes"], " Min."],
   "410d2dafa1c24692": [["hours"], " Std."],
   "82e06f1c9780e8ed": [["days"], " T."],
+  "0bde64ac434578b5": "Muted indefinitely",
+  "8e25ecc64cbd8d41": ["Muted · ", ["remaining"], " left"],
   "758efd84eae21704": [
     [
       "kind",

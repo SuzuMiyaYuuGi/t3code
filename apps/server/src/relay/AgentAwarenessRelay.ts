@@ -101,6 +101,8 @@ function shouldPublishAgentAwarenessEvent(
     case "thread.guest-share-updated":
     case "thread.snoozed":
     case "thread.unsnoozed":
+    case "thread.muted":
+    case "thread.unmuted":
     case "thread.auto-settle-set":
     case "thread.pinned":
     case "thread.unpinned":
@@ -344,6 +346,7 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
   readonly state: RelayAgentActivityState | null;
   /** The child request behind the state's wait, when the parent isn't waiting itself. */
   readonly subagentWait: SubagentRequestAwareness | null;
+  readonly mutedCompletion: boolean;
   readonly reason: "snapshot" | "thread-not-found" | "project-not-found";
 } {
   if (Option.isNone(input.thread)) {
@@ -351,6 +354,7 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
       projectId: null,
       state: null,
       subagentWait: null,
+      mutedCompletion: false,
       reason: "thread-not-found",
     };
   }
@@ -359,6 +363,7 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
       projectId: input.thread.value.projectId,
       state: null,
       subagentWait: null,
+      mutedCompletion: false,
       reason: "project-not-found",
     };
   }
@@ -376,10 +381,12 @@ function resolveAgentAwarenessRelayPublishSnapshot(input: {
     state?.phase !== projectThreadAwarenessV2(awarenessInput)?.phase;
   return {
     projectId: input.thread.value.projectId,
-    state: snoozedCompletion(input.thread.value, state)
-      ? null
-      : sanitizeRelayAgentActivityState(state),
+    state:
+      snoozedCompletion(input.thread.value, state) || mutedCompletion(input.thread.value, state)
+        ? null
+        : sanitizeRelayAgentActivityState(state),
     subagentWait: childDrivesWait ? input.pendingSubagentRequest : null,
+    mutedCompletion: mutedCompletion(input.thread.value, state),
     reason: "snapshot",
   };
 }
@@ -395,6 +402,20 @@ function snoozedCompletion(
     return false;
   }
   return isSnoozed(thread, completedAt);
+}
+
+/** A mute quiets only completions; failures and waits for the user still reach the user. */
+function mutedCompletion(
+  thread: AgentAwarenessThread,
+  state: { readonly phase: string } | null,
+): boolean {
+  if (state?.phase !== "completed" || thread.latestRunCompletedAt == null) return false;
+  if (thread.mutedUntil == null || thread.mutedAt == null) return false;
+  const completedAt = DateTime.toEpochMillis(thread.latestRunCompletedAt);
+  return (
+    completedAt >= DateTime.toEpochMillis(thread.mutedAt) &&
+    completedAt < DateTime.toEpochMillis(thread.mutedUntil)
+  );
 }
 
 function terminalWorkSinceStart(thread: AgentAwarenessThread, startedAt: number): boolean {
@@ -446,6 +467,7 @@ export const make = Effect.gen(function* () {
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
   const publishedStateByThreadRef = yield* Ref.make(new Map<ThreadId, string>());
+  const mutedCompletionByThread = new Map<ThreadId, string>();
   // Threads last published as starting or running, the only ones the heartbeat renews. True once
   // the sweep owes one a re-publish, and until that publish succeeds, so a failed one is retried.
   const heartbeatDueByWorkingThread = new Map<ThreadId, boolean>();
@@ -658,12 +680,25 @@ export const make = Effect.gen(function* () {
     const project = Option.isSome(thread)
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
-    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
+    const projected = resolveAgentAwarenessRelayPublishSnapshot({
       environmentId,
       thread,
       project,
       pendingSubagentRequest: yield* currentSubagentRequestFor(threadId),
     });
+    const completionKey =
+      Option.isSome(thread) && thread.value.latestRunCompletedAt != null
+        ? `${thread.value.latestRunId ?? ""}:${DateTime.toEpochMillis(thread.value.latestRunCompletedAt)}`
+        : null;
+    if (projected.mutedCompletion && completionKey !== null) {
+      mutedCompletionByThread.set(threadId, completionKey);
+    }
+    const snapshot =
+      projected.state?.phase === "completed" &&
+      completionKey !== null &&
+      mutedCompletionByThread.get(threadId) === completionKey
+        ? { ...projected, state: null }
+        : projected;
     const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (

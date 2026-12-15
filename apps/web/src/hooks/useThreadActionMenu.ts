@@ -14,7 +14,11 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { canSnooze, effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import {
+  canSnooze,
+  effectiveMuted,
+  effectiveSnoozed,
+} from "@t3tools/client-runtime/state/thread-settled";
 import {
   AuthOrchestrationOperateScope,
   type ScopedThreadRef,
@@ -104,6 +108,8 @@ export function useThreadActionMenu(input: {
     unsettleThread,
     snoozeThread,
     unsnoozeThread,
+    muteThread,
+    unmuteThread,
     pinThread,
     confirmAndUnpinThread,
     setThreadAutoSettle,
@@ -170,6 +176,7 @@ export function useThreadActionMenu(input: {
       autoSettleEnabled: thread.autoSettleDisabledAt == null,
       isSnoozed: supports.snooze && effectiveSnoozed(thread, { now: now.toISOString() }),
       canSnoozeNow: canSnooze(thread, { now: now.toISOString() }),
+      isMuted: effectiveMuted(thread, now.getTime()),
       isRegeneratingTitle,
       isRunning: !threadRuntimeCanArchive(thread.runtime),
       hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
@@ -214,6 +221,23 @@ export function useThreadActionMenu(input: {
         const result = await snoozeThread(threadRef, preset.snoozedUntil);
         if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
           failureToast(m(msg("Failed to snooze thread")), squashAtomCommandFailure(result));
+        }
+        return;
+      }
+      if (action.startsWith("mute:")) {
+        const preset =
+          action === "mute:custom"
+            ? await requestCustomSnooze("mute")
+            : pickSnoozePreset(
+                snoozePresets,
+                action.slice("mute:".length),
+                timestampFormat,
+                threadRef.environmentId,
+              );
+        if (!preset) return;
+        const result = await muteThread(threadRef, preset.snoozedUntil);
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          failureToast(m(msg("Failed to mute thread")), squashAtomCommandFailure(result));
         }
         return;
       }
@@ -295,6 +319,9 @@ export function useThreadActionMenu(input: {
           return;
         case "unsnooze":
           await reportFailure(m(msg("Failed to wake thread")), () => unsnoozeThread(threadRef));
+          return;
+        case "unmute":
+          await reportFailure(m(msg("Failed to unmute thread")), () => unmuteThread(threadRef));
           return;
         case "pin":
           await reportFailure(m(msg("Failed to pin thread")), () => pinThread(threadRef));

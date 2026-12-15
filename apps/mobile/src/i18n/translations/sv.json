@@ -4291,6 +4291,7 @@
   "0f85bd956bec463c": "Snooza till nytt försök",
   "ed41217140d59b44": "Snooza till återställning",
   "c3b9fd40eef8142f": "Dölj tider för nytt försök",
+  "98d20fc35db64719": "Reschedule",
   "b20c3b25a9724e41": "Schemalägg nytt försök",
   "d168aa43f84324d6": "Kontrollera projekt och basgren",
   "246f4ced8ab2303e": "Hämta basgren",
@@ -8546,6 +8547,8 @@
   "8d962e28492f3fd6": [["minutes"], " min"],
   "410d2dafa1c24692": [["hours"], " h"],
   "82e06f1c9780e8ed": [["days"], " d"],
+  "0bde64ac434578b5": "Muted indefinitely",
+  "8e25ecc64cbd8d41": ["Muted · ", ["remaining"], " left"],
   "758efd84eae21704": [
     [
       "kind",

@@ -66,7 +66,8 @@ export function UsageLimitRecoveryCard(props: {
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
-  const canManualSchedule = thread.settledOverride !== "settled" && manualRetry && !chatGptLimit;
+  const canManualSchedule =
+    thread.settledOverride !== "settled" && !thread.source.pendingRuntimeRequest;
   const canSchedule =
     thread.settledOverride !== "settled" &&
     resetAt !== null &&
@@ -110,16 +111,32 @@ export function UsageLimitRecoveryCard(props: {
     if (!runId) return;
     setPending(true);
     setError(null);
+    const chosen = new Date(Date.now() + delayMinutes * 60_000).toISOString();
+    const futureReset = providerResetAt !== null && Date.parse(providerResetAt) > Date.now();
+    if (futureReset) {
+      const result = await runAtomCommand(appAtomRegistry, threadEnvironment.snooze, {
+        environmentId,
+        input: { threadId: thread.id, snoozedUntil: chosen },
+      });
+      if (result._tag === "Failure") {
+        setPending(false);
+        setError(
+          errorDisplayMessage(squashAtomCommandFailure(result), mNow) ??
+            mNow(msg("Could not schedule retry.")),
+        );
+        return;
+      }
+    }
     const result = await runAtomCommand(appAtomRegistry, threadEnvironment.updateMetadata, {
       environmentId,
       input: {
         threadId: thread.id,
         limitRecovery: {
           runId,
-          resetAt: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
+          resetAt: futureReset ? providerResetAt : chosen,
           autoResume: true,
           // An active recovery snooze moves to the new time rather than waking the thread early.
-          ...(snoozed ? { snooze: true } : {}),
+          ...(!futureReset && snoozed ? { snooze: true } : {}),
         },
       },
     });
@@ -290,7 +307,13 @@ export function UsageLimitRecoveryCard(props: {
             ) : null}
             {canManualSchedule ? (
               <RecoveryAction
-                label={retryOptionsOpen ? m(msg("Hide retry times")) : m(msg("Schedule retry"))}
+                label={
+                  retryOptionsOpen
+                    ? m(msg("Hide retry times"))
+                    : scheduled
+                      ? m(msg("Reschedule"))
+                      : m(msg("Schedule retry"))
+                }
                 disabled={pending}
                 onPress={() => setRetryOptionsOpen(!retryOptionsOpen)}
               />

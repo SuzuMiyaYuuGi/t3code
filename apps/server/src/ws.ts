@@ -164,6 +164,8 @@ import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts"
 import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
+import * as ScheduledMessages from "./scheduledMessages/ScheduledMessageService.ts";
+import * as AttachmentClaims from "./orchestration-v2/AttachmentClaims.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
@@ -222,6 +224,7 @@ import {
   threadStreamEventItem,
 } from "./orchestration-v2/WireProjection.ts";
 import { dedupeSnapshotBodies } from "@t3tools/shared/orchestrationV2DedupedBodies";
+import { remapComposerContextAttachments } from "@t3tools/shared/composerContextReferences";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
@@ -2118,6 +2121,7 @@ export const layerWsRpc = (
       const threadViewers = yield* ThreadViewers.ThreadViewers;
       const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+      const scheduledMessages = yield* ScheduledMessages.ScheduledMessageService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
       // The service's messages are built from its own attributes, so they are safe to send.
@@ -3284,6 +3288,60 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.threadScheduledMessagesList]: (input) =>
+          scheduledMessages.list(input.threadId).pipe(Effect.map((messages) => ({ messages }))),
+        // Claim uploads now: the stale-upload sweep would delete them before a later send.
+        // A retry finds its first request before claiming, since that already moved the uploads.
+        [WS_METHODS.threadScheduledMessagesSchedule]: Effect.fn(
+          "ws.threadScheduledMessages.schedule",
+        )(function* (input) {
+          if (input.clientRequestId !== undefined) {
+            const existing = yield* scheduledMessages.findRequest(
+              input.threadId,
+              input.clientRequestId,
+            );
+            if (existing !== null) return { message: existing };
+          }
+          const claimed = yield* AttachmentClaims.claimPendingAttachments({
+            threadId: input.threadId,
+            attachments: input.attachments ?? [],
+          }).pipe(
+            Effect.provide(intakeContext),
+            Effect.mapError(
+              (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+            ),
+          );
+          const message = yield* scheduledMessages
+            .schedule({
+              ...input,
+              attachments: claimed.attachments,
+              ...(input.context === undefined
+                ? {}
+                : {
+                    context: remapComposerContextAttachments(
+                      input.context,
+                      input.attachments ?? [],
+                      claimed.attachments,
+                    ),
+                  }),
+            })
+            .pipe(
+              Effect.tapError(() =>
+                AttachmentClaims.releaseClaimedAttachments(claimed.claimedPaths).pipe(
+                  Effect.provide(intakeContext),
+                ),
+              ),
+            );
+          return { message };
+        }),
+        [WS_METHODS.threadScheduledMessagesCancel]: (input) =>
+          scheduledMessages
+            .cancel(input.threadId, input.scheduledMessageId)
+            .pipe(Effect.map((cancelled) => ({ cancelled }))),
+        [WS_METHODS.threadScheduledMessagesSendNow]: (input) =>
+          scheduledMessages
+            .sendNow(input.threadId, input.scheduledMessageId)
+            .pipe(Effect.map((dispatched) => ({ dispatched }))),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

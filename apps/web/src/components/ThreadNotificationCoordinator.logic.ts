@@ -1,7 +1,21 @@
 import {
   effectiveSnoozed,
+  effectiveMuted,
   type ThreadSnoozeShell,
 } from "@t3tools/client-runtime/state/thread-settled";
+
+export function isMutedForNotification(
+  thread: { readonly mutedAt?: string | null; readonly mutedUntil?: string | null },
+  completedAt: number | null,
+  now: number,
+): boolean {
+  if (effectiveMuted(thread, now)) return true;
+  return (
+    completedAt !== null &&
+    (thread.mutedAt == null || completedAt >= Date.parse(thread.mutedAt)) &&
+    effectiveMuted(thread, completedAt)
+  );
+}
 
 export type ThreadNotificationKind = "input" | "completion";
 
@@ -84,17 +98,23 @@ export function createThreadNotificationGate<Key>(
       key: Key,
       prior: ThreadNotificationObservation | undefined,
       next: ThreadNotificationObservation,
-      options: { readonly archived: boolean; readonly quiet: boolean; readonly snoozed: boolean },
+      options: {
+        readonly archived: boolean;
+        readonly quiet: boolean;
+        readonly snoozed: boolean;
+        /** Muted threads still alert for failures, approvals, and questions; only completions go quiet. */
+        readonly muted: boolean;
+      },
     ): void {
       // The grace survives updates that keep the wake's completion; anything else cancels it.
       const pending = releases.get(key);
-      const silenced = options.archived || options.quiet || options.snoozed;
+      const silenced = options.archived || options.quiet || options.snoozed || options.muted;
       if (pending?.at === next.completedAt && !silenced) {
         if (pending.timer === undefined) release(key, pending.at);
         return;
       }
       cancel(key);
-      // The first sighting, archived or snoozed threads, and stopped or silent runs never notify completion.
+      // The first sighting, archived, snoozed, or muted threads, and stopped or silent runs never notify completion.
       if (!prior || silenced) skip(key, next.completedAt);
       const fresh = attend(key, prior, next);
       if (!prior || options.archived) return;

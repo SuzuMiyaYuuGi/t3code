@@ -819,6 +819,57 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  it.effect.each(["completed", "failed"] as const)(
+    "a muted thread publishes a %s run only when it is not a completion",
+    (status) =>
+      Effect.gen(function* () {
+        const { relay, currentShell, publications } = yield* makeTestRelay();
+        const muted = {
+          mutedAt: DateTime.makeUnsafe("2026-09-04T11:00:00.000Z"),
+          mutedUntil: DateTime.makeUnsafe("2026-09-04T13:00:00.000Z"),
+        };
+        yield* Ref.set(currentShell, shell(muted));
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(
+          currentShell,
+          shell({ ...muted, status, latestRunCompletedAt: DateTime.makeUnsafe(NOW) }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        const phases = publications.map((publication) => publication.state?.phase ?? null);
+        assert.equal(phases[0], "running");
+        assert.equal(phases.includes(status), status === "failed");
+      }),
+  );
+
+  it.effect("does not republish a completion suppressed before unmute", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      const muted = {
+        mutedAt: DateTime.makeUnsafe("2026-09-04T11:00:00.000Z"),
+        mutedUntil: DateTime.makeUnsafe("2026-09-04T13:00:00.000Z"),
+      };
+      yield* Ref.set(currentShell, shell(muted));
+      yield* relay.publishThread(THREAD_ID);
+      const completed = shell({
+        ...muted,
+        status: "completed",
+        latestRunId: RunId.make("muted-run"),
+        latestRunCompletedAt: DateTime.makeUnsafe(NOW),
+      });
+      yield* Ref.set(currentShell, completed);
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      yield* Ref.set(currentShell, { ...completed, mutedAt: null, mutedUntil: null });
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.isFalse(publications.some((publication) => publication.state?.phase === "completed"));
+    }),
+  );
+
   it.effect("still publishes a completion when the thread settles during the hold", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();

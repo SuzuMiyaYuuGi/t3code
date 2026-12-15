@@ -35,6 +35,7 @@ export function UsageLimitRecoveryCard({
 }) {
   const gt = useGT();
   const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata);
+  const snoozeThread = useAtomCommand(threadEnvironment.snooze);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const runId = thread.latestRun?.runId;
@@ -54,7 +55,8 @@ export function UsageLimitRecoveryCard({
   // OpenAI's partner guidelines specify the ChatGPT notice and its action.
   const workspaceLimit = code === CHATGPT_WORKSPACE_USAGE_LIMIT_CODE;
   const chatGptLimit = workspaceLimit || code === CHATGPT_USAGE_LIMIT_CODE;
-  const canManualSchedule = thread.settledOverride !== "settled" && manualRetry && !chatGptLimit;
+  const canManualSchedule =
+    thread.settledOverride !== "settled" && !thread.source.pendingRuntimeRequest;
   const [retryOptionsOpen, setRetryOptionsOpen] = useState(false);
   const canSchedule =
     thread.settledOverride !== "settled" &&
@@ -112,16 +114,31 @@ export function UsageLimitRecoveryCard({
     if (!runId) return;
     setPending(true);
     setError(null);
+    const chosen = new Date(Date.now() + delayMinutes * 60_000).toISOString();
+    const futureReset = providerResetAt !== null && Date.parse(providerResetAt) > Date.now();
+    if (futureReset) {
+      const result = await snoozeThread({
+        environmentId,
+        input: { threadId: thread.id, snoozedUntil: chosen },
+      });
+      if (AsyncResult.isFailure(result)) {
+        setPending(false);
+        setError(
+          errorDisplayMessage(squashAtomCommandFailure(result), m) ?? gt`Could not schedule retry.`,
+        );
+        return;
+      }
+    }
     const result = await updateMetadata({
       environmentId,
       input: {
         threadId: thread.id,
         limitRecovery: {
           runId,
-          resetAt: new Date(Date.now() + delayMinutes * 60_000).toISOString(),
+          resetAt: futureReset ? providerResetAt : chosen,
           autoResume: true,
           // An active recovery snooze moves to the new time rather than waking the thread early.
-          ...(snoozed ? { snooze: true } : {}),
+          ...(!futureReset && snoozed ? { snooze: true } : {}),
         },
       },
     });
@@ -275,7 +292,13 @@ export function UsageLimitRecoveryCard({
             ) : null}
             {canManualSchedule ? (
               <RecoveryAction
-                label={retryOptionsOpen ? gt`Hide retry times` : gt`Schedule retry`}
+                label={
+                  retryOptionsOpen
+                    ? gt`Hide retry times`
+                    : scheduled
+                      ? gt`Reschedule`
+                      : gt`Schedule retry`
+                }
                 disabled={pending}
                 onPress={() => setRetryOptionsOpen(!retryOptionsOpen)}
               />

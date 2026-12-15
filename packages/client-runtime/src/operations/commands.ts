@@ -146,6 +146,14 @@ export interface UnsnoozeThreadInput extends ThreadCommandInput {
   readonly reason: "user";
 }
 
+export interface MuteThreadInput extends ThreadCommandInput {
+  readonly mutedUntil: string;
+}
+
+export interface UnmuteThreadInput extends ThreadCommandInput {
+  readonly reason: "user";
+}
+
 export interface VisitThreadInput extends ThreadCommandInput {
   readonly visitedAt: string;
   /** Counts toward search frecency; `searchQuery` is the palette query that picked it. */
@@ -763,6 +771,28 @@ export const unsnoozeThread = Effect.fn("EnvironmentCommands.unsnoozeThread")(fu
 ) {
   return yield* dispatch({
     type: "thread.unsnooze",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    reason: input.reason,
+  });
+});
+
+export const muteThread = Effect.fn("EnvironmentCommands.muteThread")(function* (
+  input: MuteThreadInput,
+) {
+  return yield* dispatch({
+    type: "thread.mute",
+    commandId: yield* allocateCommandId(input),
+    threadId: input.threadId,
+    mutedUntil: input.mutedUntil,
+  });
+});
+
+export const unmuteThread = Effect.fn("EnvironmentCommands.unmuteThread")(function* (
+  input: UnmuteThreadInput,
+) {
+  return yield* dispatch({
+    type: "thread.unmute",
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     reason: input.reason,

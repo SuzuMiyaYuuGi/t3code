@@ -7,7 +7,7 @@ import type {
   ServerTraceDiagnosticsSpanOccurrence,
   ServerTraceDiagnosticsSpanSummary,
 } from "@t3tools/contracts";
-import { WsRpcGroup } from "@t3tools/contracts";
+import { WsRpcGroup, WS_METHODS } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -69,6 +69,14 @@ const STREAMING_RPC_METHODS: ReadonlySet<string> = new Set(
     .filter((rpc) => RpcSchema.isStreamSchema(rpc.successSchema))
     .map((rpc) => rpc._tag),
 );
+
+const EXPECTED_LONG_RUNNING_RPC_METHODS: ReadonlySet<string> = new Set([
+  WS_METHODS.serverGetStorageUsage,
+]);
+const EXPECTED_LONG_RUNNING_SPAN_NAMES = new Set<string>([
+  "StorageUsage.measure",
+  "StorageUsage.sharedMeasure",
+]);
 
 export function toRotatedTracePaths(
   traceFilePath: string,
@@ -273,10 +281,14 @@ export function makeTraceDiagnosticsAggregator(
     spansByName.set(name, spanSummary);
 
     const spanItem = { name, durationMs, endedAt, traceId, spanId };
+    const rpcMethod = toStringValue(attributes["rpc.method"]) ?? "";
     // A subscription's span lasts until the client unsubscribes, so its duration is not latency.
-    const isClosedSubscription =
-      isInterrupted && STREAMING_RPC_METHODS.has(toStringValue(attributes["rpc.method"]) ?? "");
-    if (!isClosedSubscription) {
+    const isClosedSubscription = isInterrupted && STREAMING_RPC_METHODS.has(rpcMethod);
+    // Storage measurement walks every worktree, so its duration is expected to be long.
+    const isExpectedLongRunning =
+      EXPECTED_LONG_RUNNING_RPC_METHODS.has(rpcMethod) ||
+      EXPECTED_LONG_RUNNING_SPAN_NAMES.has(name);
+    if (!isClosedSubscription && !isExpectedLongRunning) {
       if (durationMs >= slowSpanThresholdMs) {
         slowSpanCount += 1;
       }

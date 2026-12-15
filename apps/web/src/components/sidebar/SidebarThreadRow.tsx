@@ -63,6 +63,7 @@ import {
   Undo2Icon,
   UnplugIcon,
   UserRoundIcon,
+  VolumeOffIcon,
   XIcon,
 } from "lucide-react";
 import {
@@ -845,6 +846,8 @@ type SidebarThreadRowProps = {
   dragOverPinned: boolean;
   sweepAction: SidebarSweepAction | null;
   snoozeWakeLabelText: string | null;
+  /** "Muted · 1h left" while the thread's notifications are muted. */
+  mutedLabel?: string | null;
   wokeAt: string | null;
   isActive: boolean;
   isDisplayedInSplitView: boolean;
@@ -1641,6 +1644,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         {runningSubagents}
       </SharedTooltipTrigger>
     ) : null;
+  const mutedIconNode = props.mutedLabel ? (
+    <SharedTooltipTrigger
+      render={<span className="inline-flex shrink-0 items-center text-muted-foreground" />}
+      label={props.mutedLabel}
+    >
+      <VolumeOffIcon aria-label={props.mutedLabel} role="img" className="size-3.5" />
+    </SharedTooltipTrigger>
+  ) : null;
   // The status takes the time's place, wherever the layout puts the time.
   const statusNode = pendingSync ? (
     <PendingSyncLabel />
@@ -1768,7 +1779,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       case "time":
         return (
           // Inline, the status shrinks last rather than spilling, and its icon matches the line's text.
-          <span className="min-w-0 shrink-[0.01] truncate text-secondary-label text-xs tabular-nums [&_svg]:size-3.5">
+          <span className="inline-flex min-w-0 shrink-[0.01] items-center gap-1 truncate text-secondary-label text-xs tabular-nums [&_svg]:size-3.5">
+            {mutedIconNode}
             {statusNode ?? activityTime}
           </span>
         );
@@ -2035,12 +2047,23 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                 <T>Regenerating title</T>
               </span>
             ) : null}
+            {props.mutedLabel && !isLifted ? (
+              <SharedTooltipTrigger
+                render={
+                  <span className="ml-auto flex shrink-0 items-center text-muted-foreground" />
+                }
+                label={props.mutedLabel}
+              >
+                <VolumeOffIcon aria-label={props.mutedLabel} role="img" className="size-3" />
+              </SharedTooltipTrigger>
+            ) : null}
             {isLifted ? (
               dragDestination
             ) : (
               <span
                 className={cn(
-                  "relative ml-auto flex h-6 shrink-0 items-center justify-end",
+                  "relative flex h-6 shrink-0 items-center justify-end",
+                  props.mutedLabel ? "ml-1" : "ml-auto",
                   !outline && "min-w-8",
                   props.sweepAction !== null && "hidden",
                   jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
@@ -2316,9 +2339,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                             // under the pointer.
                             snoozeMenuOpen && "absolute right-0 opacity-0",
                           ),
-                    "flex items-center self-center justify-self-end tabular-nums text-secondary-label",
+                    "flex items-center gap-1.5 self-center justify-self-end tabular-nums text-secondary-label",
                   )}
                 >
+                  {mutedIconNode}
                   {statusInSlot && statusNode !== null ? (
                     statusNode
                   ) : timeInStatusSlot ? (

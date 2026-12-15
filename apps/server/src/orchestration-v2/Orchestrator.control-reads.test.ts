@@ -649,6 +649,142 @@ it.effect("mark unread leaves a future snooze untouched", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("mute stores its window without touching snooze, and unmute clears it", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const { threadId, snoozedUntil } = yield* completeAndSnoozeThread("mute-window", 60);
+    const before = yield* projections.getThread(threadId);
+    const past = yield* orchestrator
+      .dispatch({
+        type: "thread.mute",
+        commandId: CommandId.make("mute-past"),
+        threadId,
+        mutedUntil: DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { minutes: 1 })),
+      })
+      .pipe(Effect.flip);
+    assert.equal(past._tag, "OrchestratorDispatchError");
+
+    const mutedUntil = "9999-12-31T23:59:59.999Z";
+    yield* orchestrator.dispatch({
+      type: "thread.mute",
+      commandId: CommandId.make("mute-indefinitely"),
+      threadId,
+      mutedUntil,
+    });
+    const muted = yield* projections.getThread(threadId);
+    assert.equal(muted.mutedUntil && DateTime.formatIso(muted.mutedUntil), mutedUntil);
+    assert.isNotNull(muted.mutedAt);
+    assert.deepEqual(muted.snoozedUntil, snoozedUntil);
+    assert.deepEqual(muted.updatedAt, before.updatedAt);
+    assert.equal(
+      (yield* projections.getThreadShell(threadId))?.mutedUntil?.pipe(DateTime.formatIso),
+      mutedUntil,
+    );
+
+    yield* orchestrator.dispatch({
+      type: "thread.unmute",
+      commandId: CommandId.make("unmute"),
+      threadId,
+      reason: "user",
+    });
+    const unmuted = yield* projections.getThread(threadId);
+    assert.isNull(unmuted.mutedUntil);
+    assert.isNull(unmuted.mutedAt);
+    assert.deepEqual(unmuted.snoozedUntil, snoozedUntil);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a usage limit whose reported reset has passed accepts a custom reset", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const events = yield* EventSink.EventSinkV2;
+    const threadId = ThreadId.make("thread:passed-reset");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-passed-reset"),
+      threadId,
+      projectId: ProjectId.make("project:passed-reset"),
+      title: "Limited",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("message-passed-reset"),
+      threadId,
+      messageId: MessageId.make("message-passed-reset"),
+      text: "Work on this.",
+      attachments: [],
+      dispatchMode: { type: "defer_start" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const run = (yield* orchestrator.getThreadProjection(threadId)).runs[0]!;
+    const now = yield* DateTime.now;
+    yield* events.write({
+      commandId: CommandId.make("failure-passed-reset"),
+      events: [
+        {
+          id: EventId.make("run-passed-reset"),
+          type: "run.updated",
+          threadId,
+          occurredAt: now,
+          payload: { ...run, status: "failed", completedAt: now },
+        },
+        {
+          id: EventId.make("error-passed-reset"),
+          type: "turn-item.updated",
+          threadId,
+          occurredAt: now,
+          payload: {
+            id: TurnItemId.make("error-passed-reset"),
+            type: "error",
+            threadId,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            providerThreadId: null,
+            providerTurnId: null,
+            nativeItemRef: null,
+            parentItemId: null,
+            ordinal: 2,
+            status: "failed",
+            title: "Usage limit reached",
+            startedAt: now,
+            completedAt: now,
+            updatedAt: now,
+            failure: {
+              class: "usage_limit",
+              message: "Plan limit reached.",
+              code: "usageLimitExceeded",
+              retryable: null,
+              resetAt: DateTime.formatIso(DateTime.add(now, { minutes: 1 })),
+            },
+          },
+        },
+      ],
+    });
+    yield* TestClock.adjust("2 minutes");
+    const resetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 5 }));
+    yield* orchestrator.dispatch({
+      type: "thread.metadata.update",
+      commandId: CommandId.make("reschedule-passed-reset"),
+      threadId,
+      limitRecovery: { runId: run.id, resetAt, autoResume: true },
+    });
+    assert.deepInclude((yield* orchestrator.getThreadProjection(threadId)).thread.limitRecovery, {
+      runId: run.id,
+      resetAt,
+      autoResume: true,
+    });
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect(
   "dispatches metadata, queue resume and request controls without hydrating unrelated history",
   () =>

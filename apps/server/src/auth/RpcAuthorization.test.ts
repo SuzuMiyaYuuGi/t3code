@@ -45,6 +45,19 @@ describe("RPC authorization scopes", () => {
     expect(new Set(Object.keys(RPC_REQUIRED_SCOPES))).toEqual(new Set(WsRpcGroup.requests.keys()));
   });
 
+  it("requires thread read for listing scheduled messages and operate for changes", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.threadScheduledMessagesList)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    for (const method of [
+      WS_METHODS.threadScheduledMessagesSchedule,
+      WS_METHODS.threadScheduledMessagesCancel,
+      WS_METHODS.threadScheduledMessagesSendNow,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+  });
+
   it("keeps webhook delivery logs, which hold request bodies, behind operate scope", () => {
     for (const method of [
       WS_METHODS.scheduledTasksListWebhookDeliveries,

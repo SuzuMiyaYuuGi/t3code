@@ -694,7 +694,18 @@ export function limitRecoveryResetAt(input: {
   readonly nowMs?: number | undefined;
 }): string | null {
   const { runId, resetAt, recovery, nowMs } = input;
-  if (resetAt != null) return resetAt;
+  if (resetAt != null) {
+    if (
+      nowMs !== undefined &&
+      Date.parse(resetAt) <= nowMs &&
+      recovery != null &&
+      recovery.runId === runId &&
+      recovery.autoResume &&
+      Date.parse(recovery.resetAt) > Date.parse(resetAt)
+    )
+      return recovery.resetAt;
+    return resetAt;
+  }
   if (runId == null || recovery?.runId !== runId) return null;
   if (recovery.autoResume) return recovery.resetAt;
   if (recovery.snooze !== true) return null;

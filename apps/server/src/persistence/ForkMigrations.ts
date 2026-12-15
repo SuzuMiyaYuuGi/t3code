@@ -12,6 +12,7 @@ import CheckpointCaptureProviderMetadata from "./Migrations/038_CheckpointCaptur
 import ManagementApiKeys from "./Migrations/050_ManagementApiKeys.ts";
 import AutoResumeJobs from "./Migrations/051_AutoResumeJobs.ts";
 import ProjectionThreadMessageSuggestions from "./Migrations/062_ProjectionThreadMessageSuggestions.ts";
+import ScheduledMessages from "./Migrations/017_ScheduledMessages.ts";
 import RollingPairingSessions from "./Migrations/ForkRollingPairingSessions.ts";
 
 const noOp = Effect.void;
@@ -123,6 +124,7 @@ export const forkMigrationEntries = [
   [14, "ReconcileUpstream47History", noOp],
   [15, "ReconcileBranchPullRequestHistory", noOp],
   [16, "RollingPairingSessions", RollingPairingSessions],
+  [17, "ScheduledMessages", ScheduledMessages],
 ] as const;
 
 export const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);

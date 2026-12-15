@@ -78,7 +78,9 @@ import {
   resolveLocalFilePath,
 } from "./folderDrop";
 import { splitTransferredFiles } from "./workspaceFileDrop";
-import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
+import { createModelSelection, normalizeModelSlug, trimMessageText } from "@t3tools/shared/model";
+import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import {
   lazy,
@@ -173,6 +175,9 @@ import {
 import { readResizeImageAttachments } from "../../hooks/useResizeImageAttachments";
 import { prepareImageForAttachment } from "../../lib/imageCompression";
 import {
+  awaitAttachmentUploads,
+  getUploadedAttachments,
+  refreshExpiredAttachmentUploads,
   releaseAttachmentUpload,
   releaseDraftAttachment,
   retryAttachmentUpload,
@@ -228,6 +233,7 @@ import {
 } from "~/lib/composerContextReferences";
 import {
   attachmentContextRecord,
+  buildMessageContext,
   copyableAttachmentContextRecord,
   previewAnnotationContextId,
   previewAnnotationContextRecord,
@@ -363,6 +369,12 @@ import {
   useComposerAttachmentIntake,
 } from "./useComposerAttachmentIntake";
 import { isQueuedFileAttachment, isQueuedImageAttachment } from "./queuedMessageEdit";
+import { composerDraftContentChanged } from "./composerSend.logic";
+import { ScheduleMessageDialog, type ScheduleMessageChoice } from "./ScheduleMessageDialog";
+import { ScheduledMessagesBar } from "./ScheduledMessagesBar";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { formatUpcomingTimestamp } from "../../timestampFormat";
 import {
   cancelHeldComposerSend,
   countPreparingComposerImages,
@@ -2949,10 +2961,133 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       );
     },
   });
+  const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
+  const [isSchedulingMessage, setIsSchedulingMessage] = useState(false);
+  const scheduleMessage = useAtomCommand(serverEnvironment.scheduleMessage);
+  // A retry of the same draft and choice reuses its request id, so the server schedules it once.
+  const scheduleRequestRef = useRef<{
+    readonly draft: NonNullable<ReturnType<typeof getComposerDraft>>;
+    readonly choice: ScheduleMessageChoice;
+    readonly clientRequestId: string;
+  } | null>(null);
+  const openScheduleDialog = () => {
+    if (!hasMessageToSend || isEditingQueuedMessage || activePendingProgress) return;
+    if (routeKind === "draft" || activeThreadId === null) {
+      toastManager.add({
+        type: "info",
+        title: gt`Send the first message before scheduling.`,
+        description: gt`Scheduled messages go to an existing thread.`,
+      });
+      return;
+    }
+    setScheduleDialogOpen(true);
+  };
+  const confirmScheduleMessage = async (choice: ScheduleMessageChoice) => {
+    if (activeThreadId === null) return;
+    const threadId = activeThreadId;
+    const target = composerDraftTarget;
+    const draftBefore = getComposerDraft(target);
+    if (draftBefore === null) return;
+    const previousRequest = scheduleRequestRef.current;
+    const clientRequestId =
+      previousRequest !== null &&
+      previousRequest.choice.sendAt === choice.sendAt &&
+      previousRequest.choice.deliveryMode === choice.deliveryMode &&
+      !composerDraftContentChanged(previousRequest.draft, draftBefore)
+        ? previousRequest.clientRequestId
+        : randomUUID();
+    scheduleRequestRef.current = { draft: draftBefore, choice, clientRequestId };
+    setIsSchedulingMessage(true);
+    try {
+      const newAttachments = [...draftBefore.images, ...draftBefore.files];
+      // Inline image bytes do not survive the RPC, so images upload like files do.
+      let attachments: ContractChatAttachment[] = [];
+      if (newAttachments.length > 0) {
+        if (!supportsAttachmentUploads) {
+          throw new Error(m(msg("This environment does not accept file attachments.")));
+        }
+        for (const attachment of newAttachments)
+          startAttachmentUpload({ environmentId, image: attachment, draftTarget: target });
+        await awaitAttachmentUploads(newAttachments.map((attachment) => attachment.id));
+        await refreshExpiredAttachmentUploads({
+          environmentId,
+          images: newAttachments,
+          draftTarget: target,
+        });
+        const uploaded = getUploadedAttachments({ environmentId, images: newAttachments });
+        if (uploaded === null)
+          throw new Error(m(msg("Retry or remove failed uploads before sending.")));
+        attachments = uploaded;
+      }
+      const context = buildMessageContext({
+        terminalContexts: draftBefore.terminalContexts.filter(
+          (terminalContext) => terminalContext.text.trim().length > 0,
+        ),
+        reviewComments: draftBefore.reviewComments,
+        previewAnnotations: draftBefore.previewAnnotations,
+        threadContexts: draftBefore.threadContexts,
+        environmentContexts: draftBefore.environmentContexts,
+        replyTo: draftBefore.replyTo ?? null,
+        attachments: newAttachments.map((attachment, index) => ({
+          attachment,
+          attachmentId: attachments[index]?.id ?? attachment.id,
+        })),
+      });
+      const result = await scheduleMessage({
+        environmentId,
+        input: {
+          threadId,
+          sendAt: choice.sendAt,
+          deliveryMode: choice.deliveryMode,
+          text: restoreAttachmentOnlyBootstrapPrompt(
+            trimMessageText(draftBefore.prompt),
+            attachments.length > 0,
+          ),
+          attachments,
+          ...(context ? { context } : {}),
+          modelSelection: selectedModelSelection,
+          clientRequestId,
+        },
+      });
+      if (result._tag === "Failure") return;
+      scheduleRequestRef.current = null;
+      setScheduleDialogOpen(false);
+      // A draft edited while uploading is a new message; keep it.
+      if (!composerDraftContentChanged(draftBefore, getComposerDraft(target))) {
+        useComposerDraftStore.getState().clearComposerContent(target);
+        if (
+          composerTargetKey(committedComposerDraftTargetRef.current) === composerTargetKey(target)
+        ) {
+          promptRef.current = "";
+          setComposerCursor(0);
+          resetComposerTrigger(null);
+        }
+      }
+      toastManager.add({
+        type: "success",
+        title: gt`Message scheduled`,
+        description: gt`Sends ${{ when: formatUpcomingTimestamp(choice.sendAt, settings.timestampFormat) }}.`,
+      });
+    } catch (error) {
+      toastManager.add({
+        type: "error",
+        title: gt`Couldn't schedule the message`,
+        description: thrownErrorMessage(error, m) ?? gt`Try again.`,
+      });
+    } finally {
+      setIsSchedulingMessage(false);
+    }
+  };
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
+    const primaryModifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+    // Ctrl/Cmd+Shift-click schedules; Mod+Shift+Enter already steers or sends-and-next.
+    if (primaryModifier && event.shiftKey && !isEditingQueuedMessage && !showResumeAction) {
+      openScheduleDialog();
+      return;
+    }
     const running = phase === "running" || phase === "connecting";
-    const alternateModifier = isMacPlatform(navigator.platform) ? event.metaKey : event.ctrlKey;
+    const alternateModifier = primaryModifier;
     submitComposer(
       event,
       resolveComposerDispatchMode({
@@ -5086,7 +5221,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // Outside the form: React events bubble through portals into the composer's form handlers.
   return (
     <>
+      {routeKind === "server" && activeThreadId !== null ? (
+        <ScheduledMessagesBar
+          environmentId={environmentId}
+          threadId={activeThreadId}
+          canOperateThread={canOperateThread}
+          timestampFormat={settings.timestampFormat}
+          threadActivityKey={`${props.activeThreadShell?.latestRun?.runId ?? ""}|${props.activeThreadShell?.latestUserMessageAt ?? ""}`}
+        />
+      ) : null}
       {composerForm}
+      {scheduleDialogOpen ? (
+        <ScheduleMessageDialog
+          open
+          busy={isSchedulingMessage}
+          snoozePresets={settings.snoozePresets}
+          timestampFormat={settings.timestampFormat}
+          onOpenChange={setScheduleDialogOpen}
+          onSchedule={(choice) => void confirmScheduleMessage(choice)}
+        />
+      ) : null}
       {addProviderRequest ? (
         <Suspense fallback={null}>
           <LazyComposerAddProviderDialog

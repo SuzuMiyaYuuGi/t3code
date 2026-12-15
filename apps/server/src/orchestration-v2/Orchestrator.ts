@@ -758,6 +758,8 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.unsettle":
     case "thread.snooze":
     case "thread.unsnooze":
+    case "thread.mute":
+    case "thread.unmute":
     case "thread.auto-settle.set":
     case "thread.pin":
     case "thread.unpin":
@@ -4705,6 +4707,66 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     });
   });
 
+  // Muting only quiets this client's notifications. Unlike a snooze it leaves placement, settled
+  // state, and wakes alone, and observers of the thread still receive every event.
+  const dispatchThreadMute = Effect.fn("orchestrationV2.dispatch.threadMute")(function* (
+    command: Extract<OrchestrationV2Command, { readonly type: "thread.mute" | "thread.unmute" }>,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const thread = yield* projectionStore
+      .getThread(command.threadId)
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    if (thread.deletedAt !== null) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} is deleted.`,
+      });
+    }
+    const occurredAt = yield* DateTime.now;
+    if (command.type === "thread.unmute") {
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.unmuted",
+        threadId: command.threadId,
+        providerInstanceId: thread.providerInstanceId,
+        occurredAt,
+        payload: { reason: command.reason },
+      });
+      return;
+    }
+    const mutedUntil = DateTime.make(command.mutedUntil);
+    if (
+      Option.isNone(mutedUntil) ||
+      DateTime.toEpochMillis(mutedUntil.value) <= DateTime.toEpochMillis(occurredAt)
+    ) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: `Thread ${command.threadId} mute end ${command.mutedUntil} is not in the future.`,
+      });
+    }
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "thread.muted",
+      threadId: command.threadId,
+      providerInstanceId: thread.providerInstanceId,
+      occurredAt,
+      payload: {
+        mutedUntil: DateTime.formatIso(mutedUntil.value),
+        mutedAt: DateTime.formatIso(occurredAt),
+      },
+    });
+  });
+
   // Recheck under the lock after reading the host. Record the watch first so wake events carry it.
   const dispatchPullRequestWatchSync = Effect.fn("orchestrationV2.dispatch.pullRequestWatchSync")(
     function* (
@@ -5491,8 +5553,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const run = usageLimitBlockedRun(projection.runs, projection.turnItems, null);
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const resetMs = Date.parse(command.limitRecovery.resetAt);
+      // A missing or already-passed provider reset can be rescheduled manually.
       const canChooseReset =
         failure?.resetAt == null ||
+        (failure.resetAt != null && Date.parse(failure.resetAt) <= DateTime.toEpochMillis(now)) ||
         hasExhaustedUsageLimitRetry(run, failure, projection.runs, projection.turnItems);
       const isCustomReset = failure?.resetAt !== command.limitRecovery.resetAt;
       if (command.limitRecovery.snooze === true && resetMs <= DateTime.toEpochMillis(now)) {
@@ -8263,7 +8327,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         !recovery?.autoResume ||
         recovery.requestId !== command.usageLimitRecoveryRequestId ||
         recovery.runId !== run.id ||
-        (failure.resetAt !== null &&
+        (failure.resetAt != null &&
+        Date.parse(failure.resetAt) > DateTime.toEpochMillis(now) &&
         !hasExhaustedUsageLimitRetry(run, failure, projection.runs, projection.turnItems)
           ? recovery.resetAt !== failure.resetAt
           : !Number.isFinite(Date.parse(recovery.resetAt)) ||
@@ -18782,6 +18847,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "thread.pull-request-watch.sync":
         yield* dispatchPullRequestWatchSync(command, events, effects);
+        break;
+      case "thread.mute":
+      case "thread.unmute":
+        yield* dispatchThreadMute(command, events);
         break;
       case "thread.guest-share.open":
       case "thread.guest-share.redeem":

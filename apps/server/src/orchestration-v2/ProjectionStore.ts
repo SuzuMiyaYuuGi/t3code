@@ -1327,6 +1327,20 @@ export function emptyProjection<
   };
 }
 
+/** Mute is a notification preference, so like a visit it leaves the activity time alone. */
+function applyThreadMute<Thread extends OrchestrationV2AppThread>(
+  thread: Thread,
+  event: Extract<OrchestrationV2DomainEvent, { type: "thread.muted" | "thread.unmuted" }>,
+): Thread {
+  return event.type === "thread.muted"
+    ? {
+        ...thread,
+        mutedUntil: DateTime.makeUnsafe(event.payload.mutedUntil),
+        mutedAt: DateTime.makeUnsafe(event.payload.mutedAt),
+      }
+    : { ...thread, mutedUntil: null, mutedAt: null };
+}
+
 export function applyToProjection(
   projection: OrchestrationV2ThreadProjection,
   event: OrchestrationV2DomainEvent,
@@ -1410,6 +1424,9 @@ export function applyToProjection(
         ...projection,
         thread: applyOrchestrationV2ThreadVisit(projection.thread, event.payload),
       };
+    case "thread.muted":
+    case "thread.unmuted":
+      return { ...projection, thread: applyThreadMute(projection.thread, event) };
     case "run.created":
     case "run.updated":
       return withLocalVisibleTurnItems({
@@ -1589,6 +1606,8 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
     | "archivedAt"
     | "snoozedUntil"
     | "snoozedAt"
+    | "mutedUntil"
+    | "mutedAt"
     | "pendingGuestMessageCount"
     | "activeRunId"
     | "latestRunId"
@@ -2428,6 +2447,8 @@ export function threadShellFromProjection(
     unsettledAt: projection.thread.unsettledAt ?? null,
     snoozedUntil: projection.thread.snoozedUntil ?? null,
     snoozedAt: projection.thread.snoozedAt ?? null,
+    mutedUntil: projection.thread.mutedUntil ?? null,
+    mutedAt: projection.thread.mutedAt ?? null,
     pinnedAt: projection.thread.pinnedAt ?? null,
 
     autoSettleDisabledAt: projection.thread.autoSettleDisabledAt ?? null,
@@ -2664,6 +2685,8 @@ function shellFromState(input: {
     unsettledAt: input.state.thread.unsettledAt ?? null,
     snoozedUntil: input.state.thread.snoozedUntil ?? null,
     snoozedAt: input.state.thread.snoozedAt ?? null,
+    mutedUntil: input.state.thread.mutedUntil ?? null,
+    mutedAt: input.state.thread.mutedAt ?? null,
     pinnedAt: input.state.thread.pinnedAt ?? null,
 
     autoSettleDisabledAt: input.state.thread.autoSettleDisabledAt ?? null,
@@ -2966,6 +2989,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   type: "thread.visited",
                   payload: applyOrchestrationV2ThreadVisit(thread, event.payload),
                 },
+                writes,
+              );
+              break;
+            }
+            case "thread.muted":
+            case "thread.unmuted": {
+              if (writes.length > 0) yield* sql.batch(writes.splice(0));
+              const thread = yield* getThread(event.threadId);
+              yield* apply(
+                { ...event, type: "thread.visited", payload: applyThreadMute(thread, event) },
                 writes,
               );
               break;
@@ -3892,6 +3925,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             event.type !== "thread.tool-overrides-updated" &&
             event.type !== "thread.visited" &&
             event.type !== "thread.visit-recorded" &&
+            event.type !== "thread.muted" &&
+            event.type !== "thread.unmuted" &&
             event.type !== "thread.marked-unread" &&
             event.type !== "thread.metadata-updated" &&
             event.type !== "thread.pull-request-synced" &&
@@ -6459,7 +6494,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const armedResetAt = sql`json_extract(t.payload_json, '$.limitRecovery.resetAt')`;
         const matchesRun = sql`(json_extract(t.payload_json, '$.limitRecovery.runId') IS r.run_id)`;
         const effectiveResetAt = sql`COALESCE(
-          CASE WHEN ${autoArmBlocked} AND ${matchesRun} THEN ${armedResetAt} END,
+          CASE WHEN ${matchesRun} AND (${autoArmBlocked} OR ${providerResetAt} IS NULL
+            OR (julianday(${providerResetAt}) <= julianday(${DateTime.formatIso(options.now)})
+              AND julianday(${armedResetAt}) > julianday(${providerResetAt}))) THEN ${armedResetAt} END,
           ${providerResetAt},
           CASE WHEN ${matchesRun} THEN ${armedResetAt} END
         )`;
@@ -12414,6 +12451,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               archivedAt: state.thread.archivedAt,
               snoozedUntil: state.thread.snoozedUntil ?? null,
               snoozedAt: state.thread.snoozedAt ?? null,
+              mutedUntil: state.thread.mutedUntil ?? null,
+              mutedAt: state.thread.mutedAt ?? null,
               pendingGuestMessageCount: pendingGuestMessageCount(state.thread.guestShare),
               activeRunId: state.activeRunId,
               latestRunId: state.latestRunId,

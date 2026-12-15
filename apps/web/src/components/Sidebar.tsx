@@ -32,7 +32,9 @@ import { SortableContext } from "@dnd-kit/sortable";
 import { createPortal } from "react-dom";
 import {
   canSnooze,
+  effectiveMuted,
   effectiveSnoozed,
+  muteRemainingLabel,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
@@ -920,6 +922,16 @@ function partitionSidebarThreads(input: SidebarThreadPartitionInput) {
   };
 }
 
+function threadMutedLabel(
+  thread: Pick<EnvironmentThreadShell, "mutedUntil">,
+  now: string,
+  messages: Parameters<typeof muteRemainingLabel>[2],
+): string | null {
+  return thread.mutedUntil != null && effectiveMuted(thread, Date.parse(now))
+    ? muteRemainingLabel(thread.mutedUntil, Date.parse(now), messages)
+    : null;
+}
+
 function isOptimisticDropReleased(input: {
   readonly optimisticDrop: SidebarOptimisticDrop;
   readonly threads: readonly EnvironmentThreadShell[];
@@ -1121,6 +1133,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     unsettleThread,
     snoozeThread,
     unsnoozeThread,
+    muteThread,
+    unmuteThread,
     pinThread,
     unpinThread,
     confirmAndUnpinThread,
@@ -2047,6 +2061,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
     })();
   });
+  const attemptMuteChange = useStableCallback(
+    (threadRef: ScopedThreadRef, mutedUntil: string | null) => {
+      void (async () => {
+        const result =
+          mutedUntil === null
+            ? await unmuteThread(threadRef)
+            : await muteThread(threadRef, mutedUntil);
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: mutedUntil === null ? gt`Failed to unmute thread` : gt`Failed to mute thread`,
+              description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+            }),
+          );
+        }
+      })();
+    },
+  );
   const restrictBelowPins: Modifier = (args) =>
     restrictBelowSidebarLabel(args, dragLabelOffsetRef.current);
   const restrictCarriedRows: Modifier = (args) =>
@@ -3527,6 +3561,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 isSettled,
                 isSnoozed,
                 canSnoozeNow: canSnooze(thread, { now: new Date().toISOString() }),
+                isMuted: effectiveMuted(thread),
                 isRegeneratingTitle,
                 isRunning: !threadRuntimeCanArchive(thread.runtime),
                 hasCompletedRun: canMarkLatestRunUnread(thread.latestRun),
@@ -3579,6 +3614,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   thread.environmentId,
                 );
           if (preset) attemptSnooze(threadRef, preset);
+          return;
+        }
+        if (clicked.value?.startsWith("mute:")) {
+          const preset =
+            clicked.value === "mute:custom"
+              ? await requestCustomSnooze("mute")
+              : pickSnoozePreset(
+                  snoozePresets,
+                  clicked.value.slice("mute:".length),
+                  timestampFormat,
+                  thread.environmentId,
+                );
+          if (preset) attemptMuteChange(threadRef, preset.snoozedUntil);
           return;
         }
         switch (clicked.value) {
@@ -3645,6 +3693,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "unsnooze":
             attemptUnsnooze(threadRef);
+            return;
+          case "unmute":
+            attemptMuteChange(threadRef, null);
             return;
           case "pin":
             attemptPin(threadRef);
@@ -4277,6 +4328,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   )
                                 : null
                             }
+                            mutedLabel={threadMutedLabel(thread, snoozeNow, messages)}
                             wokeAt={threadWokeAt(thread, { now: snoozeNow })}
                             isActive={
                               isSplitViewActive
@@ -4395,6 +4447,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 )
                               : null
                           }
+                          mutedLabel={threadMutedLabel(thread, snoozeNow, messages)}
                           wokeAt={threadWokeAt(thread, { now: snoozeNow })}
                           isActive={
                             isSplitViewActive

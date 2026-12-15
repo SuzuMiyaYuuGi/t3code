@@ -4334,6 +4334,7 @@
   "0f85bd956bec463c": "Posponer hasta el reintento",
   "ed41217140d59b44": "Posponer hasta que se restablezca",
   "c3b9fd40eef8142f": "Ocultar horas de reintento",
+  "98d20fc35db64719": "Reschedule",
   "b20c3b25a9724e41": "Programar reintento",
   "d168aa43f84324d6": "Comprobar el proyecto y la rama base",
   "246f4ced8ab2303e": "Obtener la rama base",
@@ -8633,6 +8634,8 @@
   "8d962e28492f3fd6": [["minutes"], " min"],
   "410d2dafa1c24692": [["hours"], " h"],
   "82e06f1c9780e8ed": [["days"], " d"],
+  "0bde64ac434578b5": "Muted indefinitely",
+  "8e25ecc64cbd8d41": ["Muted · ", ["remaining"], " left"],
   "758efd84eae21704": [
     [
       "kind",

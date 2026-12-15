@@ -70,6 +70,47 @@ it.effect.each([0, 64])(
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
+it.effect("creates scheduled message storage and due and thread indexes", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations();
+    const columns = yield* sql<{
+      readonly name: string;
+    }>`PRAGMA table_info(orchestration_v2_scheduled_messages)`;
+    assert.deepStrictEqual(
+      columns.map(({ name }) => name),
+      [
+        "id",
+        "thread_id",
+        "command_id",
+        "message_id",
+        "send_at",
+        "delivery_mode",
+        "payload_json",
+        "status",
+        "error_message",
+        "created_at",
+        "updated_at",
+      ],
+    );
+    const due = yield* sql<{
+      readonly name: string;
+    }>`PRAGMA index_info(idx_scheduled_messages_due)`;
+    const thread = yield* sql<{
+      readonly name: string;
+    }>`PRAGMA index_info(idx_scheduled_messages_thread)`;
+    assert.deepStrictEqual(
+      due.map(({ name }) => name),
+      ["status", "send_at"],
+    );
+    assert.deepStrictEqual(
+      thread.map(({ name }) => name),
+      ["thread_id", "status"],
+    );
+    yield* runMigrations();
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
 it.effect("repairs the historical 58 suggestion collision before newer upstream schema", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

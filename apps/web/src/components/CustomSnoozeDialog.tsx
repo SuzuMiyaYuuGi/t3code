@@ -44,6 +44,7 @@ function startOfLocalDay(ms: number) {
 
 export function CustomSnoozeDialog({ kind }: { kind: CustomSnoozeKind }) {
   const retry = kind === "retry";
+  const mute = kind === "mute";
   const gt = useGT();
   const locale = useFormattingLocale();
   const id = useId();
@@ -92,10 +93,14 @@ export function CustomSnoozeDialog({ kind }: { kind: CustomSnoozeKind }) {
           }}
         >
           <DialogHeader>
-            <DialogTitle>{retry ? <T>Schedule retry</T> : <T>Custom snooze</T>}</DialogTitle>
+            <DialogTitle>
+              {retry ? <T>Schedule retry</T> : mute ? <T>Mute thread</T> : <T>Custom snooze</T>}
+            </DialogTitle>
             <DialogDescription>
               {retry ? (
                 <T>Choose when this thread retries.</T>
+              ) : mute ? (
+                <T>Choose when this thread's notifications come back.</T>
               ) : (
                 <T>Choose when snoozed threads return to your inbox.</T>
               )}
@@ -146,7 +151,13 @@ export function CustomSnoozeDialog({ kind }: { kind: CustomSnoozeKind }) {
                         </PopoverTrigger>
                         <PopoverPopup
                           align="start"
-                          aria-label={retry ? gt`Choose retry date` : gt`Choose snooze date`}
+                          aria-label={
+                            retry
+                              ? gt`Choose retry date`
+                              : mute
+                                ? gt`Choose mute end date`
+                                : gt`Choose snooze date`
+                          }
                         >
                           <Calendar
                             mode="single"
@@ -196,7 +207,7 @@ export function CustomSnoozeDialog({ kind }: { kind: CustomSnoozeKind }) {
                       }}
                     >
                       <Label htmlFor={`${id}-amount`}>
-                        {retry ? <T>Retry in</T> : <T>Snooze for</T>}
+                        {retry ? <T>Retry in</T> : mute ? <T>Mute for</T> : <T>Snooze for</T>}
                       </Label>
                       <NumberFieldGroup>
                         <NumberFieldDecrement aria-label={gt`Decrease duration`} />
@@ -267,7 +278,13 @@ export function CustomSnoozeDialog({ kind }: { kind: CustomSnoozeKind }) {
               <T>Cancel</T>
             </Button>
             <Button type="submit">
-              {retry ? <T>Schedule retry</T> : <T context="verb">Snooze</T>}
+              {retry ? (
+                <T>Schedule retry</T>
+              ) : mute ? (
+                <T context="verb">Mute</T>
+              ) : (
+                <T context="verb">Snooze</T>
+              )}
             </Button>
           </DialogFooter>
         </form>

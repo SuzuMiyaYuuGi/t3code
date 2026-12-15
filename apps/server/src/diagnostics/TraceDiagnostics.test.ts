@@ -6,6 +6,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { WS_METHODS } from "@t3tools/contracts";
+
 import * as TraceDiagnostics from "./TraceDiagnostics.ts";
 
 function ns(ms: number): string {
@@ -19,6 +21,7 @@ function record(input: {
   readonly startMs: number;
   readonly durationMs: number;
   readonly exit?: { readonly _tag: "Success" | "Failure" | "Interrupted"; readonly cause?: string };
+  readonly attributes?: Readonly<Record<string, unknown>>;
   readonly events?: ReadonlyArray<unknown>;
 }) {
   return JSON.stringify({
@@ -31,7 +34,7 @@ function record(input: {
     startTimeUnixNano: ns(input.startMs),
     endTimeUnixNano: ns(input.startMs + input.durationMs),
     durationMs: input.durationMs,
-    attributes: {},
+    attributes: input.attributes ?? {},
     events: input.events ?? [],
     links: [],
     exit: input.exit ?? { _tag: "Success" },
@@ -137,6 +140,37 @@ describe("TraceDiagnostics", () => {
       assert.equal(diagnostics.slowestSpans[0]?.traceId, "trace-b");
       assert.equal(diagnostics.latestWarningAndErrorLogs[0]?.message, "status delayed");
       assert.equal(diagnostics.topSpansByCount[0]?.name, "orchestration.dispatch");
+    }),
+  );
+
+  it.effect("excludes the expected-long-running storage measurement from slow spans", () =>
+    Effect.sync(() => {
+      const diagnostics = aggregateLines([
+        record({
+          name: `ws.rpc.${WS_METHODS.serverGetStorageUsage}`,
+          traceId: "trace-storage",
+          spanId: "span-storage",
+          startMs: 1_000,
+          durationMs: 5_000,
+          attributes: { "rpc.method": WS_METHODS.serverGetStorageUsage },
+        }),
+        ...["StorageUsage.sharedMeasure", "StorageUsage.measure"].map((name) =>
+          record({ name, traceId: name, spanId: name, startMs: 1_000, durationMs: 5_000 }),
+        ),
+        record({
+          name: "orchestration.dispatch",
+          traceId: "trace-normal",
+          spanId: "span-normal",
+          startMs: 2_000,
+          durationMs: 2_000,
+        }),
+      ]);
+
+      assert.equal(diagnostics.slowSpanCount, 1);
+      assert.deepStrictEqual(
+        diagnostics.slowestSpans.map((span) => span.traceId),
+        ["trace-normal"],
+      );
     }),
   );
 

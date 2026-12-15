@@ -28,8 +28,10 @@ import {
   RuntimeMode,
 } from "@t3tools/contracts";
 import {
+  effectiveMuted,
   effectiveSnoozed,
   isIndefiniteSnooze,
+  muteRemainingLabel,
   snoozeWakeLabel,
   threadWokeAt,
 } from "@t3tools/client-runtime/state/thread-settled";
@@ -53,7 +55,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { useUiStateStore } from "../../uiStateStore";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
-import { AlarmClockIcon, CheckCircle2Icon } from "lucide-react";
+import { AlarmClockIcon, CheckCircle2Icon, VolumeOffIcon } from "lucide-react";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { titleRegenerationToast } from "../threadTitleRegenerationToast";
 import { newMessageId } from "~/lib/utils";
@@ -205,7 +207,7 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
   const navigate = useNavigate();
   const view = useOwnerWindow();
   const router = useRouter();
-  const { settleThread, pinThread, confirmAndUnpinThread } = useThreadActions();
+  const { settleThread, pinThread, confirmAndUnpinThread, unmuteThread } = useThreadActions();
   const returnToMainWindow = useReturnToMainWindow();
   const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
@@ -234,6 +236,14 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     activeThreadShell !== null &&
     serverConfigLoaded &&
     effectiveSnoozed(activeThreadShell, { now: snoozeClock });
+  // Re-renders when a timed mute ends, so its status line clears on time.
+  const muteClock = useNowAfter(Date.parse(activeThreadShell?.mutedUntil ?? "") || null);
+  const activeThreadMutedUntil =
+    activeThreadShell?.mutedUntil != null &&
+    serverConfigLoaded &&
+    effectiveMuted(activeThreadShell, muteClock)
+      ? activeThreadShell.mutedUntil
+      : null;
   const activeThreadWokeAt =
     activeThreadShell !== null && serverConfigLoaded
       ? threadWokeAt(activeThreadShell, { now: snoozeClock })
@@ -331,6 +341,25 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
     setUnsnoozingThreadKey((current) => (current === threadKey ? null : current));
   };
   const handleUnsnoozeActiveThreadStable = useStableCallback(handleUnsnoozeActiveThread);
+  const [unmutingThreadKey, setUnmutingThreadKey] = useState<string | null>(null);
+  const isUnmuting = unmutingThreadKey !== null && unmutingThreadKey === activeThreadKey;
+  const handleUnmuteActiveThreadStable = useStableCallback(async () => {
+    if (!activeThreadRef || !threadTriagePermitted(activeThreadRef.environmentId)) return;
+    const threadKey = scopedThreadKey(activeThreadRef);
+    setUnmutingThreadKey(threadKey);
+    const result = await unmuteThread(activeThreadRef);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: m(msg("Failed to unmute thread")),
+          description: thrownErrorMessage(error, m) ?? m(msg("An error occurred.")),
+        }),
+      );
+    }
+    setUnmutingThreadKey((current) => (current === threadKey ? null : current));
+  });
   const [restoringBranchThreadKeys, setRestoringBranchThreadKeys] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
@@ -714,6 +743,15 @@ export function useThreadLifecycle(input: ThreadLifecycleInput) {
       label={gt`Woke from snooze`}
       actionLabel={gt`Dismiss`}
       onAction={acknowledgeActiveThreadWokeStable}
+    />
+  ) : activeThreadMutedUntil !== null ? (
+    <ThreadStatusLine
+      icon={<VolumeOffIcon />}
+      label={muteRemainingLabel(activeThreadMutedUntil, Date.parse(snoozeNow), messages)}
+      clockMinute={nowMinute}
+      actionLabel={isUnmuting ? gt`Unmuting...` : gt`Unmute`}
+      actionDisabled={!canTriageThread || isUnmuting}
+      onAction={() => void handleUnmuteActiveThreadStable()}
     />
   ) : null;
   const toastThreadActionFailure =

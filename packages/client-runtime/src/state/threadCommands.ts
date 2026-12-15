@@ -63,6 +63,7 @@ import {
   reorderPinnedThread,
   reorderActiveThread,
   setThreadAutoSettle,
+  muteThread,
   settleThread,
   snoozeThread,
   startThreadTurn,
@@ -72,6 +73,7 @@ import {
   unlinkThreadIssue,
   unpinThread,
   unsettleThread,
+  unmuteThread,
   unsnoozeThread,
   updateThreadMetadata,
   withCommandDispatch,
@@ -103,6 +105,7 @@ export type {
   MarkThreadUnreadInput,
   ForkThreadFromRunInput,
   MergeThreadBackInput,
+  MuteThreadInput,
   PromoteQueuedRunInput,
   LinkThreadPullRequestInput,
   RespondToThreadApprovalInput,
@@ -124,6 +127,7 @@ export type {
   ThreadCommandInput,
   UnarchiveThreadInput,
   UnlinkThreadPullRequestInput,
+  UnmuteThreadInput,
   UnpinThreadInput,
   UnsettleThreadInput,
   UnsnoozeThreadInput,
@@ -369,6 +373,18 @@ export function createThreadEnvironmentAtoms<R, E>(
     unsnooze: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:unsnooze",
       execute: withShellReceipt(unsnoozeThread),
+      scheduler,
+      concurrency,
+    }),
+    mute: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:mute",
+      execute: withShellReceipt(muteThread),
+      scheduler,
+      concurrency,
+    }),
+    unmute: createEnvironmentCommand(runtime, {
+      label: "environment-data:commands:thread:unmute",
+      execute: withShellReceipt(unmuteThread),
       scheduler,
       concurrency,
     }),
@@ -756,6 +772,17 @@ export function createThreadEnvironmentAtoms<R, E>(
       })),
       "snooze",
     ),
+    // Mute only quiets notifications, so it leaves snooze, settled, and pinned state alone.
+    mute: optimistic.wrap(commands.mute, (thread, input, now) =>
+      Date.parse(input.mutedUntil) > DateTime.toEpochMillis(now)
+        ? { ...thread, mutedUntil: DateTime.makeUnsafe(input.mutedUntil), mutedAt: now }
+        : thread,
+    ),
+    unmute: optimistic.wrap(commands.unmute, (thread) => ({
+      ...thread,
+      mutedUntil: null,
+      mutedAt: null,
+    })),
     setAutoSettle: optimistic.wrap(commands.setAutoSettle, (thread, input, now) => ({
       ...thread,
       autoSettleDisabledAt: input.enabled ? null : (thread.autoSettleDisabledAt ?? now),

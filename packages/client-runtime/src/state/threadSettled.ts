@@ -443,6 +443,27 @@ export function snoozeWakeLabel(
   return resolve(msg`${{ days: String(Math.ceil(minutes / (24 * 60))) }}d`);
 }
 
+/** Mute has no early wake: it lasts until its end or an unmute. */
+export function effectiveMuted(
+  thread: { readonly mutedUntil?: string | null },
+  nowMs: number = Date.now(),
+): boolean {
+  if (thread.mutedUntil == null) return false;
+  const untilMs = Date.parse(thread.mutedUntil);
+  return Number.isFinite(untilMs) && untilMs > nowMs;
+}
+
+/** "Muted · 1h left" or "Muted indefinitely", for the sidebar icon and header status. */
+export function muteRemainingLabel(
+  mutedUntil: string,
+  nowMs: number,
+  resolve: M = mFallback,
+): string {
+  if (isIndefiniteSnooze(mutedUntil)) return resolve(msg("Muted indefinitely"));
+  const remaining = snoozeWakeLabel(mutedUntil, { now: new Date(nowMs).toISOString() }, resolve);
+  return resolve(msg`Muted · ${{ remaining }} left`);
+}
+
 export type CustomSnoozeInput =
   | { readonly mode: "date"; readonly date: string; readonly time: string }
   | {

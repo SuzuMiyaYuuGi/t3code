@@ -1,8 +1,8 @@
 import { create } from "zustand";
 
 export type SnoozeChoice = { readonly snoozedUntil: string };
-/** A retry reuses the snooze picker with its own copy. */
-export type CustomSnoozeKind = "snooze" | "retry";
+/** A retry or mute reuses the snooze picker with its own copy. */
+export type CustomSnoozeKind = "snooze" | "retry" | "mute";
 type Request = {
   readonly kind: CustomSnoozeKind;
   readonly resolve: (choice: SnoozeChoice | null) => void;

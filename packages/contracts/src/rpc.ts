@@ -1,4 +1,14 @@
 import {
+  ThreadScheduledMessagesListInput,
+  ThreadScheduledMessagesListResult,
+  ThreadScheduledMessagesScheduleInput,
+  ThreadScheduledMessagesScheduleResult,
+  ThreadScheduledMessagesCancelInput,
+  ThreadScheduledMessagesCancelResult,
+  ThreadScheduledMessagesSendNowInput,
+  ThreadScheduledMessagesSendNowResult,
+} from "./scheduledMessage.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -705,6 +715,10 @@ export const WS_METHODS = {
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
+  threadScheduledMessagesList: "thread.scheduledMessages.list",
+  threadScheduledMessagesSchedule: "thread.scheduledMessages.schedule",
+  threadScheduledMessagesCancel: "thread.scheduledMessages.cancel",
+  threadScheduledMessagesSendNow: "thread.scheduledMessages.sendNow",
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
   scheduledTasksSetEnabled: "scheduledTasks.setEnabled",
@@ -2642,6 +2656,30 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsThreadScheduledMessagesListRpc = Rpc.make(WS_METHODS.threadScheduledMessagesList, {
+  payload: ThreadScheduledMessagesListInput,
+  success: ThreadScheduledMessagesListResult,
+  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadScheduledMessagesScheduleRpc = Rpc.make(WS_METHODS.threadScheduledMessagesSchedule, {
+  payload: ThreadScheduledMessagesScheduleInput,
+  success: ThreadScheduledMessagesScheduleResult,
+  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadScheduledMessagesCancelRpc = Rpc.make(WS_METHODS.threadScheduledMessagesCancel, {
+  payload: ThreadScheduledMessagesCancelInput,
+  success: ThreadScheduledMessagesCancelResult,
+  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadScheduledMessagesSendNowRpc = Rpc.make(WS_METHODS.threadScheduledMessagesSendNow, {
+  payload: ThreadScheduledMessagesSendNowInput,
+  success: ThreadScheduledMessagesSendNowResult,
+  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2837,6 +2875,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  WsThreadScheduledMessagesListRpc,
+  WsThreadScheduledMessagesScheduleRpc,
+  WsThreadScheduledMessagesCancelRpc,
+  WsThreadScheduledMessagesSendNowRpc,
   WsScheduledTasksSubscribeRpc,
   WsScheduledTasksUpsertRpc,
   WsScheduledTasksSetEnabledRpc,

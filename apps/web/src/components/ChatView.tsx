@@ -3239,9 +3239,10 @@ export default function ChatView(props: ChatViewProps) {
           retryPresets,
           onScheduleRetry: async (snoozedUntil, keepSnooze) => {
             const resetAt = serverRuntime?.usageLimitResetAt ?? null;
-            if (resetAt === null) {
-              // Without a provider reset, the chosen time is the reset; an active recovery
-              // snooze moves with it rather than waking the thread early.
+            // oxlint-disable-next-line react/purity -- Runs only when the user schedules a retry, so it reads the clock then.
+            if (resetAt === null || Date.parse(resetAt) <= Date.now()) {
+              // Without a usable provider reset (none or already passed), the chosen time is the
+              // reset; an active recovery snooze moves with it rather than waking the thread early.
               const armed = await updateThreadMetadata({
                 environmentId,
                 input: {

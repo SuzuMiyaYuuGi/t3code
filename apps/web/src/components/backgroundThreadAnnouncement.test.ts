@@ -49,6 +49,19 @@ function speak(
 }
 
 describe("nextBackgroundThreadAnnouncement", () => {
+  it("keeps muted stopped runs quiet while announcing failures and requests", () => {
+    expect(
+      speak([
+        { threads: [login()] },
+        { threads: [login({ runStatus: "interrupted", muted: true })] },
+        {
+          threads: [
+            login({ runId: secondRun, runStatus: "failed", muted: true, request: "approval" }),
+          ],
+        },
+      ]),
+    ).toEqual(["Needs approval: Fix login redirect. Failed: Fix login redirect"]);
+  });
   it("names the thread with the same words the open thread uses", () => {
     expect(
       speak([

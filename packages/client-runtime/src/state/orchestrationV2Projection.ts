@@ -14,7 +14,7 @@ import type {
   PlanId,
   TurnItemId,
 } from "@t3tools/contracts";
-import type * as DateTime from "effect/DateTime";
+import * as DateTime from "effect/DateTime";
 import {
   restoreSubagentBodies,
   restoreTurnItemBodies,
@@ -342,6 +342,17 @@ export function applyOrchestrationV2ProjectionEvent(
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
   const base = event.cleanup === true ? projection : { ...projection, updatedAt: event.occurredAt };
   switch (event.type) {
+    case "thread.muted":
+      return {
+        ...base,
+        thread: {
+          ...projection.thread,
+          mutedUntil: DateTime.makeUnsafe(event.payload.mutedUntil),
+          mutedAt: DateTime.makeUnsafe(event.payload.mutedAt),
+        },
+      };
+    case "thread.unmuted":
+      return { ...base, thread: { ...projection.thread, mutedUntil: null, mutedAt: null } };
     case "thread.pull-request-link-updated":
       return {
         ...projection,

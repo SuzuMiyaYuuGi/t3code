@@ -4262,6 +4262,7 @@
   "0f85bd956bec463c": "Snooze until retry",
   "ed41217140d59b44": "Snooze until reset",
   "c3b9fd40eef8142f": "Hide retry times",
+  "98d20fc35db64719": "Reschedule",
   "b20c3b25a9724e41": "Schedule retry",
   "d168aa43f84324d6": "Check project and base branch",
   "246f4ced8ab2303e": "Fetch base branch",
@@ -8470,6 +8471,8 @@
   "8d962e28492f3fd6": [["minutes"], "m"],
   "410d2dafa1c24692": [["hours"], "h"],
   "82e06f1c9780e8ed": [["days"], "d"],
+  "0bde64ac434578b5": "Muted indefinitely",
+  "8e25ecc64cbd8d41": ["Muted · ", ["remaining"], " left"],
   "758efd84eae21704": [
     [
       "kind",
