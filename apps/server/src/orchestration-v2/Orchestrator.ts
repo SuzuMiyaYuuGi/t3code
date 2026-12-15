@@ -5492,7 +5492,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const failure = latestRootProviderFailure(run, projection.turnItems);
       const resetMs = Date.parse(command.limitRecovery.resetAt);
       const canChooseReset =
-        failure?.resetAt === null ||
+        failure?.resetAt == null ||
         hasExhaustedUsageLimitRetry(run, failure, projection.runs, projection.turnItems);
       const isCustomReset = failure?.resetAt !== command.limitRecovery.resetAt;
       if (command.limitRecovery.snooze === true && resetMs <= DateTime.toEpochMillis(now)) {

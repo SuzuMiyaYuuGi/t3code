@@ -257,6 +257,18 @@ describe("watchAntigravityPromptOutcome", () => {
       assert.equal(modelCooldown?.failure.class, "usage_limit");
       assert.equal(modelCooldown?.failure.code, "MODEL_COOLDOWN");
       assert.equal(modelCooldown?.failure.resetAt, "1970-01-01T02:57:11.000Z");
+      const escapedNestedCooldown = yield* turn([
+        [USER_INPUT, input],
+        [
+          ERROR_MESSAGE,
+          errorPayload(
+            'Error 503, Message: {"error":{"message":"session_absolute_auth_unavailable: refusing failover: {\\"error\\":{\\"code\\":\\"model_cooldown\\",\\"last_upstream_error\\":\\"quota exhausted\\",\\"model\\":\\"gemini-4-neon\\",\\"reset_seconds\\":1730,\\"reset_time\\":\\"28m50s\\"}}"}}',
+          ),
+        ],
+      ]);
+      assert.equal(escapedNestedCooldown?.failure.class, "usage_limit");
+      assert.equal(escapedNestedCooldown?.failure.resetAt, "1970-01-01T00:28:50.000Z");
+      assert.notEqual(escapedNestedCooldown?.failure.resetAtSource, "retry_after");
       const expiredAbsolute = yield* turn([
         [USER_INPUT, input],
         [

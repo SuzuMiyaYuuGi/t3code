@@ -188,6 +188,7 @@ const lastStepAfter =
 
 function resetHintFrom(text: string, now: DateTime.Utc | undefined) {
   if (now === undefined) return undefined;
+  const normalized = text.replace(/\\+"/g, '"');
   const parseTimestamp = (value: string): string | undefined => {
     const numeric = Number(value);
     const parsed = Number.isFinite(numeric)
@@ -210,12 +211,12 @@ function resetHintFrom(text: string, now: DateTime.Utc | undefined) {
       ? DateTime.formatIso(DateTime.add(now, { milliseconds: delayMs }))
       : undefined;
   };
-  const timestamp = RESET_TIMESTAMP.exec(text)?.[1];
+  const timestamp = RESET_TIMESTAMP.exec(normalized)?.[1];
   const absoluteResetAt = timestamp === undefined ? undefined : parseTimestamp(timestamp);
   if (absoluteResetAt !== undefined) return { resetAt: absoluteResetAt };
   let relativeResetAt: string | undefined;
   let retryAt: string | undefined;
-  for (const [, field, quoted, unquoted] of text.matchAll(RESET_FIELD)) {
+  for (const [, field, quoted, unquoted] of normalized.matchAll(RESET_FIELD)) {
     const key = field?.toLowerCase();
     const value = quoted ?? unquoted;
     if (key === undefined || value === undefined) continue;
@@ -231,16 +232,16 @@ function resetHintFrom(text: string, now: DateTime.Utc | undefined) {
       if (key === "reset_time") relativeResetAt ??= fromDelay(value);
     }
   }
-  for (const [, kind, value] of text.matchAll(COOLDOWN)) {
+  for (const [, kind, value] of normalized.matchAll(COOLDOWN)) {
     if (kind?.toLowerCase() === "reset") relativeResetAt ??= fromDelay(value);
     else retryAt ??= fromDelay(value);
   }
   const resetAt =
     relativeResetAt ??
-    fromDelay(RESET_DELAY.exec(text)?.[1]) ??
-    fromDelay(RESETS_IN.exec(text)?.[1]);
+    fromDelay(RESET_DELAY.exec(normalized)?.[1]) ??
+    fromDelay(RESETS_IN.exec(normalized)?.[1]);
   if (resetAt !== undefined) return { resetAt };
-  retryAt ??= fromDelay(RETRY_DELAY.exec(text)?.[1]);
+  retryAt ??= fromDelay(RETRY_DELAY.exec(normalized)?.[1]);
   return retryAt === undefined
     ? undefined
     : { resetAt: retryAt, resetAtSource: "retry_after" as const };

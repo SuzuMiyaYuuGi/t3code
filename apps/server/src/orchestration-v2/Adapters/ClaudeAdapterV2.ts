@@ -5977,7 +5977,8 @@ function claudeResetHintAt(
   completedAt: DateTime.Utc,
   source: "reset" | "retry_after",
 ): string | undefined {
-  for (const match of text.matchAll(CLAUDE_RESET_FIELD)) {
+  const normalized = text.replace(/\\+"/g, '"');
+  for (const match of normalized.matchAll(CLAUDE_RESET_FIELD)) {
     const key = match[1]?.toLowerCase();
     const raw = match[2] ?? match[3];
     if (

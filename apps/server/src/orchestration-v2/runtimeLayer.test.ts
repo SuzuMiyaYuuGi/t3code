@@ -6505,28 +6505,37 @@ Do not repeat completed work, start new work, or expand the user's requested sco
         const current = yield* orchestrator.getThreadProjection(threadId);
         const error = current.turnItems.find((item) => item.type === "error");
         assert.isDefined(error);
+        const manualResetAt = DateTime.formatIso(DateTime.add(yield* DateTime.now, { minutes: 5 }));
         if (error?.type === "error") {
+          const { resetAt: _omitted, ...failureWithoutReset } = error.failure;
           yield* events.write({
             events: [
               {
-                id: EventId.make("recovery:manual-reset-null"),
+                id: EventId.make("recovery:manual-reset-omitted"),
                 type: "turn-item.updated",
                 threadId,
                 occurredAt: sweep.now,
-                payload: { ...error, failure: { ...error.failure, resetAt: null } },
+                payload: { ...error, failure: failureWithoutReset },
               },
             ],
           });
+          yield* orchestrator.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("recovery:manual-arm-omitted"),
+            threadId,
+            limitRecovery: { runId: run.id, resetAt: manualResetAt, autoResume: true },
+          });
         }
+        yield* TestClock.adjust("5 minutes");
         const manual = (yield* projections.getLimitRecoveryCandidates({
           ...sweep,
-          now: DateTime.makeUnsafe(Date.parse(resetAt)),
+          now: DateTime.makeUnsafe(Date.parse(manualResetAt)),
         })).find((row) => row.id === threadId);
         assert.isDefined(manual);
         const freshResume = limitRecoveryCommand(
           manual!,
           true,
-          DateTime.toEpochMillis(DateTime.makeUnsafe(Date.parse(resetAt))),
+          DateTime.toEpochMillis(DateTime.makeUnsafe(Date.parse(manualResetAt))),
         );
         assert.isNotNull(freshResume);
         yield* orchestrator.dispatch(freshResume!);

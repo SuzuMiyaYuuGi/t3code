@@ -251,8 +251,9 @@ export function codexMessageResetAt(
     );
     return seconds > 0 ? DateTime.formatIso(DateTime.add(failedAt, { seconds })) : undefined;
   };
+  const normalized = message.replace(/\\+"/g, '"');
   let retryAt: string | undefined;
-  for (const [, kind, raw] of message.matchAll(CODEX_COOLDOWN)) {
+  for (const [, kind, raw] of normalized.matchAll(CODEX_COOLDOWN)) {
     if (raw === undefined) continue;
     const resetAt = fromDelay(raw);
     if (resetAt === undefined) continue;
@@ -260,7 +261,7 @@ export function codexMessageResetAt(
     retryAt ??= resetAt;
   }
   let relativeResetAt: string | undefined;
-  for (const match of message.matchAll(CODEX_RESET_FIELD)) {
+  for (const match of normalized.matchAll(CODEX_RESET_FIELD)) {
     const key = match[1]?.toLowerCase();
     const raw = match[2] ?? match[3];
     if (key === undefined || raw === undefined) continue;
