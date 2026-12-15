@@ -221,9 +221,14 @@ export function createWorkspaceFocusController(doc: Document) {
     const areas = Array.from(doc.querySelectorAll<HTMLElement>(AREA_SELECTOR)).filter(
       isWorkspaceElementVisible,
     );
+    const activeSplitPane = doc.querySelector('[data-split-thread-pane-active="true"]');
     const area =
       name === "content"
-        ? (areas.find((element) => element.dataset.workspaceArea === "composer") ??
+        ? (areas.find(
+            (element) =>
+              element.dataset.workspaceArea === "composer" && activeSplitPane?.contains(element),
+          ) ??
+          areas.find((element) => element.dataset.workspaceArea === "composer") ??
           areas.find(
             (element) =>
               element.dataset.workspaceArea === "pull-requests" || element.matches("main"),

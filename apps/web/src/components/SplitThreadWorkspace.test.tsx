@@ -4,9 +4,7 @@ vi.mock("./ChatView", () => ({ default: () => null }));
 vi.mock("./DiffWorkerPoolProvider", () => ({ DiffWorkerPoolProvider: () => null }));
 
 import {
-  isSplitRightPanelMaximized,
   resolveSplitPaneDropPosition,
-  resolveSplitRightPanelOwner,
   resolveVisibleSplitPanes,
   splitThreadGridColumnClassName,
 } from "./SplitThreadWorkspace";
@@ -114,35 +112,6 @@ describe("splitThreadGridColumnClassName", () => {
         canInsertColumn: false,
       }),
     ).toBe("above");
-  });
-
-  it("only owns the right panel when the focused pane has one open", () => {
-    expect(
-      resolveSplitRightPanelOwner({
-        paneKeys: ["thread-a", "thread-b"],
-        activePaneKey: "thread-b",
-        openPanelKeys: new Set(["thread-a"]),
-      }),
-    ).toBeNull();
-  });
-
-  it("hands the right panel to the active pane when that pane has one open", () => {
-    expect(
-      resolveSplitRightPanelOwner({
-        paneKeys: ["thread-a", "thread-b"],
-        activePaneKey: "thread-b",
-        openPanelKeys: new Set(["thread-a", "thread-b"]),
-      }),
-    ).toBe("thread-b");
-  });
-
-  it("fills the split only while the maximized panel's owner is focused and open", () => {
-    const fills = (activePaneKey: string, ownerPanel: { isOpen: boolean; maximized?: true }) =>
-      isSplitRightPanelMaximized({ activePaneKey, ownerKey: "thread-a", ownerPanel });
-    expect(fills("thread-a", { isOpen: true, maximized: true })).toBe(true);
-    expect(fills("thread-b", { isOpen: true, maximized: true })).toBe(false);
-    expect(fills("thread-a", { isOpen: false, maximized: true })).toBe(false);
-    expect(fills("thread-a", { isOpen: true })).toBe(false);
   });
 
   it("never renders a thread the tag filter hides", () => {

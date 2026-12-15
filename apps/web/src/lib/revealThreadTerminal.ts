@@ -1,6 +1,7 @@
 import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { selectThreadRightPanelState, useRightPanelStore } from "../rightPanelStore";
+import { prepareSplitPanelReveal } from "../splitViewNavigation";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
 import { focusTerminalOnNavigation } from "./terminalFocus";
 
@@ -10,6 +11,7 @@ export function revealThreadTerminal(threadRef: ScopedThreadRef, terminalId: str
     (surface) => surface.kind === "terminal" && surface.terminalIds.includes(terminalId),
   );
   if (surface) {
+    prepareSplitPanelReveal(threadRef);
     panels.activateTerminal(threadRef, surface.id, terminalId);
     panels.activateSurface(threadRef, surface.id);
     focusTerminalOnNavigation(threadRef, terminalId);

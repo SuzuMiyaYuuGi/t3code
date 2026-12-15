@@ -185,6 +185,19 @@ export interface ThreadPanelVisibility {
 
 interface RightPanelStoreState {
   byThreadKey: Record<string, ThreadRightPanelState>;
+  splitPanel: {
+    groupId: string;
+    activePaneKey: string | null;
+    open: boolean;
+    standalone: ReadonlyMap<string, Pick<ThreadRightPanelState, "isOpen" | "maximized">>;
+  } | null;
+  setSplitPanelScope: (
+    groupId: string | null,
+    paneRefs?: readonly ScopedThreadRef[],
+    activePaneKey?: string | null,
+  ) => void;
+  prepareSplitPanelReveal: (ref: ScopedThreadRef) => void;
+  cancelSplitPanelReveal: (ref: ScopedThreadRef) => void;
   pendingMaximizeThreadKey: string | null;
   requestMaximize: (ref: ScopedThreadRef) => void;
   consumeMaximizeRequest: (ref: ScopedThreadRef) => boolean;
@@ -323,6 +336,23 @@ const EMPTY_THREAD_STATE: ThreadRightPanelState = {
   activeSurfaceId: null,
   surfaces: [],
 };
+
+function withStandalonePanel(
+  panel: ThreadRightPanelState,
+  saved: Pick<ThreadRightPanelState, "isOpen" | "maximized"> | undefined,
+) {
+  if (!saved) return panel;
+  const { maximized: _maximized, ...rest } = panel;
+  return { ...rest, ...saved };
+}
+
+function restoreStandalonePanel(
+  byThreadKey: Record<string, ThreadRightPanelState>,
+  threadKey: string,
+  saved: Pick<ThreadRightPanelState, "isOpen" | "maximized">,
+) {
+  return updateThreadStateMap(byThreadKey, threadKey, (panel) => withStandalonePanel(panel, saved));
+}
 
 const DEFAULT_THREAD_PANEL_VISIBILITY: ThreadPanelVisibility = {
   inlineOpen: true,
@@ -555,7 +585,7 @@ const updateThreadPanelVisibilityMap = (
 
 type RightPanelStoreData = Pick<
   RightPanelStoreState,
-  "byThreadKey" | "threadPanelVisibilityByThreadKey"
+  "byThreadKey" | "threadPanelVisibilityByThreadKey" | "splitPanel"
 >;
 
 const updateThread = (
@@ -564,7 +594,29 @@ const updateThread = (
   updater: (current: ThreadRightPanelState) => ThreadRightPanelState,
 ): RightPanelStoreData => {
   const current = state.byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
-  const byThreadKey = updateThreadStateMap(state.byThreadKey, threadKey, updater);
+  let byThreadKey = updateThreadStateMap(state.byThreadKey, threadKey, updater);
+  let splitPanel = state.splitPanel;
+  if (splitPanel?.standalone.has(threadKey)) {
+    const nextOpen = byThreadKey[threadKey]?.isOpen === true;
+    const active = threadKey === splitPanel.activePaneKey;
+    if (active && nextOpen !== splitPanel.open) {
+      splitPanel = { ...splitPanel, open: nextOpen };
+      if (!nextOpen) {
+        for (const paneKey of splitPanel.standalone.keys()) {
+          byThreadKey = updateThreadStateMap(byThreadKey, paneKey, (pane) => {
+            if (!pane.maximized) return pane;
+            const { maximized: _maximized, ...rest } = pane;
+            return rest;
+          });
+        }
+      }
+    } else if (!active && nextOpen) {
+      byThreadKey = updateThreadStateMap(byThreadKey, threadKey, (pane) => ({
+        ...pane,
+        isOpen: false,
+      }));
+    }
+  }
   const next = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
   let threadPanelVisibilityByThreadKey = state.threadPanelVisibilityByThreadKey;
 
@@ -585,7 +637,7 @@ const updateThread = (
     );
   }
 
-  return { byThreadKey, threadPanelVisibilityByThreadKey };
+  return { byThreadKey, threadPanelVisibilityByThreadKey, splitPanel };
 };
 
 const automaticUpdate = (
@@ -659,7 +711,7 @@ const userActionOnThread = (
         )
       : updated.threadPanelVisibilityByThreadKey;
   return {
-    byThreadKey: updated.byThreadKey,
+    ...updated,
     threadPanelVisibilityByThreadKey,
     userActionRevisionByThreadKey: {
       ...state.userActionRevisionByThreadKey,
@@ -966,6 +1018,10 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
 
 // One counter for every file tab, so a reopened tab never reuses a request a viewer already handled.
 let lastFileRevealRequestId = 0;
+let pendingSplitPanelReveal: {
+  key: string;
+  standalone: Pick<ThreadRightPanelState, "isOpen" | "maximized">;
+} | null = null;
 
 function subagentsKeyIds(key: string | undefined): string[] {
   if (!key) return [];
@@ -991,6 +1047,90 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
     (set, get) => ({
       byThreadKey: {},
+      splitPanel: null,
+      prepareSplitPanelReveal: (ref) => {
+        const threadKey = scopedThreadKey(ref);
+        const { byThreadKey, splitPanel } = get();
+        if (splitPanel?.activePaneKey === threadKey) return;
+        const { isOpen, maximized } = byThreadKey[threadKey] ?? EMPTY_THREAD_STATE;
+        pendingSplitPanelReveal = {
+          key: threadKey,
+          standalone: splitPanel?.standalone.get(threadKey) ?? {
+            isOpen,
+            ...(maximized ? { maximized } : {}),
+          },
+        };
+      },
+      cancelSplitPanelReveal: (ref) => {
+        const threadKey = scopedThreadKey(ref);
+        if (pendingSplitPanelReveal?.key !== threadKey) return;
+        const { standalone } = pendingSplitPanelReveal;
+        pendingSplitPanelReveal = null;
+        if (get().splitPanel?.standalone.has(threadKey)) return;
+        set((state) => ({
+          byThreadKey: restoreStandalonePanel(state.byThreadKey, threadKey, standalone),
+        }));
+      },
+      setSplitPanelScope: (groupId, paneRefs = [], activePaneKey = null) => {
+        const { splitPanel, byThreadKey } = get();
+        const pending = pendingSplitPanelReveal;
+        if (groupId === null && splitPanel === null && pending === null) return;
+        const sameGroup = splitPanel !== null && splitPanel.groupId === groupId;
+        const paneKeys = paneRefs.map(scopedThreadKey);
+        const reveal =
+          activePaneKey !== null &&
+          pending?.key === activePaneKey &&
+          paneKeys.includes(activePaneKey);
+        const discardReveal =
+          pending !== null && (groupId === null || splitPanel?.activePaneKey !== activePaneKey);
+        if (reveal || discardReveal) pendingSplitPanelReveal = null;
+        if (
+          !reveal &&
+          sameGroup &&
+          splitPanel.activePaneKey === activePaneKey &&
+          paneKeys.length === splitPanel.standalone.size &&
+          paneKeys.every((key) => splitPanel.standalone.has(key))
+        )
+          return;
+
+        let nextPanels = { ...byThreadKey };
+        if (pending && discardReveal && !reveal && !splitPanel?.standalone.has(pending.key)) {
+          nextPanels = restoreStandalonePanel(nextPanels, pending.key, pending.standalone);
+        }
+        const standalone = new Map<string, Pick<ThreadRightPanelState, "isOpen" | "maximized">>();
+        const open = sameGroup && splitPanel.open;
+        for (const [key, saved] of splitPanel?.standalone ?? []) {
+          if (sameGroup && paneKeys.includes(key)) {
+            standalone.set(key, saved);
+            continue;
+          }
+          nextPanels = restoreStandalonePanel(nextPanels, key, saved);
+        }
+        for (const key of paneKeys) {
+          const panel = nextPanels[key] ?? EMPTY_THREAD_STATE;
+          const isOpen = open && key === activePaneKey;
+          if (standalone.has(key)) {
+            if (panel.isOpen !== isOpen) nextPanels[key] = { ...panel, isOpen };
+          } else {
+            const { isOpen: wasOpen, maximized, ...rest } = panel;
+            standalone.set(
+              key,
+              pending?.key === key && reveal
+                ? pending.standalone
+                : { isOpen: wasOpen, ...(maximized ? { maximized } : {}) },
+            );
+            nextPanels[key] = { ...rest, isOpen };
+          }
+        }
+        set({
+          byThreadKey: nextPanels,
+          splitPanel: groupId === null ? null : { groupId, activePaneKey, open, standalone },
+        });
+        if (reveal) {
+          const ref = paneRefs.find((paneRef) => scopedThreadKey(paneRef) === activePaneKey);
+          if (ref) get().show(ref);
+        }
+      },
       pendingMaximizeThreadKey: null,
       requestMaximize: (ref) => set({ pendingMaximizeThreadKey: scopedThreadKey(ref) }),
       consumeMaximizeRequest: (ref) => {
@@ -1018,6 +1158,11 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
         let opened = false;
         set((state) => {
           const threadKey = scopedThreadKey(ref);
+          if (
+            state.splitPanel?.standalone.has(threadKey) &&
+            !(activateExisting && state.splitPanel.open)
+          )
+            return state;
           if (request.kind === "diff") {
             const current = selectThreadRightPanelState(state.byThreadKey, ref);
             if (current.proactiveDiffTurnId === request.turnId) return state;
@@ -1686,8 +1831,10 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
       removeThread: (ref) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);
+          if (pendingSplitPanelReveal?.key === threadKey) pendingSplitPanelReveal = null;
           if (
             !(threadKey in state.byThreadKey) &&
+            !state.splitPanel?.standalone.has(threadKey) &&
             !(threadKey in state.threadPanelVisibilityByThreadKey) &&
             !(threadKey in state.userActionRevisionByThreadKey) &&
             !(threadKey in state.closeRevisionByThreadKey) &&
@@ -1696,6 +1843,8 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             return state;
           }
           const { [threadKey]: _removed, ...byThreadKey } = state.byThreadKey;
+          const standalone = state.splitPanel && new Map(state.splitPanel.standalone);
+          standalone?.delete(threadKey);
           const { [threadKey]: _visibility, ...threadPanelVisibilityByThreadKey } =
             state.threadPanelVisibilityByThreadKey;
           const { [threadKey]: _revision, ...userActionRevisionByThreadKey } =
@@ -1706,6 +1855,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             state.terminalObservationsByThreadKey;
           return {
             byThreadKey,
+            splitPanel: state.splitPanel && standalone && { ...state.splitPanel, standalone },
             threadPanelVisibilityByThreadKey,
             userActionRevisionByThreadKey,
             closeRevisionByThreadKey,
@@ -1727,7 +1877,16 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               : [
                   [
                     threadKey,
-                    { ...threadState, surfaces: threadState.surfaces.map(withoutReveal) },
+                    {
+                      ...withStandalonePanel(
+                        threadState,
+                        state.splitPanel?.standalone.get(threadKey) ??
+                          (pendingSplitPanelReveal?.key === threadKey
+                            ? pendingSplitPanelReveal.standalone
+                            : undefined),
+                      ),
+                      surfaces: threadState.surfaces.map(withoutReveal),
+                    },
                   ],
                 ],
           ),

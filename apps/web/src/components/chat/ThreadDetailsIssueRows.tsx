@@ -5,6 +5,7 @@ import type { MouseEvent } from "react";
 
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
+import { prepareSplitPanelReveal } from "~/splitViewNavigation";
 import { useQuietThreadShell, useServerConfigs } from "~/state/entities";
 import { useLinkedIssueDetail } from "~/state/issues";
 import { textDirection } from "~/textDirection";
@@ -61,6 +62,7 @@ function LinkedIssueRow({
       if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
       if (configs.get(threadRef.environmentId)?.environment.capabilities.issues !== true) return;
       event.preventDefault();
+      if (mountScope === "sidebar-tooltip") prepareSplitPanelReveal(threadRef);
       useRightPanelStore.getState().openIssue(threadRef, link);
       onOpen?.();
     },

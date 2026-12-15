@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
@@ -24,6 +24,7 @@ beforeEach(() => {
   useClosedViewStore.setState({ entries: [] });
   useRightPanelStore.setState({
     byThreadKey: {},
+    splitPanel: null,
     threadPanelVisibilityByThreadKey: {},
     terminalObservationsByThreadKey: {},
     userActionRevisionByThreadKey: {},
@@ -42,6 +43,74 @@ async function reloadRightPanelStore() {
 }
 
 describe("rightPanelStore", () => {
+  it("keeps split visibility independent of the standalone state across focus, detach, and reload", async () => {
+    const store = useRightPanelStore.getState();
+    const pane = (ref: typeof refA) =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    store.open(refA, "files");
+    store.setMaximized(refA, true);
+    store.setSplitPanelScope("group", [refA, refB], scopedThreadKey(refB));
+    expect([pane(refA).isOpen, pane(refB).isOpen, pane(refA).maximized]).toEqual([
+      false,
+      false,
+      undefined,
+    ]);
+    expect(store.openProactive(refB, { kind: "subagents", key: "child" }, 0)).toBe(false);
+
+    store.open(refB, "diff");
+    store.setSplitPanelScope("group", [refA, refB], scopedThreadKey(refA));
+    expect([pane(refA).isOpen, pane(refB).isOpen]).toEqual([true, false]);
+    store.close(refA);
+    expect([pane(refA).isOpen, pane(refB).isOpen]).toEqual([false, false]);
+    store.setSplitPanelScope(null);
+    expect(pane(refA)).toMatchObject({ isOpen: true, maximized: true, activeSurfaceId: "files" });
+    expect(pane(refB)).toMatchObject({ isOpen: false, activeSurfaceId: "diff" });
+
+    store.setSplitPanelScope("group", [refA, refB], scopedThreadKey(refB));
+    store.show(refB);
+    await reloadRightPanelStore();
+    expect(pane(refA)).toMatchObject({ isOpen: true, maximized: true });
+    expect(pane(refB).isOpen).toBe(false);
+  });
+
+  it("reveals a restored tab only when its destination pane takes focus", () => {
+    const store = useRightPanelStore.getState();
+    const pane = (ref: typeof refA) =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    store.setSplitPanelScope("group", [refA, refB], scopedThreadKey(refA));
+    store.prepareSplitPanelReveal(refB);
+    store.open(refB, "files");
+    expect([pane(refA).isOpen, pane(refB).isOpen]).toEqual([false, false]);
+    store.setSplitPanelScope("group", [refA, refB], scopedThreadKey(refB));
+    expect(pane(refB)).toMatchObject({ isOpen: true, activeSurfaceId: "files" });
+  });
+
+  it("preserves standalone visibility when an explicit open enters a saved split", () => {
+    const store = useRightPanelStore.getState();
+    const pane = () => selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refB);
+    store.prepareSplitPanelReveal(refB);
+    store.open(refB, "pull-requests");
+    store.setSplitPanelScope("group", [refA, refB], scopedThreadKey(refB));
+    expect(pane()).toMatchObject({ isOpen: true, activeSurfaceId: "pull-requests" });
+    store.setSplitPanelScope(null);
+    expect(pane()).toMatchObject({ isOpen: false, activeSurfaceId: "pull-requests" });
+  });
+
+  it("gives a pane that leaves the split its own visibility while the remaining panes stay in the split", () => {
+    const store = useRightPanelStore.getState();
+    const pane = (ref: typeof refA) =>
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
+    const refC = scopeThreadRef(refA.environmentId, ThreadId.make("thread-C"));
+    store.open(refB, "files");
+    store.setSplitPanelScope("group", [refA, refB, refC], scopedThreadKey(refA));
+    store.setSplitPanelScope("group", [refA, refC], scopedThreadKey(refA));
+    expect(pane(refB).isOpen).toBe(true);
+    store.close(refB);
+    expect(pane(refA).isOpen).toBe(false);
+    store.show(refA);
+    expect([pane(refA).isOpen, pane(refB).isOpen, pane(refC).isOpen]).toEqual([true, false, false]);
+  });
+
   it("opens a hosted side chat's panel actions in its parent's panel until unhosted", () => {
     const store = useRightPanelStore.getState();
     const unhost = hostRightPanel(refB, refA);

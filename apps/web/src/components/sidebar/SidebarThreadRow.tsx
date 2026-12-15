@@ -82,6 +82,7 @@ import { msg, T, useGT, useMessages, Var, plural, part, n } from "gt-react";
 import type { MessageResolver } from "../../i18n/messages";
 
 import { useRightPanelStore } from "../../rightPanelStore";
+import { prepareSplitPanelReveal } from "../../splitViewNavigation";
 import { useUiStateStore } from "../../uiStateStore";
 import { useThreadSelectionStore } from "../../threadSelectionStore";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -1294,11 +1295,13 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     const url = targetUrl ?? pr?.url ?? currentLinkedPr?.url;
     if (!url) return;
     const showInRightPanel = targetUrl !== undefined || readOpensPullRequestsInRightPanel();
+    if (showInRightPanel && !props.isRouteThread) prepareSplitPanelReveal(threadRef);
     const openedInRightPanel =
       props.onOpenPrLink?.(event, url, showInRightPanel ? threadRef : undefined) ?? false;
     if (openedInRightPanel && showInRightPanel && !props.isRouteThread) {
       onThreadActivate(threadRef);
     }
+    if (!openedInRightPanel) useRightPanelStore.getState().cancelSplitPanelReveal(threadRef);
   };
 
   const isLifted = props.sortable?.isDragging || props.dragPreview;
@@ -1438,6 +1441,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     supportsMultiplePullRequests ? thread.pullRequests : undefined,
   );
   const openLinkedItems = () => {
+    if (!props.isRouteThread) prepareSplitPanelReveal(threadRef);
     useRightPanelStore.getState().open(threadRef, "pull-requests");
     if (!props.isRouteThread) onThreadActivate(threadRef);
   };

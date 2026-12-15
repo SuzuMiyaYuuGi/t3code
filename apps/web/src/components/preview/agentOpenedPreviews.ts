@@ -70,7 +70,13 @@ export function revealServerTabs(
     if (surface && force) {
       useRightPanelStore.getState().revealSurface(threadRef, surface.id);
       setActivePreviewTab(threadRef, session.tabId);
-      dockFloatingPreviewInPanel(threadRef);
+      if (useRightPanelStore.getState().byThreadKey[scopedThreadKey(threadRef)]?.isOpen) {
+        dockFloatingPreviewInPanel(threadRef);
+      } else {
+        usePreviewMiniPlayerStore
+          .getState()
+          .open(threadRef, browserMiniPlayerSource(session.tabId));
+      }
     } else if (!surface || !panel?.isOpen) {
       usePreviewMiniPlayerStore.getState().open(threadRef, browserMiniPlayerSource(session.tabId));
     }

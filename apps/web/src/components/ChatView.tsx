@@ -514,8 +514,7 @@ const EMPTY_PENDING_FILE_SURFACE_IDS: ReadonlySet<string> = new Set();
 interface ChatViewPaneMode {
   isActive: boolean;
   isRightPanelOwner: boolean;
-  rightPanelOpen: boolean;
-  onToggleRightPanel: () => void;
+  animatePanelEntry: boolean;
   onActivate: () => void;
   headerSlot: HTMLElement | null;
   rightPanelSlot: HTMLElement | null;
@@ -1415,7 +1414,8 @@ export default function ChatView(props: ChatViewProps) {
     ? withoutConversationSurfaces(storedRightPanelState)
     : storedRightPanelState;
   const shouldUsePlanSidebarSheet = prefersPlanSidebarSheet && rightPanelState.maximized !== true;
-  const activeRightPanelSurface = rightPanelState.isOpen
+  const rightPanelOpen = isActivePane && rightPanelState.isOpen;
+  const activeRightPanelSurface = rightPanelOpen
     ? (rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId) ??
       null)
     : null;
@@ -1435,7 +1435,6 @@ export default function ChatView(props: ChatViewProps) {
   );
   const canReuseTerminal = activeThreadKnownSessionsRaw !== null;
   const previewPanelOpen = activeRightPanelSurface?.kind === "preview" && browserAvailable;
-  const rightPanelOpen = rightPanelState.isOpen;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   // `usePanelPresence` keeps the last open value and compares it by identity, so it takes the
@@ -1443,7 +1442,7 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelPresence = usePanelPresence(
     rightPanelOpen && activeThreadRef !== null,
     storedRightPanelState,
-    panelAnimationsActive,
+    panelAnimationsActive && isActivePane,
     activeThreadKey,
     panelAnimationDurationMs,
   );
@@ -3002,7 +3001,6 @@ export default function ChatView(props: ChatViewProps) {
     shortcuts: rightPanelShortcuts,
   } = useRightPanelActions({
     isActivePane,
-    onToggleRightPanel: paneMode?.onToggleRightPanel,
     activeThreadRef,
     activeProject,
     activeRightPanelSurface,
@@ -3385,8 +3383,6 @@ export default function ChatView(props: ChatViewProps) {
     setTerminalUiLaunchContext(null);
   }
 
-  const toggleVisibleRightPanel = paneMode?.onToggleRightPanel ?? toggleRightPanelStable;
-
   const getShortcutContext = (target?: EventTarget | null) => {
     // Each window has its own focus: a thread pop-out's terminal and panel are in its window.
     const activeElement = ownerDocument.activeElement;
@@ -3522,7 +3518,7 @@ export default function ChatView(props: ChatViewProps) {
   useEffect(() => {
     if (!isActivePane || embedded || backgroundThread || poppedOut) return;
     return window.desktopBridge?.onMenuAction((action) => {
-      if (action === "rightPanel.toggle") toggleVisibleRightPanel();
+      if (action === "rightPanel.toggle") toggleRightPanelStable();
       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
       else if (action === "rightPanel.close") closeActiveRightPanelSurfaceStable();
       else if (action === "thread.copyReference" && !isCommandPaletteOpen()) {
@@ -3534,7 +3530,7 @@ export default function ChatView(props: ChatViewProps) {
     backgroundThread,
     isActivePane,
     poppedOut,
-    toggleVisibleRightPanel,
+    toggleRightPanelStable,
     toggleRightPanelMaximizedStable,
     closeActiveRightPanelSurfaceStable,
     copyActiveThreadReferenceStable,
@@ -4242,8 +4238,14 @@ export default function ChatView(props: ChatViewProps) {
             ? "t3code:preview-panel-width:split"
             : `t3code:preview-panel-width:${activeThreadKey}`
         }
-        sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
-        animationsActive={panelAnimationsActive && !isPaneMode}
+        sheetAnimationDurationMs={
+          panelAnimationsActive && (!rightPanelOpen || paneMode?.animatePanelEntry !== false)
+            ? panelAnimationDurationMs
+            : 0
+        }
+        animationsActive={
+          panelAnimationsActive && (!rightPanelOpen || paneMode?.animatePanelEntry !== false)
+        }
         onCloseSheet={closePreviewPanelStable}
         open={rightPanelOpen}
         keybindings={keybindings}

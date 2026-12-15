@@ -82,7 +82,6 @@ interface RightPanelActionsInput {
   readonly activeProjectCwd: string | null;
   readonly onDiffPanelOpen: (() => void) | undefined;
   readonly isActivePane?: boolean;
-  readonly onToggleRightPanel?: (() => void) | undefined;
 }
 
 export function needsDeviceSetup(
@@ -369,7 +368,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
   }, [embedded, input.isActivePane, togglePreviewPanelStable, view]);
 
   const shortcuts = {
-    "rightPanel.toggle": () => (input.onToggleRightPanel ?? toggleRightPanel)(),
+    "rightPanel.toggle": toggleRightPanel,
     "rightPanel.toggleMaximized": ({ event }) => {
       if (!event.repeat) toggleRightPanelMaximized();
     },

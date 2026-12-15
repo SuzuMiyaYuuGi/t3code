@@ -234,6 +234,23 @@ describe("revealServerTabs", () => {
     expect(floatingTabId()).toBeNull();
   });
 
+  it("floats an existing tab when a forced reveal targets an inactive split pane", () => {
+    setup();
+    const panels = useRightPanelStore.getState();
+    const active = scopeThreadRef(ref.environmentId, ThreadId.make("thread-2"));
+    panels.openBrowser(ref, "tab_a");
+    panels.setSplitPanelScope("group", [ref, active], scopedThreadKey(active));
+    try {
+      panels.open(active, "files");
+      revealServerTabs(ref, [tab("tab_a", true)], { autoShowFloatingPreview: false });
+      expect(floatingTabId()).toBe("tab_a");
+      dockFloatingPreviewInPanel(ref);
+      expect(floatingTabId()).toBe("tab_a");
+    } finally {
+      panels.setSplitPanelScope(null);
+    }
+  });
+
   it("shows a side chat's revealed tab in the parent panel that hosts the side chat", () => {
     setup();
     const sideChatRef = scopeThreadRef(ref.environmentId, ThreadId.make("side-chat-1"));

@@ -42,6 +42,7 @@ import {
   useRightPanelStore,
 } from "../rightPanelStore";
 import { blockConfirmationShortcut } from "../shortcuts/dispatcher";
+import { prepareSplitPanelReveal } from "../splitViewNavigation";
 import { serverEnvironment } from "../state/server";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { readProject, readThreadShell } from "../state/entities";
@@ -263,6 +264,7 @@ export function ReopenClosedViewShortcut() {
         : null;
     const thread = globalPullRequests || globalIssues || workflowRun ? null : readThreadShell(ref);
     if (!workflowRun) {
+      prepareSplitPanelReveal(ref);
       const owner = thread ?? drafts.getDraftThreadByRef(ref) ?? familyRow(ownerFamilies, ref);
       const project = owner
         ? readProject(scopeProjectRef(ref.environmentId, owner.projectId))
@@ -270,6 +272,7 @@ export function ReopenClosedViewShortcut() {
       if (
         !(await reopenClosedView(restore, { openPreview, workspaceAvailable: project !== null }))
       ) {
+        useRightPanelStore.getState().cancelSplitPanelReveal(ref);
         useClosedViewStore.getState().defer(restore.id);
         return;
       }
@@ -277,7 +280,10 @@ export function ReopenClosedViewShortcut() {
     }
     // Workflows need a navigation to restore. Leave the entry for the next press
     // if the user has already moved elsewhere.
-    if (router.history.location !== request.location) return;
+    if (router.history.location !== request.location) {
+      useRightPanelStore.getState().cancelSplitPanelReveal(ref);
+      return;
+    }
 
     let destination;
     if (workflowRun) {
@@ -337,7 +343,10 @@ export function ReopenClosedViewShortcut() {
     // TanStack leaves navigate pending when a history blocker declines the push.
     const canceled = Promise.withResolvers<void>();
     const unsubscribeBlocked = onNavigationBlocked(history, (state) => {
-      if (state.reopenedViewId === restore.id) canceled.resolve();
+      if (state.reopenedViewId === restore.id) {
+        useRightPanelStore.getState().cancelSplitPanelReveal(ref);
+        canceled.resolve();
+      }
     });
     const stopWatching = () => {
       unsubscribeBlocked();
