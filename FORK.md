@@ -368,9 +368,14 @@ joining rules. Claude receives its gateway environment, gateway discovery flag, 
 effort, and a context-aware plain or `[1m]` model ID. Metadata with no matching harness control
 remains informational. Authoritative gateway inventories also keep gateway-discovered custom rows
 available to the chat model picker, while stale manual rows remain scoped to the current settings.
-The generated Codex catalog is deep-merged from the configured Codex JSON, or the instance's
-native `models_cache.json` when no Codex JSON is configured, with explicit custom models appended
-by slug so nested native metadata is retained.
+Codex keeps its live model list when T3 has only a local cache or manual model names.
+Passing either as `model_catalog_json` can hide newer models such as GPT-6.3 Astra or
+prevent Codex from starting. T3 keeps manual entries in its picker and passes through
+the gateway's own Codex catalog only when its entries include the runtime fields Codex requires.
+
+When a gateway model explicitly sets `supports_search_tool` to `false`, T3 disables
+hosted web search for chat and background text generation. A change in support
+reloads the thread configuration. Other models keep Codex's search settings.
 
 Codex adapter setup retains the original shared/shadow-home configuration while adding gateway launch arguments. Resolving an already-substituted shadow home a second time would reject an otherwise valid provider instance.
 
@@ -388,9 +393,9 @@ offering its built-in `image_gen` tool for a custom provider. This option works 
 of catalog discovery and preserves the existing bearer or x-api-key credential configuration.
 
 **Implementation evidence:** `packages/contracts/src/{model,server,settings}.ts`,
-`apps/server/src/provider/{Drivers/ClaudeDriver.ts,ClaudeProvider.ts,GatewayModelCatalog.ts}`,
-`apps/server/src/orchestration-v2/{ProviderAdapterRegistry,ProviderSessionManager}.ts` and their tests,
-`apps/server/src/textGeneration/ClaudeTextGeneration.ts`, `apps/server/src/provider/codexLaunchArgs.ts`,
+`apps/server/src/provider/{Drivers/ClaudeDriver.ts,Drivers/CodexDriver.ts,ClaudeProvider.ts,GatewayModelCatalog.ts}`,
+`apps/server/src/orchestration-v2/{Adapters/CodexAdapterV2,ProviderAdapterRegistry,ProviderSessionManager}.ts` and their tests,
+`apps/server/src/textGeneration/{ClaudeTextGeneration,CodexTextGeneration}.ts`, `apps/server/src/provider/codexLaunchArgs.ts`,
 `apps/server/src/binMain.ts`,
 `apps/web/src/components/settings/{AddProviderInstanceDialog,CompatibleApiGatewaySection,CustomModelMetadataDialog,ProviderInstanceCard,ProviderModelsSection,ProviderSettingsPanel}.tsx`,
 and `apps/web/src/components/settings/providerModelDetails.ts`.
@@ -410,7 +415,7 @@ and launch configuration without restarting T3 or changing the native conversati
 
 Claude adapter and text-generation launches now resolve each selected gateway model through the per-instance catalog, applying `[1m]` model IDs and normalized CLI effort before opening or spawning.
 
-**Last updated:** 2026-11-25
+**Last updated:** 2026-12-15
 
 ### DL027 — Remote editor links select the server account
 

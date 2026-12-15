@@ -1393,6 +1393,7 @@ export const resolveCodexForkBoundary = Effect.fn("CodexAdapterV2.resolveForkBou
 const CodexThreadHistoryMetadata = Schema.Struct({
   thread: Schema.Struct({
     historyMode: Schema.optionalKey(Schema.Literals(["legacy", "paginated"])),
+    model: Schema.optionalKey(Schema.NullOr(Schema.String)),
     status: Schema.optionalKey(Schema.Struct({ type: Schema.String })),
     cwd: Schema.optionalKey(Schema.String),
   }),
@@ -1416,6 +1417,7 @@ const readCodexThreadHistoryMetadata = Effect.fn("CodexAdapterV2.readThreadHisto
     );
     return {
       historyMode: metadata.thread.historyMode,
+      model: metadata.thread.model?.trim() || undefined,
       loaded: metadata.thread.status?.type !== "notLoaded",
       cwd: metadata.thread.cwd,
     };
@@ -1940,6 +1942,7 @@ function codexThreadRuntimeParams(input: {
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
   readonly reasoningEffort?: string | undefined;
   readonly backgroundCompaction: boolean;
+  readonly disableWebSearch: boolean;
 }): {
   readonly cwd?: string;
   readonly model?: string;
@@ -1983,6 +1986,7 @@ function codexThreadRuntimeParams(input: {
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
+      ...(input.disableWebSearch ? { web_search: "disabled" } : {}),
       ...(input.backgroundCompaction ? CODEX_BACKGROUND_COMPACTION_CONFIG : {}),
       ...(input.reasoningEffort === undefined
         ? {}
@@ -2379,7 +2383,12 @@ export const createCodexAdapterV2 = Effect.fn("CodexAdapterV2.createCodexAdapter
     Pick<CodexAdapterV2Options, "viewedIdlePolicy">,
   hooks: Pick<
     CodexAdapterV2Options,
-    "onUsageLimits" | "resolveRuntime" | "resolveModelContextWindow" | "compatibility" | "models"
+    | "onUsageLimits"
+    | "resolveRuntime"
+    | "resolveModelContextWindow"
+    | "supportsHostedWebSearch"
+    | "compatibility"
+    | "models"
   > = {},
 ) {
   const clientFactory = yield* CodexAppServerClientFactory;
@@ -2441,6 +2450,7 @@ export interface CodexAdapterV2Options {
   readonly clientFactory: CodexAppServerClientFactoryShape;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
   readonly resolveModelContextWindow?: (model: string) => number | undefined;
+  readonly supportsHostedWebSearch?: (model: string) => boolean | undefined;
   /** The provider's published models, read per turn for catalog defaults. */
   readonly models?: Effect.Effect<ReadonlyArray<ServerProviderModel>>;
   readonly resolveRuntime?: Effect.Effect<CodexEffectiveRuntime, ProviderSetupError, Scope.Scope>;
@@ -2481,6 +2491,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
   const continuationRequests = adapterOptions.continuationRequests;
+  // Chat Completions gateways can reject the entire request if it includes hosted web search.
+  const disableWebSearchFor = (model: string | undefined) =>
+    model !== undefined && adapterOptions.supportsHostedWebSearch?.(model) === false;
   return ProviderAdapter.ProviderAdapterV2.of({
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
@@ -2781,17 +2794,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // fails every turn once one names a stdio MCP server the config no longer defines.
         const loadedConfig = new Map<
           string,
-          { servers: ReadonlySet<string>; backgroundCompaction: boolean }
+          { servers: ReadonlySet<string>; backgroundCompaction: boolean; disableWebSearch: boolean }
         >();
         const recordLoad = (
           id: string,
           names: CodexMcpServerNames,
           backgroundCompaction: boolean,
+          disableWebSearch: boolean,
         ) => {
           const previous = loadedConfig.get(id);
           loadedConfig.set(id, {
             servers: new Set([...(previous?.servers ?? []), ...names.all]),
-            // An in-place resume cannot change async compaction.
+            // An in-place resume retains the original thread config.
+            disableWebSearch: previous?.disableWebSearch ?? disableWebSearch,
             backgroundCompaction: previous?.backgroundCompaction ?? backgroundCompaction,
           });
         };
@@ -8874,6 +8889,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   threadId,
                   mcpServerNames,
                   params.config["features.async_compaction"] === true,
+                  params.config["web_search"] === "disabled",
                 ),
               ),
             ),
@@ -8921,6 +8937,37 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           },
         );
 
+        const unloadForConfigChange = (threadId: string) =>
+          unsubscribeNativeThread(threadId).pipe(
+            withAppServerDeadline("thread/unsubscribe"),
+            // The RPC succeeded. A delayed close should only fail this thread's reload.
+            Effect.flatMap((closing) =>
+              Deferred.await(closing).pipe(
+                Effect.timeoutOrElse({
+                  duration: CODEX_APP_SERVER_REQUEST_DEADLINE,
+                  orElse: () => {
+                    if (threadClosings.get(threadId) === closing) threadClosings.delete(threadId);
+                    return Effect.fail(
+                      toProtocolError("Codex did not close the thread before reload."),
+                    );
+                  },
+                }),
+              ),
+            ),
+          );
+        const searchDisabledOnLoad = (threadId: string, model: string | undefined) => {
+          if (model !== undefined || adapterOptions.supportsHostedWebSearch === undefined) {
+            return Effect.succeed(disableWebSearchFor(model));
+          }
+          // A fork or resume without an explicit selection inherits the saved model.
+          return ensureInitialized.pipe(
+            Effect.andThen(readCodexThreadHistoryMetadata(client.raw, threadId)),
+            Effect.map((metadata) => disableWebSearchFor(metadata.model)),
+            Effect.orElseSucceed(() => false),
+            withAppServerDeadline("thread/read"),
+          );
+        };
+
         // Once sent, turn/start needs its own RPC deadline so a late answer still has an owner.
         const retryExpired = () =>
           toProtocolError("Codex retry deadline elapsed before turn/start.");
@@ -8961,22 +9008,25 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const mcpServerNames =
               config === undefined ? undefined : codexMcpServerNames(config.mcp_servers);
             const pinned = loadedConfig.get(threadId);
+            const disableWebSearch = disableWebSearchFor(turnInput.modelSelection.model);
             const asyncCompaction = yield* backgroundCompactionEnabled;
             // Reloading without the server list would lose the user's disabled MCP overrides.
             if (
               pinned !== undefined &&
               mcpServerNames !== undefined &&
               (pinned.backgroundCompaction !== asyncCompaction ||
+                pinned.disableWebSearch !== disableWebSearch ||
                 [...pinned.servers].some((name) => !mcpServerNames.all.includes(name)))
             ) {
-              // Only a fresh load drops the removed server's override or changes async compaction.
-              // Like withLoadedThread, resume with the thread's saved model and cwd.
-              yield* unsubscribeNativeThread(threadId);
-              loadedConfig.delete(threadId);
+              // Only a fresh load drops stale per-thread config overrides.
+              yield* unloadForConfigChange(threadId);
               yield* resumeNativeThread(threadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
+                  disableWebSearch,
+                  modelSelection: turnInput.modelSelection,
+                  runtimePolicy: turnInput.runtimePolicy,
                   threadId: turnInput.threadId,
                   mcpSession,
                   mcpServerNames,
@@ -9418,18 +9468,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 readMcpSession(providerThread.appThreadId),
                 // Codex resumes in the thread's saved cwd, whose project config can add servers.
                 readCodexThreadHistoryMetadata(client.raw, threadId).pipe(
-                  Effect.map(({ cwd }) => cwd),
                   Effect.orElseSucceed(() => undefined),
                   withAppServerDeadline("thread/read"),
-                  Effect.flatMap(readMcpServerNames),
+                  Effect.flatMap((metadata) =>
+                    readMcpServerNames(metadata?.cwd).pipe(
+                      Effect.map((mcpServerNames) => ({ mcpServerNames, model: metadata?.model })),
+                    ),
+                  ),
                 ),
                 backgroundCompactionEnabled,
               ]).pipe(
-                Effect.flatMap(([mcpSession, mcpServerNames, backgroundCompaction]) =>
+                Effect.flatMap(([mcpSession, { mcpServerNames, model }, backgroundCompaction]) =>
                   resumeNativeThread(threadId, mcpServerNames, {
                     excludeTurns: true,
                     ...codexThreadRuntimeParams({
                       backgroundCompaction,
+                      disableWebSearch: disableWebSearchFor(model),
                       threadId: providerThread.appThreadId,
                       mcpSession,
                       mcpServerNames,
@@ -9610,11 +9664,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   backgroundCompactionEnabled,
                 ]),
               ),
-              Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) =>
-                client
+              Effect.flatMap(([mcpSession, mcpServerNames, models, backgroundCompaction]) => {
+                const disableWebSearch = disableWebSearchFor(threadInput.modelSelection.model);
+                return client
                   .request("thread/start", {
                     ...codexThreadRuntimeParams({
                       backgroundCompaction,
+                      disableWebSearch,
                       threadId: threadInput.threadId,
                       mcpSession,
                       mcpServerNames,
@@ -9629,11 +9685,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   .pipe(
                     Effect.tap((response) =>
                       Effect.sync(() => {
-                        recordLoad(response.thread.id, mcpServerNames, backgroundCompaction);
+                        recordLoad(
+                          response.thread.id,
+                          mcpServerNames,
+                          backgroundCompaction,
+                          disableWebSearch,
+                        );
                       }),
                     ),
-                  ),
-              ),
+                  );
+              }),
               Effect.tap((response) => {
                 appThreadByNativeThread.set(response.thread.id, threadInput.threadId);
                 return reportStartupPhase().pipe(
@@ -9668,10 +9729,19 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               if (appThreadId != null) appThreadByNativeThread.set(nativeThreadId, appThreadId);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const asyncCompaction = yield* backgroundCompactionEnabled;
+              const disableWebSearch = yield* searchDisabledOnLoad(
+                nativeThreadId,
+                threadInput.modelSelection?.model,
+              );
+              const pinned = loadedConfig.get(nativeThreadId);
+              if (pinned !== undefined && pinned.disableWebSearch !== disableWebSearch) {
+                yield* unloadForConfigChange(nativeThreadId);
+              }
               const resume = resumeNativeThread(nativeThreadId, mcpServerNames, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: asyncCompaction,
+                  disableWebSearch,
                   threadId: appThreadId,
                   mcpSession: yield* readMcpSession(appThreadId),
                   mcpServerNames,
@@ -10899,7 +10969,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   ]),
                 ),
               );
-              const { historyMode, loaded, cwd } = yield* ensureInitialized.pipe(
+              const { historyMode, loaded, cwd, model } = yield* ensureInitialized.pipe(
                 Effect.andThen(readCodexThreadHistoryMetadata(client.raw, threadId)),
               );
               if (historyMode !== "paginated") {
@@ -10918,6 +10988,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
                     backgroundCompaction: asyncCompaction,
+                    disableWebSearch: disableWebSearchFor(model),
                     threadId: threadInput.providerThread.appThreadId,
                     mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
                     mcpServerNames,
@@ -10967,12 +11038,17 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const boundary = yield* resolveCodexForkBoundary(threadInput);
               const mcpServerNames = yield* readMcpServerNames(threadInput.runtimePolicy?.cwd);
               const forkBackgroundCompaction = yield* backgroundCompactionEnabled;
+              const disableWebSearch = yield* searchDisabledOnLoad(
+                threadId,
+                threadInput.modelSelection?.model,
+              );
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
                   backgroundCompaction: forkBackgroundCompaction,
+                  disableWebSearch,
                   threadId: threadInput.targetThreadId,
                   mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
                   mcpServerNames,
@@ -11012,7 +11088,12 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
-              recordLoad(response.thread.id, mcpServerNames, forkBackgroundCompaction);
+              recordLoad(
+                response.thread.id,
+                mcpServerNames,
+                forkBackgroundCompaction,
+                disableWebSearch,
+              );
               let forkedThread = response.thread;
               if (boundary.rollbackTurnCount > 0) {
                 const { historyMode } = yield* ensureInitialized.pipe(

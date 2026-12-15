@@ -46,6 +46,7 @@ describe("gateway model catalog parsing", () => {
       models: [
         {
           slug: "gpt-private",
+          supports_search_tool: false,
           display_name: "GPT Private",
           description: "Private routed model",
           context_window: 200_000,
@@ -66,6 +67,7 @@ describe("gateway model catalog parsing", () => {
       {
         slug: "gpt-private",
         name: "GPT Private",
+        supportsHostedWebSearch: false,
         description: "Private routed model",
         metadata: {
           contextWindowTokens: 200_000,
@@ -159,6 +161,21 @@ describe("gateway model catalog parsing", () => {
   });
 });
 
+const launchModel = {
+  slug: "chat-only",
+  display_name: "Chat only",
+  supports_search_tool: false,
+  supported_reasoning_levels: [{ effort: "high", description: "High" }],
+  shell_type: "unified_exec",
+  visibility: "list",
+  supported_in_api: true,
+  priority: 1,
+  support_verbosity: true,
+  truncation_policy: { mode: "tokens", limit: 10000 },
+  experimental_supported_tools: [],
+  base_instructions: "Test only",
+};
+
 describe("Codex catalog generation", () => {
   it("deep-merges custom models without dropping configured metadata", () => {
     expect(
@@ -193,7 +210,7 @@ describe("Codex catalog generation", () => {
     });
   });
 
-  it.effect("falls back to the native cache when no gateway catalog is configured", () =>
+  it.effect("keeps a stale native cache and manual Astra entry out of Codex launch overrides", () =>
     Effect.gen(function* () {
       const serverConfig = yield* ServerConfig.ServerConfig;
       const fileSystem = yield* FileSystem.FileSystem;
@@ -202,31 +219,64 @@ describe("Codex catalog generation", () => {
       yield* fileSystem.writeFileString(
         `${nativeHome}/models_cache.json`,
         encodeUnknownJson({
-          metadata: { nested: { retained: true } },
-          models: [{ slug: "native-model", display_name: "Native Model", context_window: 123_000 }],
+          models: [
+            { slug: "gpt-6-astra", supported_reasoning_levels: [], supports_search_tool: false },
+          ],
         }),
       );
-
       const catalog = yield* makeGatewayModelCatalog({
         instanceId: ProviderInstanceId.make("codex_native_cache_fallback_test"),
         settings: undefined,
         environment: {},
         nativeCodexHomePath: nativeHome,
-        customModels: [{ slug: "custom-model", name: "Custom Model" }],
+        customModels: [{ slug: "gpt-6.3-astra", name: "GPT-6.3 Astra" }],
       });
       const snapshot = yield* catalog.current;
-      expect(snapshot.codexCatalogPath).toBeDefined();
-      const generated = decodeUnknownJson(
-        yield* fileSystem.readFileString(snapshot.codexCatalogPath as string),
-      );
-      expect(generated).toEqual({
-        metadata: { nested: { retained: true } },
-        models: [
-          { slug: "native-model", display_name: "Native Model", context_window: 123_000 },
-          { slug: "custom-model", display_name: "Custom Model" },
-        ],
-      });
+      expect(snapshot.models.map((model) => model.slug)).toEqual(["gpt-6-astra", "gpt-6.3-astra"]);
+      expect(snapshot.models[0]?.supportsHostedWebSearch).toBeUndefined();
+      expect(snapshot.codexCatalogPath).toBeUndefined();
     }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(() => Response.json({ models: [] })))),
+  );
+
+  it.effect(
+    "preserves the gateway search flag and keeps manual rows out of the CLI catalog",
+    () => {
+      const raw = { models: [launchModel] };
+      return Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const input = {
+          instanceId: ProviderInstanceId.make("codex_gateway_search_test"),
+          settings: decodeGatewaySettings({
+            enabled: true,
+            baseUrl: "https://gateway.example/v1",
+            catalogFormat: "auto",
+            authMode: "bearer",
+          }),
+          environment: {},
+          customModels: ["manual"],
+        };
+        const catalog = yield* makeGatewayModelCatalog(input);
+        const fresh = yield* catalog.refresh;
+        const cached = yield* (yield* makeGatewayModelCatalog(input)).current;
+        for (const snapshot of [fresh, cached]) {
+          expect(snapshot.models[0]?.supportsHostedWebSearch).toBe(false);
+          expect(decodeUnknownJson(yield* fs.readFileString(snapshot.codexCatalogPath!))).toEqual(
+            raw,
+          );
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          gatewayTestLayer((request) =>
+            Response.json(
+              new URL(request.url).searchParams.has("client_version")
+                ? raw
+                : { data: [{ id: "chat-only", context_length: 100_000 }] },
+            ),
+          ),
+        ),
+      );
+    },
   );
 });
 
@@ -566,7 +616,19 @@ describe("gateway model catalog cache and URL validation", () => {
     );
   });
 
-  it.effect("does not expose a Codex catalog path for an empty catalog", () =>
+  it.effect.each([
+    { name: "empty", models: [] },
+    {
+      name: "invalid reasoning levels",
+      models: [{ ...launchModel, supported_reasoning_levels: ["high"] }],
+    },
+    {
+      name: "incomplete",
+      models: [
+        { slug: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", supported_reasoning_levels: [] },
+      ],
+    },
+  ])("keeps an $name catalog out of Codex launch arguments", ({ models }) =>
     Effect.gen(function* () {
       const catalog = yield* makeGatewayModelCatalog({
         instanceId: ProviderInstanceId.make("codex_gateway_empty_catalog_test"),
@@ -579,12 +641,41 @@ describe("gateway model catalog cache and URL validation", () => {
         environment: {},
       });
 
-      expect(yield* catalog.refresh).toMatchObject({
-        source: "network",
+      const fresh = yield* catalog.refresh;
+      expect(fresh.source).toBe("network");
+      expect(fresh.models.map((model) => model.slug)).toEqual(models.map((model) => model.slug));
+      expect((yield* catalog.current).codexCatalogPath).toBeUndefined();
+    }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(() => Response.json({ models })))),
+  );
+
+  it.effect("does not publish stale native models for an empty OpenAI gateway", () =>
+    Effect.gen(function* () {
+      const { providerStatusCacheDir } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(providerStatusCacheDir, { recursive: true });
+      yield* fs.writeFileString(
+        `${providerStatusCacheDir}/models_cache.json`,
+        encodeUnknownJson({ models: [{ slug: "gpt-6-astra", supports_search_tool: false }] }),
+      );
+      const input = {
+        instanceId: ProviderInstanceId.make("codex_empty_gateway"),
+        nativeCodexHomePath: providerStatusCacheDir,
+        settings: decodeGatewaySettings({
+          enabled: true,
+          baseUrl: "https://gateway.example/v1",
+          catalogFormat: "openai",
+          authMode: "bearer",
+        }),
+        environment: {},
+      };
+      const catalog = yield* makeGatewayModelCatalog(input);
+      expect((yield* catalog.current).models[0]?.supportsHostedWebSearch).toBeUndefined();
+      expect(yield* catalog.refresh).toMatchObject({ source: "network", models: [] });
+      expect(yield* (yield* makeGatewayModelCatalog(input)).current).toMatchObject({
+        source: "cache",
         models: [],
       });
-      expect((yield* catalog.current).codexCatalogPath).toBeUndefined();
-    }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(() => Response.json({ models: [] })))),
+    }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(() => Response.json({ data: [] })))),
   );
 
   it.effect("rejects non-HTTP and credential-bearing gateway URLs before fetching", () => {
