@@ -1071,13 +1071,13 @@ Fork Release builds the platform-independent desktop and server bundles once on 
 
 ### DL078 — Local desktop artifacts retain update tracks
 
-Packaged local desktop artifacts include the official Stable or Nightly GitHub update feed. The build resolves the feed repository from `T3CODE_DESKTOP_UPDATE_REPOSITORY` or `GITHUB_REPOSITORY`, then uses the official repository for local builds. CI preview and E2E test artifacts remain feedless, and explicit repository configuration still wins. Fork release jobs continue to point their artifacts at the fork repository through the explicit variable. This lets a locally built app switch between Stable and Nightly from Settings without changing the release workflow.
+Packaged local desktop artifacts include the fork's Stable or Nightly GitHub update feed. The build resolves the feed repository from `T3CODE_DESKTOP_UPDATE_REPOSITORY` or `GITHUB_REPOSITORY`, then uses `Type-Delta/t3code` for local builds. CI preview and E2E test artifacts remain feedless, and explicit repository configuration still wins. Fork release jobs continue to point their artifacts at the fork repository through the explicit variable. This lets a locally built app switch between Stable and Nightly from Settings without changing the release workflow.
 
 **Implementation evidence:** `scripts/build-desktop-artifact.ts` and `scripts/build-desktop-artifact.test.ts`.
 
 **Recorded validation:** The focused desktop artifact suite passed with 34 tests, changed-file formatting and lint passed, and `git diff --check` passed.
 
-**Last updated:** 2026-12-08
+**Last updated:** 2026-12-16
 
 ### DL079 — Replay answered live questions after provider delivery failure
 
@@ -1146,6 +1146,16 @@ A second section addresses Codex models, notably GPT-6.3 Astra, that end a turn 
 **Implementation evidence:** `apps/server/src/provider/CodexDeveloperInstructions.ts` and `apps/server/src/provider/CodexDeveloperInstructions.test.ts`.
 
 **Recorded validation:** The focused developer-instructions test covers the per-entry size cap, full-access composition, transient overload guidance, duplicate-prompt prevention, quota handling, and task-persistence guidance.
+
+**Last updated:** 2026-12-16
+
+### DL085 — Fork releases carry current upstream migrations and track the fork
+
+The fork keeps the upstream migration definitions through `147_WorkflowStepThreadIndex` in its server bundle. This includes the index rebuilds and scheduled-task columns added after the 0.1.1601 nightly was published. A database written by a newer fork or upstream build can therefore start on the fork release line without dropping migration rows or rebuilding user data from an older snapshot. The desktop artifact and CLI release defaults point at `Type-Delta/t3code`, so the compatible server and its updater stay on the same fork release line.
+
+**Implementation evidence:** `apps/server/src/persistence/Migrations.ts`, `apps/server/src/persistence/Migrations/138_ActiveShellIndexDelegatedFrom.ts` through `147_WorkflowStepThreadIndex.ts`, `scripts/build-desktop-artifact.ts`, `packages/shared/src/cliRelease.ts`, and `apps/desktop/src/updates/DesktopUpdates.ts`.
+
+**Recorded validation:** A Windows nightly built with these migrations started against a database already at migration 147; `/.well-known/t3/environment` returned HTTP 200 and SQLite `integrity_check` and `foreign_key_check` passed. Focused updater, release-notes, desktop artifact, and migration tests pass, and repo-wide `vp run check` passes.
 
 **Last updated:** 2026-12-16
 

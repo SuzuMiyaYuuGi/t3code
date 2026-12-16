@@ -381,7 +381,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.deepStrictEqual(release.publish, [
         {
           provider: "github",
-          owner: "pingdotgg",
+          owner: "Type-Delta",
           repo: "t3code",
           releaseType: "release",
         },
@@ -389,7 +389,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "Type-Delta/t3code" } }),
         ),
       ),
     ),
@@ -414,7 +414,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     Effect.gen(function* () {
       assert.deepStrictEqual(yield* resolveGitHubPublishConfig("latest"), {
         provider: "github",
-        owner: "pingdotgg",
+        owner: "Type-Delta",
         repo: "t3code",
         releaseType: "release",
       });
@@ -465,7 +465,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "pingdotgg/t3code" } }),
+          ConfigProvider.fromEnv({ env: { GITHUB_REPOSITORY: "Type-Delta/t3code" } }),
         ),
       ),
     ),
