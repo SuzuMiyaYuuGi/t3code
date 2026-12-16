@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Schema from "effect/Schema";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
@@ -617,19 +618,25 @@ describe("gateway model catalog cache and URL validation", () => {
   });
 
   it.effect.each([
-    { name: "empty", models: [] },
+    { name: "empty", models: [], warning: undefined },
     {
       name: "invalid reasoning levels",
       models: [{ ...launchModel, supported_reasoning_levels: ["high"] }],
+      warning: `${launchModel.slug}: Expected object`,
     },
     {
       name: "incomplete",
       models: [
         { slug: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", supported_reasoning_levels: [] },
       ],
+      warning: 'gpt-6.3-astra: Missing key at ["shell_type"]',
     },
-  ])("keeps an $name catalog out of Codex launch arguments", ({ models }) =>
-    Effect.gen(function* () {
+  ])("keeps an $name catalog out of Codex launch arguments", ({ models, warning }) => {
+    const warnings: string[] = [];
+    const logger = Logger.make(({ logLevel, message }) => {
+      if (logLevel === "Warn") warnings.push(JSON.stringify(message));
+    });
+    return Effect.gen(function* () {
       const catalog = yield* makeGatewayModelCatalog({
         instanceId: ProviderInstanceId.make("codex_gateway_empty_catalog_test"),
         settings: decodeGatewaySettings({
@@ -645,8 +652,18 @@ describe("gateway model catalog cache and URL validation", () => {
       expect(fresh.source).toBe("network");
       expect(fresh.models.map((model) => model.slug)).toEqual(models.map((model) => model.slug));
       expect((yield* catalog.current).codexCatalogPath).toBeUndefined();
-    }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(() => Response.json({ models })))),
-  );
+      if (warning === undefined) expect(warnings).toEqual([]);
+      else expect(warnings.join("\n")).toContain(JSON.stringify(warning).slice(1, -1));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          gatewayTestLayer(() => Response.json({ models })),
+          Logger.layer([logger], { mergeWithExisting: false }),
+        ),
+      ),
+    );
+  });
 
   it.effect("does not publish stale native models for an empty OpenAI gateway", () =>
     Effect.gen(function* () {

@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Option from "effect/Option";
@@ -603,35 +604,59 @@ const writeJsonFile = (filePath: string, value: unknown) =>
 
 // A picker row is not a Codex ModelInfo. model_catalog_json replaces live discovery,
 // and Codex rejects the whole file if even one row lacks its runtime fields.
-// Leave the model list to Codex for native caches and partial gateway catalogs.
-const hasLaunchCatalog = Schema.is(
-  Schema.Struct({
-    models: Schema.NonEmptyArray(
-      Schema.Struct({
-        slug: Schema.NonEmptyString,
-        display_name: Schema.String,
-        supported_reasoning_levels: Schema.Array(
-          Schema.Struct({ effort: Schema.String, description: Schema.String }),
-        ),
-        shell_type: Schema.String,
-        visibility: Schema.String,
-        supported_in_api: Schema.Boolean,
-        priority: Schema.Int,
-        support_verbosity: Schema.Boolean,
-        truncation_policy: Schema.Struct({ mode: Schema.String, limit: Schema.Int }),
-        experimental_supported_tools: Schema.Array(Schema.String),
-        base_instructions: Schema.optionalKey(Schema.NullOr(Schema.String)),
-        model_messages: Schema.optionalKey(
-          Schema.NullOr(Schema.Struct({ instructions_template: Schema.String })),
-        ),
-      }).check(
-        Schema.makeFilter(
-          (model) => model.base_instructions != null || model.model_messages != null,
-        ),
-      ),
-    ),
+const CodexLaunchModel = Schema.Struct({
+  slug: Schema.NonEmptyString,
+  display_name: Schema.String,
+  supported_reasoning_levels: Schema.Array(
+    Schema.Struct({ effort: Schema.String, description: Schema.String }),
+  ),
+  shell_type: Schema.String,
+  visibility: Schema.String,
+  supported_in_api: Schema.Boolean,
+  priority: Schema.Int,
+  support_verbosity: Schema.Boolean,
+  truncation_policy: Schema.Struct({ mode: Schema.String, limit: Schema.Int }),
+  experimental_supported_tools: Schema.Array(Schema.String),
+  base_instructions: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  model_messages: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ instructions_template: Schema.String })),
+  ),
+}).check(
+  Schema.makeFilter((model) => model.base_instructions != null || model.model_messages != null, {
+    message: "Expected base_instructions or model_messages",
   }),
 );
+const decodeCodexLaunchModel = Schema.decodeUnknownResult(CodexLaunchModel, { errors: "all" });
+
+// Passes a gateway Codex catalog only when every row loads; otherwise Codex keeps live
+// discovery and gateway-only models fall back to Codex defaults (e.g. its context window),
+// so the rejected rows are logged for tracing.
+const isLaunchCatalog = Effect.fn("GatewayModelCatalog.isLaunchCatalog")(function* (
+  instanceId: ProviderInstanceId,
+  rawCodexCatalog: unknown,
+) {
+  const models = record(rawCodexCatalog)?.["models"];
+  if (!Array.isArray(models) || models.length === 0) return false;
+  const rejected = models.flatMap((model) => {
+    const result = decodeCodexLaunchModel(model);
+    return Result.isFailure(result)
+      ? [
+          `${modelIdentity(model) ?? "<unnamed>"}: ${result.failure.message.replaceAll(/\n\s+/gu, " ").replaceAll("\n", "; ")}`,
+        ]
+      : [];
+  });
+  if (rejected.length === 0) return true;
+  yield* Effect.logWarning(
+    "Gateway Codex catalog has rows Codex cannot load; Codex will use live discovery, and gateway-only models fall back to Codex defaults.",
+    {
+      instanceId,
+      rejectedCount: rejected.length,
+      modelCount: models.length,
+      rejected: rejected.slice(0, 20),
+    },
+  );
+  return false;
+});
 
 const writeCodexCatalog = (filePath: string, rawCodexCatalog: unknown) =>
   writeJsonFile(filePath, rawCodexCatalog);
@@ -809,7 +834,7 @@ export const makeGatewayModelCatalog = Effect.fn("makeGatewayModelCatalog")(func
         Effect.provideService(FileSystem.FileSystem, fileSystem),
       )
     : undefined;
-  const hasInitialCodexCatalog = hasLaunchCatalog(cached?.rawCodexCatalog);
+  const hasInitialCodexCatalog = yield* isLaunchCatalog(input.instanceId, cached?.rawCodexCatalog);
   // Reparse older caches that kept the raw gateway response but dropped the search flag.
   // A successful empty inventory is authoritative, even when a native cache exists.
   const initialModels = cached
@@ -892,7 +917,7 @@ export const makeGatewayModelCatalog = Effect.fn("makeGatewayModelCatalog")(func
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       );
-      const hasCodexCatalog = hasLaunchCatalog(catalog.rawCodexCatalog);
+      const hasCodexCatalog = yield* isLaunchCatalog(input.instanceId, catalog.rawCodexCatalog);
       if (hasCodexCatalog) {
         yield* writeCodexCatalog(codexCatalogPath, catalog.rawCodexCatalog).pipe(
           Effect.provideService(FileSystem.FileSystem, fileSystem),

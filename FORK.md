@@ -372,6 +372,8 @@ Codex keeps its live model list when T3 has only a local cache or manual model n
 Passing either as `model_catalog_json` can hide newer models such as GPT-6.3 Astra or
 prevent Codex from starting. T3 keeps manual entries in its picker and passes through
 the gateway's own Codex catalog only when its entries include the runtime fields Codex requires.
+Otherwise the server logs a warning that names each rejected row and its missing fields,
+because gateway-only models then fall back to Codex defaults such as its context window.
 
 When a gateway model explicitly sets `supports_search_tool` to `false`, T3 disables
 hosted web search for chat and background text generation. A change in support
