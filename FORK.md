@@ -1130,13 +1130,15 @@ When an Antigravity provider instance (machine-wide or project-enabled) is enabl
 
 **Last updated:** 2026-12-15
 
-### DL081 — Codex provider-recovery instructions
+### DL084 — Codex provider-recovery and task-persistence instructions
 
 Codex turns receive a separate T3 Code recovery section in their developer instructions. It tells the agent to preserve the original request and completed work when the provider reports transient overload, HTTP 503, stream disconnect, or reconnecting, and to wait for T3's bounded continuation without resending the prompt, duplicating tool calls, starting parallel attempts, or switching models. Quota and 429 responses remain separate so the agent does not loop on a limit and reports a reset hint when available.
 
+A second section addresses Codex models, notably GPT-6.3 Astra, that end a turn mid-task: after a plan or progress update, or on the first failed command. Unless the user asked only for a plan, an answer, or a review, it tells the agent to keep working until the request is resolved, to diagnose failures and try a different permitted approach instead of repeating one that failed, and to stop only when the work is verified, the user asked to stop or wait, or a blocker only the user can resolve remains, reporting what is done, what remains, and the blocker.
+
 **Implementation evidence:** `apps/server/src/provider/CodexDeveloperInstructions.ts` and `apps/server/src/provider/CodexDeveloperInstructions.test.ts`.
 
-**Recorded validation:** The focused developer-instructions test covers the per-entry size cap, full-access composition, transient overload guidance, duplicate-prompt prevention, and quota handling.
+**Recorded validation:** The focused developer-instructions test covers the per-entry size cap, full-access composition, transient overload guidance, duplicate-prompt prevention, quota handling, and task-persistence guidance.
 
 **Last updated:** 2026-12-16
 

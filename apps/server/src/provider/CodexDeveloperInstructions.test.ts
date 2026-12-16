@@ -48,4 +48,19 @@ describe("buildCodexAdditionalContext", () => {
     );
     NodeAssert.notEqual(context.t3_code_provider_recovery, context.t3_code_full_access);
   });
+
+  it("tells every Codex turn to finish the task instead of stopping early", () => {
+    const context = buildCodexAdditionalContext({
+      model: "gpt-6.3-astra",
+      runtimeMode: "approval-required",
+    });
+
+    NodeAssert.match(
+      context.t3_code_task_persistence.value,
+      /until the user's request is fully resolved/,
+    );
+    NodeAssert.match(context.t3_code_task_persistence.value, /find the cause, and try a fix/);
+    NodeAssert.match(context.t3_code_task_persistence.value, /the user asked you to stop or wait/);
+    NodeAssert.match(context.t3_code_task_persistence.value, /asked only for a plan/);
+  });
 });
