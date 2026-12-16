@@ -32,4 +32,20 @@ describe("buildCodexAdditionalContext", () => {
       },
     );
   });
+
+  it("includes recovery guidance without merging it into the full-access context", () => {
+    const context = buildCodexAdditionalContext({
+      model: "gpt-6.3-astra",
+      reasoningEffort: "high",
+      runtimeMode: "full-access",
+    });
+
+    NodeAssert.match(context.t3_code_provider_recovery.value, /HTTP 503/);
+    NodeAssert.match(context.t3_code_provider_recovery.value, /Do not resend the original prompt/);
+    NodeAssert.match(
+      context.t3_code_provider_recovery.value,
+      /A 429 or explicit quota-limit response/,
+    );
+    NodeAssert.notEqual(context.t3_code_provider_recovery, context.t3_code_full_access);
+  });
 });

@@ -1130,6 +1130,16 @@ When an Antigravity provider instance (machine-wide or project-enabled) is enabl
 
 **Last updated:** 2026-12-15
 
+### DL081 — Codex provider-recovery instructions
+
+Codex turns receive a separate T3 Code recovery section in their developer instructions. It tells the agent to preserve the original request and completed work when the provider reports transient overload, HTTP 503, stream disconnect, or reconnecting, and to wait for T3's bounded continuation without resending the prompt, duplicating tool calls, starting parallel attempts, or switching models. Quota and 429 responses remain separate so the agent does not loop on a limit and reports a reset hint when available.
+
+**Implementation evidence:** `apps/server/src/provider/CodexDeveloperInstructions.ts` and `apps/server/src/provider/CodexDeveloperInstructions.test.ts`.
+
+**Recorded validation:** The focused developer-instructions test covers the per-entry size cap, full-access composition, transient overload guidance, duplicate-prompt prevention, and quota handling.
+
+**Last updated:** 2026-12-16
+
 ## Sync Checklist
 
 Project-specific checks every upstream sync runs, in addition to the full test suite, `vp run check` (format, lint, type-aware Effect checks, and marketing typecheck), builds, and a smoke test of upstream and fork features.
