@@ -39,13 +39,11 @@ describe("buildCodexAdditionalContext", () => {
       reasoningEffort: "high",
       runtimeMode: "full-access",
     });
+    const recovery = context.t3_code_provider_recovery?.value ?? "";
 
-    NodeAssert.match(context.t3_code_provider_recovery.value, /HTTP 503/);
-    NodeAssert.match(context.t3_code_provider_recovery.value, /Do not resend the original prompt/);
-    NodeAssert.match(
-      context.t3_code_provider_recovery.value,
-      /A 429 or explicit quota-limit response/,
-    );
+    NodeAssert.match(recovery, /HTTP 503/);
+    NodeAssert.match(recovery, /Do not resend the original prompt/);
+    NodeAssert.match(recovery, /A 429 or explicit quota-limit response/);
     NodeAssert.notEqual(context.t3_code_provider_recovery, context.t3_code_full_access);
   });
 
@@ -54,13 +52,11 @@ describe("buildCodexAdditionalContext", () => {
       model: "gpt-6.3-astra",
       runtimeMode: "approval-required",
     });
+    const persistence = context.t3_code_task_persistence?.value ?? "";
 
-    NodeAssert.match(
-      context.t3_code_task_persistence.value,
-      /until the user's request is fully resolved/,
-    );
-    NodeAssert.match(context.t3_code_task_persistence.value, /find the cause, and try a fix/);
-    NodeAssert.match(context.t3_code_task_persistence.value, /the user asked you to stop or wait/);
-    NodeAssert.match(context.t3_code_task_persistence.value, /asked only for a plan/);
+    NodeAssert.match(persistence, /until the user's request is fully resolved/);
+    NodeAssert.match(persistence, /find the cause, and try a fix/);
+    NodeAssert.match(persistence, /the user asked you to stop or wait/);
+    NodeAssert.match(persistence, /asked only for a plan/);
   });
 });
