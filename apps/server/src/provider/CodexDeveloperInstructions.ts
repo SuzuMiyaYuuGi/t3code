@@ -23,6 +23,30 @@ Do not repeat the same rejected request. Always honor an explicit user refusal o
   },
 } satisfies Record<string, V2TurnStartParams__AdditionalContextEntry>;
 
+/** Keep transient provider failures from being mistaken for completed work. */
+export const CODEX_PROVIDER_RECOVERY_CONTEXT = {
+  t3_code_provider_recovery: {
+    kind: "application",
+    value: `When a provider reports overload, HTTP 503, a transient stream disconnect, or reconnecting, treat it as a temporary failure. Preserve the user's original request and completed work. Do not claim success or abandon the task solely because of that response.
+
+T3 Code may automatically continue the same turn. Let that continuation finish before taking another action. Do not resend the original prompt, duplicate a tool call, start a parallel attempt, or switch models because of one transient provider failure.
+
+A 429 or explicit quota-limit response is different from transient overload. Do not loop on it. Preserve the work and report the limit and reset time when the provider supplies one. If T3 reports that continuation is exhausted or the failure is non-retryable, explain what completed and the exact remaining blocker without claiming the task finished.`,
+  },
+} satisfies Record<string, V2TurnStartParams__AdditionalContextEntry>;
+
+/** Some Codex models end turns early with a plan or an unresolved error instead of finishing. */
+export const CODEX_TASK_PERSISTENCE_CONTEXT = {
+  t3_code_task_persistence: {
+    kind: "application",
+    value: `Keep working until the user's request is fully resolved before ending your turn. Unless the user asked only for a plan, an answer, or a review, do not stop after a plan, a partial change, a progress update, or a promise to continue; carry out the next step yourself.
+
+When a command, test, build, or tool fails, read the error, find the cause, and try a fix or another permitted approach. Do not end the turn just because something failed, and do not repeat an approach that already failed the same way. Do not ask the user a question you can answer by reading the code, docs, or output, or by running a command.
+
+End the turn only when the work is done and verified, the user asked you to stop or wait, or a real blocker remains that only the user can resolve, such as missing credentials, a decision outside the request, or a denied permission. In that case, state what is done, what remains, and the exact blocker. Never claim success for work you did not finish.`,
+  },
+} satisfies Record<string, V2TurnStartParams__AdditionalContextEntry>;
+
 const T3_CODE_THREAD_TOOL_INSTRUCTIONS = `
 
 ## T3 Code threads
@@ -69,6 +93,8 @@ export function buildCodexAdditionalContext(
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...(runtime.runtimeMode === "full-access" ? CODEX_FULL_ACCESS_CONTEXT : {}),
+    ...CODEX_PROVIDER_RECOVERY_CONTEXT,
+    ...CODEX_TASK_PERSISTENCE_CONTEXT,
     ...Object.fromEntries(
       t3CodeOrchestrationSections(availability.nativeSubagents, { themeRouting: true }).map(
         (section, index) => [

@@ -164,11 +164,13 @@ An authenticated Codex app-server probe gives model and skill discovery its rema
 
 The fork's optional discovery behavior composes with upstream startup-work grace and shared app-server retirement. The V2 adapter treats retryable native turn errors as warnings and converts typed non-retryable errors to a failed terminal turn, leaving an available session ready to accept a follow-up. A dead app-server makes the session unavailable.
 
+When Codex reports an overloaded server through HTTP 503 or a failed response stream, T3 continues the same thread under the existing capacity retry limit. It sends no duplicate prompt and keeps the selected model. A generic 503 or dropped stream alone does not trigger continuation. HTTP 429 still follows the usage-limit policy.
+
 **Implementation evidence:** `apps/server/src/provider/CodexProvider.ts`, `CodexProvider.catalog.test.ts`, and `apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts` and its tests, `packages/provider-core/src/server/ProviderAdapter.ts`, and `packages/contracts/src/orchestrationV2.ts`.
 
 **Recorded validation:** catalog fixtures replay skills/model RPC errors and a slow startup refresh. Adapter replays cover retryable errors, terminal failures and retirement of an unresponsive shared app-server. An earlier live Codex shim check retained the configured instance after either discovery RPC failed.
 
-**Last updated:** 2026-12-01
+**Last updated:** 2026-12-15
 
 ### DL014 — Loadable checkpoint diffs with a legacy baseline fallback
 
@@ -1127,6 +1129,18 @@ When an Antigravity provider instance (machine-wide or project-enabled) is enabl
 **Recorded validation:** `vp test run apps/server/src/provider/AntigravityAutoInstall.test.ts` and repo-wide `vp run check` pass.
 
 **Last updated:** 2026-12-15
+
+### DL084 — Codex provider-recovery and task-persistence instructions
+
+Codex turns receive a separate T3 Code recovery section in their developer instructions. It tells the agent to preserve the original request and completed work when the provider reports transient overload, HTTP 503, stream disconnect, or reconnecting, and to wait for T3's bounded continuation without resending the prompt, duplicating tool calls, starting parallel attempts, or switching models. Quota and 429 responses remain separate so the agent does not loop on a limit and reports a reset hint when available.
+
+A second section addresses Codex models, notably GPT-6.3 Astra, that end a turn mid-task: after a plan or progress update, or on the first failed command. Unless the user asked only for a plan, an answer, or a review, it tells the agent to keep working until the request is resolved, to diagnose failures and try a different permitted approach instead of repeating one that failed, and to stop only when the work is verified, the user asked to stop or wait, or a blocker only the user can resolve remains, reporting what is done, what remains, and the blocker.
+
+**Implementation evidence:** `apps/server/src/provider/CodexDeveloperInstructions.ts` and `apps/server/src/provider/CodexDeveloperInstructions.test.ts`.
+
+**Recorded validation:** The focused developer-instructions test covers the per-entry size cap, full-access composition, transient overload guidance, duplicate-prompt prevention, quota handling, and task-persistence guidance.
+
+**Last updated:** 2026-12-16
 
 ## Sync Checklist
 

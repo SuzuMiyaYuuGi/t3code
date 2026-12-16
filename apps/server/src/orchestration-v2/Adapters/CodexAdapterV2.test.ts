@@ -2754,9 +2754,43 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
     codexErrorInfo: "other",
   };
 
-  it.effect.each(["recover", "late-interrupt", "exhaust"] as const)(
-    "retries capacity and late-interrupt failures (%s)",
-    (mode) =>
+  const overloadedStream = {
+    message:
+      "stream disconnected before completion: The server is overloaded. Please try again later.",
+    codexErrorInfo: "other",
+  };
+  const retryCases = [
+    { mode: "recover", error: capacityError },
+    { mode: "late-interrupt", error: lateInterruptError },
+    { mode: "exhaust", error: capacityError },
+    {
+      mode: "overloaded-503",
+      error: {
+        message:
+          "unexpected status 503 Service Unavailable: The server is overloaded. Please try again later., url: https://example.test/v1/responses",
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } },
+      },
+    },
+    { mode: "overloaded-stream", error: overloadedStream },
+    {
+      mode: "stream-at-capacity",
+      error: {
+        message:
+          "stream disconnected before completion: Selected model is at capacity. Please try a different model.",
+        codexErrorInfo: "other",
+      },
+    },
+    {
+      mode: "overloaded-exhausted",
+      error: {
+        message: "unexpected status 503: The server is overloaded.",
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: null } },
+      },
+    },
+  ] as const;
+  it.effect.each(retryCases)(
+    "retries capacity and late-interrupt failures ($mode)",
+    ({ mode, error }) =>
       Effect.gen(function* () {
         let attempts = 0;
         const maxRetries = mode === "exhaust" ? 5 : 1;
@@ -2766,7 +2800,6 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
             onTurnStart: ({ threadId, turnId, controller }) =>
               Effect.gen(function* () {
                 const index = attempts++;
-                const err = mode === "late-interrupt" ? lateInterruptError : capacityError;
                 if (mode === "late-interrupt" && index === 0) {
                   yield* controller.emitItem({
                     phase: "completed",
@@ -2780,18 +2813,31 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
                   });
                 }
                 if (mode === "exhaust" || index === 0) {
+                  if (mode === "overloaded-stream" || mode === "overloaded-503") {
+                    yield* controller.emitError({
+                      threadId,
+                      turnId,
+                      willRetry: true,
+                      message: "Reconnecting... 1/1",
+                      additionalDetails: error.message,
+                      codexErrorInfo: {
+                        responseStreamDisconnected: {
+                          httpStatusCode: mode === "overloaded-503" ? 503 : null,
+                        },
+                      },
+                    });
+                  }
                   yield* controller.emitError({
                     threadId,
                     turnId,
                     willRetry: false,
-                    message: err.message,
-                    codexErrorInfo: err.codexErrorInfo,
+                    ...error,
                   });
                   yield* controller.completeTurn({
                     threadId,
                     turnId,
                     status: "failed",
-                    error: err,
+                    error,
                   });
                   return;
                 }
@@ -2799,27 +2845,69 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
               }),
           },
         });
-        const turn = yield* thread.startTurn("Continue.");
+        const turn = yield* thread.startTurn("Continue.", {
+          modelSelection: { ...CODEX_TEST_MODEL_SELECTION, model: "gpt-6.3-astra" },
+        });
         for (let attempt = 1; attempt <= maxRetries; attempt++) {
           yield* harness.awaitEventOf(
             "turn_item.updated",
             (event) =>
               event.turnItem.type === "error" &&
               event.turnItem.status === "running" &&
-              event.turnItem.retry?.attempt === attempt,
+              event.turnItem.retry?.attempt === attempt &&
+              event.turnItem.retry.retryDelayMs != null,
           );
           assert.isEmpty(harness.terminals());
           yield* TestClock.adjust(Math.min(2_000 * 2 ** (attempt - 1), 30_000));
         }
         const terminal = yield* turn.awaitTerminal();
         assert.equal(terminal.status, mode === "exhaust" ? "failed" : "completed");
-        assert.lengthOf(
-          controller.requests().filter((r) => r.method === "turn/start"),
-          1 + maxRetries,
-        );
+        const starts = controller.requests().filter((r) => r.method === "turn/start");
+        assert.lengthOf(starts, 1 + maxRetries);
+        for (const retry of starts.slice(1)) {
+          assert.deepInclude(retry.params, { model: "gpt-6.3-astra", input: [] });
+        }
         const retryItems = harness.turnItems().filter((item) => item.type === "error");
         assert.lengthOf(new Set(retryItems.map((item) => item.id)), 1);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("counts native reconnect time toward the capacity retry budget", () =>
+    Effect.gen(function* () {
+      const finish = yield* Deferred.make<void>();
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "capacity-reconnect-budget",
+        client: {
+          onTurnStart: ({ threadId, turnId, controller }) =>
+            Effect.gen(function* () {
+              yield* controller.emitError({
+                threadId,
+                turnId,
+                willRetry: true,
+                message: "Reconnecting... 1/1",
+                additionalDetails: overloadedStream.message,
+                codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+              });
+              yield* Deferred.await(finish);
+              yield* controller.completeTurn({
+                threadId,
+                turnId,
+                status: "failed",
+                error: overloadedStream,
+              });
+            }),
+        },
+      });
+      const turn = yield* thread.startTurn("Continue.");
+      yield* harness.awaitEventOf("turn_item.updated", (event) => event.turnItem.type === "error");
+      yield* TestClock.adjust("599 seconds");
+      yield* Deferred.succeed(finish, undefined);
+      assert.equal((yield* turn.awaitTerminal()).status, "failed");
+      assert.lengthOf(
+        controller.requests().filter((r) => r.method === "turn/start"),
+        1,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   it.effect.each(["during-backoff", "during-retried-turn"] as const)(
@@ -3258,8 +3346,57 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
     {
       name: "http-503-provider",
       error: {
-        message: "Service unavailable",
+        message:
+          "unexpected status 503 Service Unavailable: Service Unavailable, url: https://example.test/v1/responses",
         codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 503 } },
+      },
+      expectedClass: "provider_error" as const,
+    },
+    {
+      name: "overload-text-with-429",
+      error: {
+        message: "The server is overloaded. Please try again later.",
+        codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } },
+      },
+      expectedClass: "usage_limit" as const,
+    },
+    {
+      name: "overload-text-after-429",
+      notification: {
+        message: overloadedStream.message,
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+      },
+      error: overloadedStream,
+      expectedClass: "usage_limit" as const,
+    },
+    {
+      name: "overload-text-after-reconnecting-429",
+      reconnecting: true,
+      notification: {
+        message: "Reconnecting... 1/1",
+        additionalDetails: overloadedStream.message,
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+      },
+      error: overloadedStream,
+      expectedClass: "usage_limit" as const,
+    },
+    {
+      name: "overload-after-429-without-stream-status",
+      notification: {
+        message: overloadedStream.message,
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+      },
+      error: {
+        message: overloadedStream.message,
+        codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } },
+      },
+      expectedClass: "usage_limit" as const,
+    },
+    {
+      name: "unrelated-stream-error",
+      error: {
+        message: "stream disconnected before completion: Invalid request.",
+        codexErrorInfo: "other",
       },
       expectedClass: "provider_error" as const,
     },
@@ -3295,9 +3432,17 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
                 yield* controller.emitError({
                   threadId,
                   turnId,
-                  willRetry: false,
+                  willRetry: "reconnecting" in testCase,
                   ...testCase.notification,
                 });
+                if ("reconnecting" in testCase) {
+                  yield* controller.emitError({
+                    threadId,
+                    turnId,
+                    willRetry: false,
+                    ...testCase.error,
+                  });
+                }
               }
               yield* controller.completeTurn({
                 threadId,
@@ -3316,6 +3461,7 @@ describe("CodexAdapterV2 retries, failure classification, reasoning & media", ()
       assert.equal(terminal.status, "failed");
       if (terminal.status !== "failed") return;
       assert.equal(terminal.failure.class, testCase.expectedClass);
+      if ("reconnecting" in testCase) assert.isFalse(terminal.failure.retryable);
       assert.notInclude(terminal.failure.message, "dummy-sensitive");
       assert.equal(terminal.threadDisposition, "reusable");
       if ("expectedCode" in testCase) assert.equal(terminal.failure.code, testCase.expectedCode);
