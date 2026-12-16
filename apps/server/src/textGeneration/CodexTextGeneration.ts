@@ -103,6 +103,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
     import("@t3tools/contracts").ProviderSetupError,
     Scope.Scope
   >,
+  supportsHostedWebSearch?: (model: string) => boolean | undefined,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -357,6 +358,9 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
           // Before launch args: a later table would replace servers their -c flags define.
           ...(mcpServersOff ? ["--config", mcpServersOff] : []),
           ...execLaunchArgs,
+          ...(supportsHostedWebSearch?.(model) === false
+            ? ["--config", 'web_search="disabled"']
+            : []),
           // A user's MCP server could act on the text-generation prompt.
           ...CODEX_NO_PLUGIN_ARGS,
           ...(mcpServersOff && launchArgsSetMcpTable ? ["--config", mcpServersOff] : []),

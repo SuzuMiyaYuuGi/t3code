@@ -237,6 +237,7 @@ function withFakeCodexEnv<A, E, R>(
     defaultModel?: string;
     customModels?: ReadonlyArray<string>;
     managedRuntime?: boolean;
+    supportsHostedWebSearch?: (model: string) => boolean | undefined;
     cliVersion?: string | null;
   },
   effectFn: (textGeneration: TextGeneration.TextGeneration["Service"]) => Effect.Effect<A, E, R>,
@@ -270,6 +271,7 @@ function withFakeCodexEnv<A, E, R>(
             revision: "test",
           })
         : undefined,
+      input.supportsHostedWebSearch,
     );
     return yield* effectFn(textGeneration);
   }).pipe(Effect.scoped);
@@ -410,6 +412,28 @@ it.layer(layerCodexTextGenerationTest)("CodexTextGeneration", (it) => {
             .pipe(Effect.flip);
           expect(error.detail).toContain("could not list its MCP servers");
         }),
+    ),
+  );
+
+  it.effect("disables unsupported hosted search for the resolved title model", () =>
+    withFakeCodexEnv(
+      {
+        output: JSON.stringify({ title: "Gateway title" }),
+        models: ["chat-only"],
+        supportsHostedWebSearch: (model) => model !== "chat-only",
+        requireArg: '--config web_search="disabled"',
+      },
+      (textGeneration) =>
+        textGeneration
+          .generateThreadTitle({
+            cwd: process.cwd(),
+            message: "Describe this change",
+            modelSelection: DEFAULT_TEST_MODEL_SELECTION,
+          })
+          .pipe(
+            Effect.tap((result) => Effect.sync(() => expect(result.title).toBe("Gateway title"))),
+            Effect.asVoid,
+          ),
     ),
   );
 

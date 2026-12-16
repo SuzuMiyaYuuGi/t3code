@@ -557,6 +557,7 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
     readonly client?: FakeCodexClientOptions;
     readonly compatibility?: CodexAdapterV2.CodexAdapterV2Options["compatibility"];
     readonly onUsageLimits?: CodexAdapterV2.CodexAdapterV2Options["onUsageLimits"];
+    readonly supportsHostedWebSearch?: CodexAdapterV2.CodexAdapterV2Options["supportsHostedWebSearch"];
     readonly models?: CodexAdapterV2.CodexAdapterV2Options["models"];
     readonly promptSuggestions?: Effect.Effect<boolean>;
     readonly backgroundCompaction?: Effect.Effect<boolean>;
@@ -584,6 +585,9 @@ const openCodexHarness = Effect.fn("CodexAdapterV2.test.openCodexHarness")(funct
     clientFactory: { open: () => Effect.succeed(fake.client) },
     ...(options.compatibility === undefined ? {} : { compatibility: options.compatibility }),
     ...(options.onUsageLimits === undefined ? {} : { onUsageLimits: options.onUsageLimits }),
+    ...(options.supportsHostedWebSearch === undefined
+      ? {}
+      : { supportsHostedWebSearch: options.supportsHostedWebSearch }),
     ...(options.models === undefined ? {} : { models: options.models }),
     digest: yield* Digest.Digest,
     fileSystem: yield* FileSystem.FileSystem,
@@ -2450,6 +2454,91 @@ describe("CodexAdapterV2 compaction, hooks, audio, effort & thread resume", () =
           [wavPath, otherPath].slice(0, native),
         );
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("disables hosted web search only for gateway models that reject it", () =>
+    Effect.gen(function* () {
+      let supported = false;
+      const astra = { ...CODEX_TEST_MODEL_SELECTION, model: "gpt-6.3-astra" };
+      const { harness, thread, controller } = yield* openCodexHarness({
+        scenario: "codex-gateway-web-search",
+        supportsHostedWebSearch: (model) =>
+          model === CODEX_TEST_MODEL_SELECTION.model ? supported : undefined,
+        client: {
+          onRequest: (method, params, ctrl, fallback) => {
+            if (method === "thread/read") {
+              return Effect.succeed({ thread: { model: CODEX_TEST_MODEL_SELECTION.model } });
+            }
+            if (method !== "thread/unsubscribe") return fallback();
+            const { threadId } = params as { readonly threadId: string };
+            return ctrl
+              .schedule(ctrl.emitNotification("thread/closed", { threadId }))
+              .pipe(Effect.as({ status: "unsubscribed" }));
+          },
+        },
+      });
+      const configFor = (method: string) => {
+        const params = controller
+          .requests()
+          .findLast((request) => request.method === method)?.params;
+        assert.ok(Predicate.hasProperty(params, "config"));
+        return params.config;
+      };
+      assert.propertyVal(configFor("thread/start"), "web_search", "disabled");
+      supported = true;
+      yield* thread.turn("after a catalog refresh");
+      assert.notProperty(configFor("thread/resume"), "web_search");
+      supported = false;
+      yield* thread.turn("back to a chat-only gateway");
+      assert.propertyVal(configFor("thread/resume"), "web_search", "disabled");
+      yield* thread.resume({ modelSelection: astra });
+      yield* thread.turn("switch to Astra", { modelSelection: astra });
+      assert.notProperty(configFor("thread/resume"), "web_search");
+      yield* harness.session.resumeThread({ providerThread: thread.currentProviderThread() });
+      assert.propertyVal(configFor("thread/resume"), "web_search", "disabled");
+      yield* thread.turn("switch directly to Astra", { modelSelection: astra });
+      assert.notProperty(configFor("thread/resume"), "web_search");
+      const lastResume = controller.requests().findLast((r) => r.method === "thread/resume");
+      assert.propertyVal(lastResume?.params, "model", astra.model);
+      assert.lengthOf(
+        controller.requests().filter((r) => r.method === "thread/unsubscribe"),
+        5,
+      );
+      assert.lengthOf(
+        controller.requests().filter((r) => r.method === "thread/resume"),
+        5,
+      );
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+  );
+
+  it.effect("a delayed thread close only fails that reload and allows a retry", () =>
+    Effect.gen(function* () {
+      const sent = yield* Deferred.make<void>();
+      let attempts = 0;
+      const { thread, harness } = yield* openCodexHarness({
+        scenario: "codex-search-close-timeout",
+        supportsHostedWebSearch: (model) => model !== "chat-only",
+        client: {
+          onRequest: (method, _params, _ctrl, fallback) => {
+            if (method !== "thread/unsubscribe") return fallback();
+            attempts += 1;
+            return Deferred.succeed(sent, undefined).pipe(
+              Effect.as({ status: attempts === 1 ? "unsubscribed" : "notSubscribed" }),
+            );
+          },
+        },
+      });
+      const selection = { modelSelection: { ...CODEX_TEST_MODEL_SELECTION, model: "chat-only" } };
+      const reload = yield* thread
+        .resume(selection)
+        .pipe(Effect.exit, Effect.forkChild({ startImmediately: true }));
+      yield* Deferred.await(sent);
+      yield* TestClock.adjust("3 minutes");
+      assert.isTrue(Exit.isFailure(yield* Fiber.join(reload)));
+      yield* harness.ensureThread({ threadId: ThreadId.make("other-thread") });
+      yield* thread.resume(selection);
+      assert.equal(attempts, 2);
+    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
   // regression: #45895 with no effort selected, Codex fell back to config.toml's effort (`none`)
@@ -4679,6 +4768,7 @@ describe("CodexAdapterV2 background commands, Stop containment & MCP apps", () =
       let readCalls = 0;
       const { harness, thread, controller } = yield* openCodexHarness({
         scenario: "mcp-resource-recovery",
+        supportsHostedWebSearch: (model) => model !== "chat-only",
         client: {
           onRequest: (method, params, _ctrl, fallback) => {
             if (method === "mcpServer/resource/read") {
@@ -4699,6 +4789,7 @@ describe("CodexAdapterV2 background commands, Stop containment & MCP apps", () =
                 thread: {
                   id: (params as { readonly threadId: string }).threadId,
                   cwd: "/weather-project",
+                  model: "chat-only",
                 },
               });
             }
@@ -4715,6 +4806,8 @@ describe("CodexAdapterV2 background commands, Stop containment & MCP apps", () =
       const resumeReq = controller.requests().find((r) => r.method === "thread/resume");
       assert.ok(!Predicate.hasProperty(resumeReq?.params, "cwd"));
       assert.ok(!Predicate.hasProperty(resumeReq?.params, "model"));
+      assert.ok(Predicate.hasProperty(resumeReq?.params, "config"));
+      assert.propertyVal(resumeReq.params.config, "web_search", "disabled");
       const lastConfigRead = controller.requests().findLast((r) => r.method === "config/read");
       assert.deepEqual(lastConfigRead?.params, { cwd: "/weather-project", includeLayers: false });
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
@@ -5477,6 +5570,7 @@ describe("CodexAdapterV2 subagents, rollback, fork & unconfirmed Stop", () => {
       let forkAttempts = 0;
       const { thread, controller } = yield* openCodexHarness({
         scenario: "codex-archived-rollback-and-fork",
+        supportsHostedWebSearch: (model) => model !== "chat-only",
         client: {
           onRequest: (method, params, _ctrl, fallback) => {
             const id =
@@ -5488,6 +5582,7 @@ describe("CodexAdapterV2 subagents, rollback, fork & unconfirmed Stop", () => {
                   historyMode: "paginated",
                   status: { type: "notLoaded" },
                   cwd: "/archived-project",
+                  model: "chat-only",
                 },
               });
             }
@@ -5545,6 +5640,14 @@ describe("CodexAdapterV2 subagents, rollback, fork & unconfirmed Stop", () => {
       });
       assert.equal(forked.forkedFrom?.providerTurnId, firstTurn.id);
       assert.equal(controller.requests().filter((r) => r.method === "thread/unarchive").length, 2);
+      for (const method of ["thread/resume", "thread/fork"]) {
+        const params = controller
+          .requests()
+          .findLast((request) => request.method === method)?.params;
+        assert.ok(Predicate.hasProperty(params, "config"));
+        assert.propertyVal(params.config, "web_search", "disabled");
+        assert.notProperty(params, "model");
+      }
     }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 

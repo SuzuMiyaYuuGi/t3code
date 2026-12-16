@@ -330,6 +330,10 @@ export const CodexDriver: ProviderDriver<
         modelOverrides: effectiveConfig.modelOverrides ?? {},
       });
     let modelContextWindows = resolveModelContextWindows(gatewayCatalog);
+    const gatewaySearchSupport = (catalog: GatewayCatalogSnapshot) =>
+      new Map(catalog.models.map((model) => [model.slug, model.supportsHostedWebSearch] as const));
+    let searchSupport = gatewaySearchSupport(gatewayCatalog);
+    const supportsHostedWebSearch = (model: string) => searchSupport.get(model);
     const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
       resolveProviderMaintenanceCapabilitiesEffect(
         makeCodexMaintenanceResolver(homeLayout.sharedHomePath),
@@ -362,6 +366,7 @@ export const CodexDriver: ProviderDriver<
       {
         onUsageLimits: (update) => snapshot.applyUsageLimits(update),
         resolveModelContextWindow: (model) => modelContextWindows[model],
+        ...(config.apiGateway?.enabled ? { supportsHostedWebSearch } : {}),
         models: Effect.suspend(() => snapshot.getSnapshot).pipe(
           Effect.map((value) => value.models),
         ),
@@ -386,6 +391,7 @@ export const CodexDriver: ProviderDriver<
         Effect.sync(() => {
           refreshGatewayLaunchArgs(catalog);
           modelContextWindows = resolveModelContextWindows(catalog);
+          searchSupport = gatewaySearchSupport(catalog);
         }),
       ),
       Effect.flatMap((catalog) =>
@@ -487,6 +493,8 @@ export const CodexDriver: ProviderDriver<
       effectiveConfig,
       effectiveProcessEnv,
       snapshot.getSnapshot,
+      undefined,
+      config.apiGateway?.enabled ? supportsHostedWebSearch : undefined,
     );
     const probeSkills = yield* makeCodexSkillsProbe(codexHelper).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
