@@ -34,6 +34,7 @@ const encodeUnknownJson = Schema.encodeUnknownEffect(UnknownJsonString);
 export interface GatewayCatalogModel {
   readonly slug: string;
   readonly name: string;
+  readonly toolMode?: string | undefined;
   readonly description?: string | undefined;
   readonly metadata?: ModelMetadata | undefined;
   readonly reasoningEfforts?: ReadonlyArray<string> | undefined;
@@ -190,6 +191,7 @@ const parseCodexModel = (value: unknown): GatewayCatalogModel | undefined => {
   return {
     slug,
     name: nonEmptyString(model["display_name"]) ?? nonEmptyString(model["displayName"]) ?? slug,
+    ...(nonEmptyString(model["tool_mode"]) ? { toolMode: nonEmptyString(model["tool_mode"]) } : {}),
     ...(nonEmptyString(model["description"])
       ? { description: nonEmptyString(model["description"]) }
       : {}),

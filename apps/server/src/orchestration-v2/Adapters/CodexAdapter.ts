@@ -2379,6 +2379,7 @@ export const createCodexAdapter = Effect.fn("CodexAdapter.createCodexAdapter")(f
     | "usageLogin"
     | "resolveRuntime"
     | "resolveModelContextWindow"
+    | "resolveToolMode"
     | "supportsHostedWebSearch"
     | "compatibility"
     | "models"
@@ -2443,6 +2444,7 @@ export interface CodexAdapterOptions {
   readonly clientFactory: CodexAppServerClientFactoryShape;
   readonly onUsageLimits?: ManagedServerProvider["applyUsageLimits"];
   readonly resolveModelContextWindow?: (model: string) => number | undefined;
+  readonly resolveToolMode?: (model: string) => string | undefined;
   readonly supportsHostedWebSearch?: (model: string) => boolean | undefined;
   readonly usageLogin?: () => { readonly account: string };
   /** The provider's published models, read per turn for catalog defaults. */
@@ -2489,6 +2491,17 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
   // Chat Completions gateways can reject the entire request if it includes hosted web search.
   const disableWebSearchFor = (model: string | undefined) =>
     model !== undefined && adapterOptions.supportsHostedWebSearch?.(model) === false;
+  const toolModeFamily = (model: string): "direct" | "code_mode" | undefined => {
+    switch (adapterOptions.resolveToolMode?.(model)) {
+      case "direct":
+        return "direct";
+      case "code_mode":
+      case "code_mode_only":
+        return "code_mode";
+      default:
+        return undefined;
+    }
+  };
   return ProviderAdapter.ProviderAdapter.of({
     instanceId: adapterOptions.instanceId,
     driver: CODEX_PROVIDER,
@@ -2498,8 +2511,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     getCapabilities: Effect.fn("CodexAdapter.getCapabilities")(function () {
       return Effect.succeed(CodexProviderCapabilities);
     }),
-    planSelectionTransition: Effect.fn("CodexAdapter.planSelectionTransition")(function () {
-      return Effect.succeed(turnScopedSelectionTransition());
+    planSelectionTransition: Effect.fn("CodexAdapter.planSelectionTransition")(function (input) {
+      const currentToolMode = toolModeFamily(input.current.model);
+      const targetToolMode = toolModeFamily(input.target.model);
+      return Effect.succeed(
+        currentToolMode !== undefined &&
+          targetToolMode !== undefined &&
+          currentToolMode !== targetToolMode
+          ? ({ type: "create_with_handoff" } as const)
+          : turnScopedSelectionTransition(),
+      );
     }),
     openSession: Effect.fn("CodexAdapter.openSession")(
       function* (input) {

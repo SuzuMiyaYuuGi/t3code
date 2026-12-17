@@ -359,6 +359,14 @@ export const CodexDriver: ProviderDriver<
       new Map(catalog.models.map((model) => [model.slug, model.supportsHostedWebSearch] as const));
     let searchSupport = gatewaySearchSupport(gatewayCatalog);
     const supportsHostedWebSearch = (model: string) => searchSupport.get(model);
+    const gatewayToolModes = (catalog: GatewayCatalogSnapshot) =>
+      new Map(
+        catalog.models
+          .filter((model) => model.toolMode !== undefined)
+          .map((model) => [model.slug, model.toolMode] as const),
+      );
+    let toolModes = gatewayToolModes(gatewayCatalog);
+    const resolveToolMode = (model: string) => toolModes.get(model);
     const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
       resolveProviderMaintenanceCapabilitiesEffect(
         makeCodexMaintenanceResolver(homeLayout.sharedHomePath),
@@ -385,7 +393,23 @@ export const CodexDriver: ProviderDriver<
       requiresInstallationWhileRunning: true,
       viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(login.changed)),
       getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
-      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+      planSelectionTransition: ({ current, target }) => {
+        const family = (model: string) => {
+          const mode = resolveToolMode(model);
+          return mode === "direct"
+            ? "direct"
+            : mode === "code_mode" || mode === "code_mode_only"
+              ? "code_mode"
+              : undefined;
+        };
+        return Effect.succeed(
+          family(current.model) !== undefined &&
+            family(target.model) !== undefined &&
+            family(current.model) !== family(target.model)
+            ? ({ type: "create_with_handoff" } as const)
+            : turnScopedSelectionTransition(),
+        );
+      },
       loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
       create: ({ createCodexAdapter }) =>
         createCodexAdapter(
@@ -402,6 +426,7 @@ export const CodexDriver: ProviderDriver<
             usageLogin: () => login,
             resolveModelContextWindow: (model) => modelContextWindows[model],
             ...(config.apiGateway?.enabled ? { supportsHostedWebSearch } : {}),
+            resolveToolMode,
             models: Effect.suspend(() => snapshot.getSnapshot).pipe(
               Effect.map((value) => value.models),
             ),
@@ -418,6 +443,7 @@ export const CodexDriver: ProviderDriver<
           refreshGatewayLaunchArgs(catalog);
           modelContextWindows = resolveModelContextWindows(catalog);
           searchSupport = gatewaySearchSupport(catalog);
+          toolModes = gatewayToolModes(catalog);
         }),
       ),
       Effect.flatMap((catalog) =>

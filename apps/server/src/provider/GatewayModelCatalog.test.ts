@@ -47,6 +47,7 @@ describe("gateway model catalog parsing", () => {
       models: [
         {
           slug: "gpt-private",
+          tool_mode: "code_mode_only",
           supports_search_tool: false,
           display_name: "GPT Private",
           description: "Private routed model",
@@ -68,6 +69,7 @@ describe("gateway model catalog parsing", () => {
       {
         slug: "gpt-private",
         name: "GPT Private",
+        toolMode: "code_mode_only",
         supportsHostedWebSearch: false,
         description: "Private routed model",
         metadata: {
