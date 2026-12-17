@@ -133,6 +133,7 @@ type FakeProviderCall =
     }
   | {
       readonly operation: "createChangeRequest";
+      readonly repository: string | undefined;
       readonly source: SourceControlRefSelector | undefined;
       readonly baseRefName: string;
       readonly headSelector: string;
@@ -499,13 +500,13 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
           limit: input.limit,
         }).pipe(
           Effect.map(() =>
-            (input.repository !== undefined
-              ? (scenario.prListByRepository?.[input.repository] ?? [])
-              : (prListQueueByHeadSelector.get(input.headSelector)?.shift() ??
-                scenario.prListByHeadSelector?.[input.headSelector] ??
-                prListQueue.shift() ??
-                scenario.prListOtherwise ??
-                [])
+            (
+              scenario.prListByRepository?.[input.repository ?? ""] ??
+              prListQueueByHeadSelector.get(input.headSelector)?.shift() ??
+              scenario.prListByHeadSelector?.[input.headSelector] ??
+              prListQueue.shift() ??
+              scenario.prListOtherwise ??
+              []
             ).map(toChangeRequest),
           ),
           Effect.tap(() =>
@@ -519,6 +520,7 @@ function createFakeSourceControlProvider(scenario: FakeProviderScenario = {}): {
       createChangeRequest: (input) =>
         record(input.cwd, {
           operation: "createChangeRequest",
+          repository: input.repository,
           source: input.source,
           baseRefName: input.baseRefName,
           headSelector: input.headSelector,

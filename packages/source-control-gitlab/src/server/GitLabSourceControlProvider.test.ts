@@ -208,7 +208,12 @@ it.effect.each(["read", "decode"] as const)(
 );
 
 it.effect.each([
-  { headSelector: "octocat:feature/fix", source: undefined, sourceProject: "octocat/t3code" },
+  {
+    headSelector: "octocat:feature/fix",
+    source: { owner: "octocat", refName: "feature/fix" },
+    sourceProject: "octocat/t3code",
+    targetRepository: "fork/t3code",
+  },
 ])("creates a fork MR from $sourceProject into the current project", (testCase) =>
   Effect.gen(function* () {
     const requests: ReadonlyArray<string>[] = [];
@@ -216,7 +221,7 @@ it.effect.each([
       process: {
         run: (input) => {
           requests.push(input.args);
-          if (input.args[1] === "projects/:fullpath") {
+          if (input.args[1] === `projects/${encodeURIComponent(testCase.targetRepository)}`) {
             return Effect.succeed(processOutput(JSON.stringify({ id: 100, path: "t3code" })));
           }
           assert.deepStrictEqual(input.args, [
@@ -256,10 +261,11 @@ it.effect.each([
       baseRefName: "main",
       headSelector: testCase.headSelector,
       ...(testCase.source ? { source: testCase.source } : {}),
+      repository: testCase.targetRepository,
       title: "Fix remote flow",
       bodyFile: "/tmp/body.md",
     });
     assert.strictEqual(requests.length, 2);
-    assert.deepStrictEqual(requests[0], ["api", "projects/:fullpath"]);
+    assert.deepStrictEqual(requests[0], ["api", "projects/fork%2Ft3code"]);
   }),
 );

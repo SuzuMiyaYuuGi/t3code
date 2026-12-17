@@ -283,6 +283,8 @@ export class GitManager extends Context.Service<
        */
       readonly headBranch?: string | undefined;
       readonly projectId: ProjectId;
+      /** Repository to open the change request in. Defaults to the checkout's origin repository. */
+      readonly repository?: string | undefined;
       readonly title: string;
       readonly body: string;
       readonly baseBranch?: string | undefined;
@@ -425,6 +427,7 @@ interface BranchHeadContext {
   remoteName: string | null;
   headRemoteUrlKey: string | null;
   targetRemoteUrlKey: string | null;
+  targetRepositoryNameWithOwner: string | null;
   headRepositoryNameWithOwner: string | null;
   headRepositoryOwnerLogin: string | null;
   isCrossRepository: boolean;
@@ -2307,6 +2310,7 @@ export const make = Effect.gen(function* () {
         remoteRepository.remoteUrlKey ??
         (remoteName === null ? originRepository.remoteUrlKey : null),
       targetRemoteUrlKey: originRepository.remoteUrlKey,
+      targetRepositoryNameWithOwner: originRepository.repositoryNameWithOwner,
       headRepositoryNameWithOwner: remoteRepository.repositoryNameWithOwner,
       headRepositoryOwnerLogin: remoteRepository.ownerLogin,
       isCrossRepository,
@@ -2555,6 +2559,7 @@ export const make = Effect.gen(function* () {
     >,
     ownerHeadSelector?: string,
     baseBranch?: string,
+    repository?: string,
   ) {
     const provider = yield* branchChangeRequestProvider(cwd, headContext.remoteName);
     const probe = headBranchProbe(provider, headContext.headSelectors, "open", ownerHeadSelector);
@@ -2565,6 +2570,7 @@ export const make = Effect.gen(function* () {
         state: "open",
         // Filtering by base happens after the host's limit, so one result can hide the match.
         limit: baseBranch === undefined ? probe.limit : Math.max(probe.limit, 20),
+        ...(repository === undefined ? {} : { repository }),
       });
       const normalizedPullRequests = pullRequests.map(toPullRequestInfo);
 
@@ -3125,6 +3131,7 @@ export const make = Effect.gen(function* () {
       readonly headBranch: string;
     }) => Effect.Effect<{ readonly title: string; readonly body: string }, E>,
     expectedBranch?: string,
+    targetRepositoryOverride?: string,
   ) {
     const provider = yield* sourceControlProvider(cwd);
     const terms = sourceControlDefinitions.get(provider.kind).changeRequest;
@@ -3163,7 +3170,15 @@ export const make = Effect.gen(function* () {
     );
 
     // A head can have open PRs into several bases; only one into the requested base is this PR.
-    const existing = yield* findOpenPr(cwd, headContext, undefined, requestedBase);
+    const targetRepository =
+      targetRepositoryOverride ?? headContext.targetRepositoryNameWithOwner ?? undefined;
+    const existing = yield* findOpenPr(
+      cwd,
+      headContext,
+      undefined,
+      requestedBase,
+      targetRepository,
+    );
     if (existing) {
       return {
         status: "opened_existing" as const,
@@ -3217,6 +3232,11 @@ export const make = Effect.gen(function* () {
     yield* provider
       .createChangeRequest({
         cwd,
+        ...(targetRepository === undefined
+          ? headContext.targetRepositoryNameWithOwner === null
+            ? {}
+            : { repository: headContext.targetRepositoryNameWithOwner }
+          : { repository: targetRepository }),
         baseRefName: baseBranch,
         headSelector: headContext.preferredHeadSelector,
         ...(provider.kind === "gitlab" &&
@@ -3236,7 +3256,13 @@ export const make = Effect.gen(function* () {
       .pipe(Effect.ensuring(fileSystem.remove(bodyFile).pipe(Effect.ignore)));
 
     // The PR already exists at this point, so a failed lookup only loses its metadata.
-    const created = yield* findOpenPr(cwd, headContext, undefined, baseBranch).pipe(
+    const created = yield* findOpenPr(
+      cwd,
+      headContext,
+      undefined,
+      baseBranch,
+      targetRepository,
+    ).pipe(
       Effect.catch((error) =>
         Effect.logWarning("GitManager.runPrStep lookup after create failed", {
           provider: provider.kind,
@@ -3547,6 +3573,7 @@ export const make = Effect.gen(function* () {
         input.draft === true,
         () => Effect.succeed({ title: input.title, body: input.body }),
         input.headBranch,
+        input.repository,
       );
       if (!status.branch || (push === null && !status.hasUpstream)) return yield* opened;
       return yield* opened.pipe(

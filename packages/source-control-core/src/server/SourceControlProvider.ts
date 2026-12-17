@@ -220,6 +220,8 @@ export class SourceControlProvider extends Context.Service<
     readonly createChangeRequest: (input: {
       readonly cwd: string;
       readonly context?: SourceControlProviderContext;
+      /** Target repository override. Without it, the provider's checkout default is used. */
+      readonly repository?: string;
       readonly source?: SourceControlRefSelector;
       readonly target?: SourceControlRefSelector;
       readonly baseRefName: string;

@@ -18,6 +18,17 @@ The rules:
 - When an ID conflicts from merges, renumber the IDs as needed.
 - A change that does not alter how the fork differs from upstream (formatting, or an edit to this file) needs no entry.
 
+### DL086 — Pull request target selection and CI watch guidance
+
+The MCP pull request creation tool accepts an optional `repository` target and defaults to the
+checkout's `origin` repository when it can identify one, preventing fork checkouts from opening
+requests in a configured upstream. Generated agent guidance distinguishes PR/MR watches from
+push-triggered CI, which agents monitor with the host CLI without opening a PR solely to watch it.
+
+**Implementation evidence:** `apps/server/src/mcp/toolkits/pullRequests/{tools,handlers}.ts`, `apps/server/src/git/GitManager.ts`, `packages/source-control-core/src/server/SourceControlProvider.ts`, `packages/source-control-{github,gitlab}/src/server/*`, and `packages/provider-core/src/server/runtimeInstructions.ts` with focused provider, handler, and instruction tests.
+
+**Last updated:** 2026-12-17
+
 ### DL001 — Provider startup and artifact safeguards
 
 Windows Claude commands are resolved before the Agent SDK starts a session. The resolver follows npm and pnpm launcher shims (upstream #48615) to a native executable or JavaScript entry point and preserves explicit executable paths. Provider snapshots and DevTools expose sanitized resolver diagnostics. Startup provenance identifies installed web artifacts without exposing command output or environment values.

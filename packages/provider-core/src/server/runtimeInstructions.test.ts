@@ -6,6 +6,12 @@ import {
 } from "./runtimeInstructions.ts";
 
 describe("buildRuntimeInstructions", () => {
+  it("distinguishes PR watches from push-triggered CI", () => {
+    assert.include(PULL_REQUEST_LINKING_INSTRUCTIONS, "monitor or babysit a PR");
+    assert.include(PULL_REQUEST_LINKING_INSTRUCTIONS, "Never open a PR or MR only to watch CI.");
+    assert.include(PULL_REQUEST_LINKING_INSTRUCTIONS, "their checks");
+  });
+
   it("lists a multi-folder thread's folders and leaves single-folder text unchanged", () => {
     const base = { runtimeMode: "full-access", interactionMode: "default" } as const;
     const single = buildRuntimeInstructions({ harness: "Codex" });

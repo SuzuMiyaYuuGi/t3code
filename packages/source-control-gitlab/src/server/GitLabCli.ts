@@ -346,6 +346,7 @@ export class GitLabCli extends Context.Service<
       readonly cwd: string;
       readonly baseBranch: string;
       readonly headSelector: string;
+      readonly targetRepository?: string;
       readonly source?: SourceControlProvider.SourceControlRefSelector;
       readonly target?: SourceControlProvider.SourceControlRefSelector;
       readonly title: string;
@@ -862,10 +863,15 @@ export const make = Effect.gen(function* () {
             }),
         ),
       );
-      let project = ":fullpath";
+      const targetRepository = input.targetRepository;
+      let project =
+        targetRepository === undefined ? ":fullpath" : encodeURIComponent(targetRepository);
       let targetProjectId: number | undefined;
       if (input.source?.repository || input.source?.owner) {
-        const result = yield* execute({ cwd: input.cwd, args: ["api", "projects/:fullpath"] });
+        const result = yield* execute({
+          cwd: input.cwd,
+          args: ["api", `projects/${project}`],
+        });
         const targetProject = yield* decodeGitLabMergeRequestProject(result.stdout).pipe(
           Effect.mapError(
             (cause) =>

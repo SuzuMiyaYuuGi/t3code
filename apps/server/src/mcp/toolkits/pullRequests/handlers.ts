@@ -1303,6 +1303,7 @@ const make = Effect.gen(function* () {
               cwd,
               headBranch: input.head,
               projectId: project.id,
+              repository: input.repository,
               title: input.title,
               body: input.body,
               baseBranch: input.base,

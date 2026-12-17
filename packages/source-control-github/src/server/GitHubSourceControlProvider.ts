@@ -1213,7 +1213,15 @@ export const make = Effect.gen(function* () {
     createsDraftChangeRequests: true,
     createChangeRequest: Effect.fn("GitHubSourceControlProvider.createChangeRequest")(
       function* (input) {
-        const locator = yield* resolveRepository(input);
+        const locator =
+          input.repository === undefined
+            ? yield* resolveRepository(input)
+            : parseGitHubRepositorySelector(
+                input.repository,
+                contextHost(input.context) ?? environment.GH_HOST ?? "github.com",
+              );
+        if (locator === null)
+          return yield* failure(`${input.repository} is not a GitHub repository.`);
         const body = yield* fileSystem
           .readFileString(input.bodyFile)
           .pipe(

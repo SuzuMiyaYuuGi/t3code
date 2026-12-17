@@ -773,10 +773,15 @@ const UpdateNames = Schema.Array(TrimmedNonEmptyString).check(
 
 const CreatePullRequestTool = Tool.make("pull_request_create", {
   description:
-    "Push this thread's branch, or `head` when you work in another worktree, then open its PR and link it, or return its open PR.",
+    "Push this thread's branch, or `head` when you work in another worktree, then open its PR in the origin repository by default and link it, or return its open PR. Pass `repository` as `owner/name` to override the target.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     head: Schema.optional(TrimmedNonEmptyString),
+    repository: Schema.optional(
+      TrimmedNonEmptyString.annotate({
+        description: "Target repository as owner/name. Defaults to origin when available.",
+      }),
+    ),
     title: TrimmedNonEmptyString,
     body: Schema.String,
     base: Schema.optional(TrimmedNonEmptyString),

@@ -478,6 +478,7 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
   });
 
   it.effect("names why GitHub would not open a pull request", () => {
+    let createPath: string | undefined;
     let refusal: GitHubRequestPolicy.GitHubApiError =
       new GitHubRequestPolicy.GitHubApiResponseError({
         host: "github.com",
@@ -487,7 +488,12 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
       });
     const { layer } = harness({
       remotes: remotesOutput(["origin", "git@github.com:acme/web.git"]),
-      api: { rest: () => Effect.fail(refusal) },
+      api: {
+        rest: (input) => {
+          createPath = input.path;
+          return Effect.fail(refusal);
+        },
+      },
     });
     return Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -501,10 +507,12 @@ describe("GitHubSourceControlProvider change request lookups by head", () => {
           headSelector: "feature",
           title: "Title",
           bodyFile,
+          repository: "fork/web",
         })
         .pipe(Effect.flip);
       const invalid = yield* create;
       assert.strictEqual(invalid.reason, "invalid");
+      assert.strictEqual(createPath, "repos/fork/web/pulls");
       assert.strictEqual(
         invalid.detail,
         "GitHub returned an error: No commits between main and feature",

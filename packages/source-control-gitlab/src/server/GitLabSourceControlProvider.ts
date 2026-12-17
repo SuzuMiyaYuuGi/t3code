@@ -337,6 +337,7 @@ export const make = Effect.gen(function* () {
             cwd: input.cwd,
             baseBranch: input.baseRefName,
             headSelector: input.headSelector,
+            ...(input.repository === undefined ? {} : { targetRepository: input.repository }),
             ...(source ? { source } : {}),
             ...(input.target ? { target: input.target } : {}),
             title: input.title,
