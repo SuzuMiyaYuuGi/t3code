@@ -47,7 +47,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
-import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapterV2.ts";
+import { resolveCodexRollbackTurnCount } from "./Adapters/CodexAdapter.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -61,7 +61,13 @@ import * as RuntimePolicy from "./RuntimePolicy.ts";
 import * as RunFinalization from "./RunFinalizationService.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 
-import { layerNoTaskFolders } from "./ProviderTurnStartService.testkit.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
+
+// No project in these tests tracks a repository, so no thread works in a task folder.
+const layerNoTaskFolders = Layer.mock(TaskFolders.TaskFolders)({
+  plan: () => Effect.succeed(null),
+  find: () => Effect.succeed(null),
+});
 
 const layerVcs = VcsDriverRegistry.layer.pipe(
   Layer.provideMerge(VcsProcess.layer),
@@ -705,6 +711,16 @@ it.effect.each<{
                     }),
                   )
                 : fileSystem.readDirectory(target, options),
+            readDirectoryEntries: (target) =>
+              moveFails === "readDirectory" && target.includes(".t3-replaced-")
+                ? Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "readDirectoryEntries",
+                    }),
+                  )
+                : fileSystem.readDirectoryEntries(target),
             remove: (target, options) =>
               compensationFails === "remove" && target === worktreePath && calls.includes("create")
                 ? Effect.die("workspace compensation removal failed")
@@ -1250,7 +1266,7 @@ it.effect.each([
             Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
               open: () =>
                 Effect.succeed({
-                  rollbackThread: (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
+                  rollbackThread: (input: ProviderAdapter.ProviderAdapterRollbackThreadInput) =>
                     Effect.gen(function* () {
                       const count = yield* resolveCodexRollbackTurnCount(input);
                       assert.equal(count, 2 - targetOrdinal);
@@ -1847,7 +1863,7 @@ const seedRollbackHistory = Effect.fn("RollbackTest.seedHistory")(function* (
                     nativeThreadRef: { driver, nativeId, strength: "strong" as const },
                   };
                 }),
-              forkThread: (input: ProviderAdapter.ProviderAdapterV2ForkThreadInput) =>
+              forkThread: (input: ProviderAdapter.ProviderAdapterForkThreadInput) =>
                 Effect.sync(() => {
                   const sourceId = input.sourceProviderThread.nativeThreadRef?.nativeId;
                   const source = nativeHistories.get(sourceId ?? "");
@@ -1871,7 +1887,7 @@ const seedRollbackHistory = Effect.fn("RollbackTest.seedHistory")(function* (
                       : {}),
                   };
                 }),
-              rollbackThread: (input: ProviderAdapter.ProviderAdapterV2RollbackThreadInput) =>
+              rollbackThread: (input: ProviderAdapter.ProviderAdapterRollbackThreadInput) =>
                 Effect.gen(function* () {
                   const count = yield* resolveCodexRollbackTurnCount(input);
                   rollbackCounts.push(count);

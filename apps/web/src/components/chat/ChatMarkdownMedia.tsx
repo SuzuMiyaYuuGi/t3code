@@ -1,7 +1,12 @@
 import { AuthFilesystemReadScope } from "@t3tools/contracts";
 import { readEnvironmentScope } from "../../state/session";
 import { mediaFileReference, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
-import type { AssetResource, EnvironmentId, SOURCE_CONTROL_MEDIA_ASSET } from "@t3tools/contracts";
+import type {
+  AssetImageDimensions,
+  AssetResource,
+  EnvironmentId,
+  SOURCE_CONTROL_MEDIA_ASSET,
+} from "@t3tools/contracts";
 import { isWindowsAbsolutePath } from "@t3tools/shared/path";
 import { msg, useGT, useMessages } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";
@@ -465,6 +470,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
   readonly standalone?: boolean | undefined;
   readonly maxHeightRem?: number | undefined;
   readonly style?: CSSProperties | undefined;
+  /** The image's size known before its asset URL arrives, such as one its message recorded. */
+  readonly knownSize?: AssetImageDimensions | undefined;
   readonly className?: string | undefined;
   readonly imageProps?:
     | Omit<ComponentProps<"img">, "src" | "alt" | "className" | "style">
@@ -548,7 +555,8 @@ export const ChatMarkdownAssetImage = memo(function ChatMarkdownAssetImage(props
       : fallbackSrc === undefined
         ? null
         : fallbackSrc + (props.srcFragment ?? "");
-  const knownSize = assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined;
+  const knownSize =
+    (assetUrl._tag === "Success" ? assetUrl.imageDimensions : undefined) ?? props.knownSize;
   const maxHeightRem = props.maxHeightRem ?? 30;
   const unavailable = assetUrl._tag === "Failure" && fallbackSrc === undefined;
   const style =

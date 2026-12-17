@@ -1,6 +1,6 @@
 "use client";
 
-import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
+import { mSource, msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type {
   ApiGatewayAuthMode,
@@ -8,7 +8,7 @@ import type {
   ProviderInstanceEnvironmentVariable,
 } from "@t3tools/contracts";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { DraftInput } from "../ui/draft-input";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -176,7 +176,7 @@ export function configAndEnvironmentWithoutStoredApiGatewayApiKey(
 function validateHttpUrl(
   value: string,
   label: string,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string | undefined {
   let url: URL;
   try {
@@ -195,7 +195,7 @@ function validateHttpUrl(
 
 export function validateApiGatewayDraft(
   gateway: ApiGatewayDraft,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ApiGatewayValidationErrors {
   if (!gateway.enabled) return {};
 

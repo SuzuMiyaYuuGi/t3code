@@ -261,6 +261,7 @@ export function CustomSnoozeDialog({ kind }: { kind: CustomSnoozeKind }) {
           <DialogFooter>
             <Button
               type="button"
+              size="multiline"
               variant="ghost-muted"
               className="sm:mr-auto"
               onClick={() => {

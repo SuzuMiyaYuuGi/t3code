@@ -36,13 +36,6 @@ import * as AuthHttp from "./http.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
 const DEV_TOKEN = "reusable-dev-auth-token-that-is-long-enough";
-const unusedSecretStore = ServerSecretStore.ServerSecretStore.of({
-  get: () => Effect.succeedNone,
-  set: () => Effect.void,
-  create: () => Effect.void,
-  getOrCreateRandom: () => Effect.die("Not used by these routes."),
-  remove: () => Effect.void,
-});
 class AuthTestApi extends HttpApi.make("environment").add(EnvironmentHttpApi.groups.auth) {}
 
 const layerConfig = Layer.effect(
@@ -90,8 +83,9 @@ const postJson = (path: string, body: unknown, headers?: Readonly<Record<string,
 it.effect("sets the selected browser session cookies through the HTTP route", () =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
+    const secretStore = yield* ServerSecretStore.ServerSecretStore;
     const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
-      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+      Context.add(ServerSecretStore.ServerSecretStore, secretStore),
     );
     return yield* Effect.acquireUseRelease(
       Effect.sync(
@@ -263,7 +257,14 @@ it.effect("sets the selected browser session cookies through the HTTP route", ()
       ([environmentA, environmentB]) =>
         Effect.promise(() => Promise.all([environmentA.dispose(), environmentB.dispose()])),
     );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(
+    Effect.provide(
+      ServerSecretStore.layer.pipe(
+        Layer.provide(layerConfig),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 
 it.effect("rejects a retained browser cookie after the session expires", () =>
@@ -272,7 +273,7 @@ it.effect("rejects a retained browser cookie after the session expires", () =>
     const clock = yield* TestClock.make();
     const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
       Context.add(Clock.Clock, clock),
-      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+      Context.add(ServerSecretStore.ServerSecretStore, yield* ServerSecretStore.ServerSecretStore),
     );
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
@@ -321,14 +322,21 @@ it.effect("rejects a retained browser cookie after the session expires", () =>
         }),
       (environment) => Effect.promise(() => environment.dispose()),
     );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(
+    Effect.provide(
+      ServerSecretStore.layer.pipe(
+        Layer.provide(layerConfig),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 
 it.effect.each(["DPoP", "dpop"])("challenges a refused %s request with DPoP", (scheme) =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
-      Context.add(ServerSecretStore.ServerSecretStore, unusedSecretStore),
+      Context.add(ServerSecretStore.ServerSecretStore, yield* ServerSecretStore.ServerSecretStore),
     );
     return yield* Effect.acquireUseRelease(
       Effect.sync(() => HttpRouter.toWebHandler(layerRoutes, { disableLogger: true })),
@@ -347,20 +355,28 @@ it.effect.each(["DPoP", "dpop"])("challenges a refused %s request with DPoP", (s
         }),
       (environment) => Effect.promise(() => environment.dispose()),
     );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(
+    Effect.provide(
+      ServerSecretStore.layer.pipe(
+        Layer.provide(layerConfig),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 
 // The web handler runs on its own runtime, so proofs need wall-clock time.
 it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
+    const baseSecretStore = yield* ServerSecretStore.ServerSecretStore;
     const written: Array<string> = [];
     const recordingSecretStore = ServerSecretStore.ServerSecretStore.of({
-      get: () => Effect.succeedNone,
-      set: () => Effect.void,
-      create: (name) => Effect.sync(() => void written.push(name)),
-      getOrCreateRandom: () => Effect.die("Not used by these routes."),
-      remove: () => Effect.void,
+      ...baseSecretStore,
+      create: (name, value) =>
+        Effect.sync(() => void written.push(name)).pipe(
+          Effect.andThen(baseSecretStore.create(name, value)),
+        ),
     });
     const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
       Context.add(ServerSecretStore.ServerSecretStore, recordingSecretStore),
@@ -407,7 +423,14 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
         }),
       (environment) => Effect.promise(() => environment.dispose()),
     );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  }).pipe(
+    Effect.provide(
+      ServerSecretStore.layer.pipe(
+        Layer.provide(layerConfig),
+        Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      ),
+    ),
+  ),
 );
 
 it.effect("reports expired and revoked sessions on 401 without revealing unverified tokens", () =>

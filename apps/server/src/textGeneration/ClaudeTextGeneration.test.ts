@@ -1,6 +1,6 @@
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
-import { makeProcessProbe } from "../testUtils/processProbe.ts";
+import { makeProcessProbe, processProbeSource } from "../testUtils/processProbe.ts";
 import { SYNTHETIC_CLAUDE_THINKING_MODEL } from "../provider/ClaudeModelCatalog.testFixtures.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
@@ -20,7 +20,6 @@ import * as Schema from "effect/Schema";
 import { expect } from "vite-plus/test";
 
 import * as ServerConfig from "../config.ts";
-import { processProbeSource } from "../testUtils/processProbe.ts";
 import {
   SYNTHETIC_CLAUDE_CAPABLE_MODEL,
   SYNTHETIC_CLAUDE_COLLIDING_ALIAS,
@@ -68,7 +67,6 @@ function makeFakeClaudeBinary(dir: string, lifecyclePort?: number) {
 function withFakeClaudeEnv<A, E, R>(
   input: {
     output: string;
-    rejectsNoSessionPersistence?: boolean;
     lifecyclePort?: number;
     exitCode?: number;
     stderr?: string;
@@ -95,9 +93,6 @@ function withFakeClaudeEnv<A, E, R>(
     const hostEnv = yield* HostProcess.Environment;
     const fakeClaudeEnv: Record<string, string | undefined> = {
       T3_FAKE_CLAUDE_OUTPUT: input.output,
-      T3_FAKE_CLAUDE_REJECTS_NO_SESSION_PERSISTENCE: input.rejectsNoSessionPersistence
-        ? "1"
-        : undefined,
       T3_FAKE_CLAUDE_EXIT_CODE: input.exitCode === undefined ? undefined : String(input.exitCode),
       T3_FAKE_CLAUDE_STDERR: input.stderr,
       T3_FAKE_CLAUDE_EXPECTED_TOOLS: input.expectedTools,
@@ -452,14 +447,8 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     ),
   );
 
-  it.effect.each([
-    // A rejection of this request's images says nothing about the model.
-    {
-      rejection:
-        "At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels",
-      imageAttempts: 2,
-    },
-  ])("still generates text when images are rejected: $rejection", ({ rejection, imageAttempts }) =>
+  // A rejection of this request's images says nothing about the model.
+  it.effect("still generates text when images are rejected", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -468,7 +457,8 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
       return yield* withFakeClaudeEnv(
         {
           output: JSON.stringify({ structured_output: { branch: "fix/login-button" } }),
-          imageRejection: rejection,
+          imageRejection:
+            "At least one of the image dimensions exceed max allowed size for many-image requests: 2000 pixels",
           imageAttemptLog,
         },
         (textGeneration) =>
@@ -503,7 +493,7 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
             expect(first.branch).toBe("fix/login-button");
             expect(second.branch).toBe("fix/login-button");
             const attempts = yield* fs.readFileString(imageAttemptLog);
-            expect(attempts.trim().split("\n")).toHaveLength(imageAttempts);
+            expect(attempts.trim().split("\n")).toHaveLength(2);
           }),
       );
     }).pipe(Effect.scoped),
@@ -569,65 +559,62 @@ it.layer(layerClaudeTextGenerationTest)("ClaudeTextGeneration", (it) => {
     ),
   );
 
-  it.effect.each([{ previousTitle: undefined, label: "generating" }])(
-    "reads the result from verbose Claude output when $label a title",
-    ({ previousTitle }) =>
-      withFakeClaudeEnv(
-        {
-          output: JSON.stringify([
-            { type: "system", subtype: "init" },
-            { type: "assistant", message: { content: [] } },
-            { type: "user", message: { content: [] } },
-            { type: "rate_limit_event" },
-            {
-              type: "result",
-              subtype: "success",
-              result: '{"title":"Refresh ev-stg APP ASG Instances"}',
-              structured_output: { title: "Refresh ev-stg APP ASG Instances" },
-            },
-          ]),
-        },
-        (textGeneration) =>
-          Effect.gen(function* () {
-            const generated = yield* textGeneration.generateThreadTitle({
-              cwd: process.cwd(),
-              message: "Refresh ev-stg APP ASG instances",
-              previousTitle,
-              modelSelection: {
-                instanceId: ProviderInstanceId.make("claudeAgent"),
-                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
-              },
-            });
-
-            expect(generated.title).toBe("Refresh ev-stg APP ASG Instances");
-          }),
-      ),
-  );
-
-  const apiError = "API Error: 400 Model blocked by guardrail: 4 endpoints excluded";
-  const wrapperNotice = "Using the OpenRouter credential from the global credential file.";
-  it.effect.each([
-    [
-      "the stdout error over a stderr notice",
-      JSON.stringify({ is_error: true, api_error_status: 400, result: apiError }),
-      apiError,
-    ],
-  ] as const)("reports %s when the Claude CLI fails", ([, output, expected]) =>
-    withFakeClaudeEnv({ output, stderr: wrapperNotice, exitCode: 1 }, (textGeneration) =>
-      Effect.gen(function* () {
-        const error = yield* Effect.flip(
-          textGeneration.generateThreadTitle({
+  it.effect("reads the result from verbose Claude output when generating a title", () =>
+    withFakeClaudeEnv(
+      {
+        output: JSON.stringify([
+          { type: "system", subtype: "init" },
+          { type: "assistant", message: { content: [] } },
+          { type: "user", message: { content: [] } },
+          { type: "rate_limit_event" },
+          {
+            type: "result",
+            subtype: "success",
+            result: '{"title":"Refresh ev-stg APP ASG Instances"}',
+            structured_output: { title: "Refresh ev-stg APP ASG Instances" },
+          },
+        ]),
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const generated = yield* textGeneration.generateThreadTitle({
             cwd: process.cwd(),
-            message: "Name this thread",
+            message: "Refresh ev-stg APP ASG instances",
             modelSelection: {
               instanceId: ProviderInstanceId.make("claudeAgent"),
               model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
             },
-          }),
-        );
+          });
 
-        expect(error.detail).toBe(`Claude CLI command failed: ${expected}`);
-      }),
+          expect(generated.title).toBe("Refresh ev-stg APP ASG Instances");
+        }),
     ),
   );
+
+  it.effect("reports the stdout error over a stderr notice when the Claude CLI fails", () => {
+    const apiError = "API Error: 400 Model blocked by guardrail: 4 endpoints excluded";
+    const wrapperNotice = "Using the OpenRouter credential from the global credential file.";
+    return withFakeClaudeEnv(
+      {
+        output: JSON.stringify({ is_error: true, api_error_status: 400, result: apiError }),
+        stderr: wrapperNotice,
+        exitCode: 1,
+      },
+      (textGeneration) =>
+        Effect.gen(function* () {
+          const error = yield* Effect.flip(
+            textGeneration.generateThreadTitle({
+              cwd: process.cwd(),
+              message: "Name this thread",
+              modelSelection: {
+                instanceId: ProviderInstanceId.make("claudeAgent"),
+                model: SYNTHETIC_CLAUDE_STANDARD_MODEL,
+              },
+            }),
+          );
+
+          expect(error.detail).toBe(`Claude CLI command failed: ${apiError}`);
+        }),
+    );
+  });
 });

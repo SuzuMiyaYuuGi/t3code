@@ -3,19 +3,17 @@ import {
   findTaggedPromptSuggestion,
   offeredPromptSuggestion,
 } from "@t3tools/client-runtime/state/thread-activity-announcement";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type {
-  EnvironmentThreadShell,
-  ThreadStructureVisibleTurnItem,
-} from "@t3tools/client-runtime/state/models";
-import type {
-  EnvironmentId,
   OrchestrationV2PromptSuggestion,
   OrchestrationV2Run,
+  ScopedThreadRef,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { environmentPresentations } from "../../state/environments.ts";
 import { orchestrationEnvironment } from "../../state/orchestration.ts";
+import { environmentThreadDetails } from "../../state/threads.ts";
 
 const NO_SUGGESTION = Atom.make(AsyncResult.initial<OrchestrationV2PromptSuggestion>()).pipe(
   Atom.withLabel("nitro-prompt-suggestion:none"),
@@ -26,11 +24,11 @@ const NO_SUGGESTION = Atom.make(AsyncResult.initial<OrchestrationV2PromptSuggest
  * Claude's native prediction streams separately; otherwise the reply's tagged suggestion is used.
  */
 export function usePromptSuggestion(
-  environmentId: EnvironmentId,
+  threadRef: ScopedThreadRef,
   shell: EnvironmentThreadShell | null,
   runs: ReadonlyArray<OrchestrationV2Run>,
-  rows: ReadonlyArray<ThreadStructureVisibleTurnItem>,
-): string | null {
+): OrchestrationV2PromptSuggestion | null {
+  const { environmentId } = threadRef;
   // Older servers decode the missing setting as false, so true also proves the method exists.
   const enabled = useAtomValue(
     environmentPresentations.presentationsAtom,
@@ -45,14 +43,23 @@ export function usePromptSuggestion(
         })
       : NO_SUGGESTION,
   );
+  // Primitive selections, so the screen re-renders only when the tagged suggestion changes.
+  const rowsAtom = environmentThreadDetails.quietVisibleTurnItemsAtom(threadRef);
+  const taggedRunId = useAtomValue(rowsAtom, (rows) => findTaggedPromptSuggestion(rows)?.runId);
+  const taggedText = useAtomValue(rowsAtom, (rows) => findTaggedPromptSuggestion(rows)?.text);
   if (!enabled) return null;
   return (
-    (
-      offeredPromptSuggestion(
-        AsyncResult.getOrElse(result, () => null),
-        shell?.latestRun,
-        runs,
-      ) ?? offeredPromptSuggestion(findTaggedPromptSuggestion(rows), shell?.latestRun, runs)
-    )?.text ?? null
+    offeredPromptSuggestion(
+      AsyncResult.getOrElse(result, () => null),
+      shell?.latestRun,
+      runs,
+    ) ??
+    offeredPromptSuggestion(
+      taggedRunId === undefined || taggedText === undefined
+        ? null
+        : { runId: taggedRunId, text: taggedText },
+      shell?.latestRun,
+      runs,
+    )
   );
 }

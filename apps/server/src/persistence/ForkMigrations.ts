@@ -175,7 +175,9 @@ type Manifest = ReadonlyArray<readonly [number, string]>;
 type MigrationEntry = readonly [
   number,
   string,
-  Effect.Effect<unknown, SqlError | SchemaError, SqlClient.SqlClient>,
+  () => Promise<{
+    readonly default: Effect.Effect<unknown, SqlError | SchemaError, SqlClient.SqlClient>;
+  }>,
 ];
 type MigrationRow = {
   readonly migration_id: number;
@@ -283,8 +285,9 @@ export const runMissingUpstreamMigrations = Effect.fn("runMissingUpstreamMigrati
   const executed: Array<readonly [number, string]> = [];
   yield* sql.withTransaction(
     Effect.gen(function* () {
-      for (const [id, name, migration] of missing) {
-        yield* Effect.orDie(migration);
+      for (const [id, name, load] of missing) {
+        const migration = yield* Effect.promise(load);
+        yield* Effect.orDie(migration.default);
         yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
           VALUES (${id}, ${name})`;
         executed.push([id, name]);

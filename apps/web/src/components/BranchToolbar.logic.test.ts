@@ -1,4 +1,5 @@
 import { EnvironmentId, ProviderInstanceId, RunId, type VcsRef } from "@t3tools/contracts";
+import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import {
@@ -318,19 +319,25 @@ describe("resolveWorktreePickerModel", () => {
 
   it("only shows beside the current checkout and defaults to the primary checkout", () => {
     expect(
-      resolveWorktreePickerModel({
-        effectiveEnvMode: "worktree",
-        activeWorktreePath: null,
-        worktrees,
-      }),
+      resolveWorktreePickerModel(
+        {
+          effectiveEnvMode: "worktree",
+          activeWorktreePath: null,
+          worktrees,
+        },
+        mSource,
+      ),
     ).toBeNull();
 
     expect(
-      resolveWorktreePickerModel({
-        effectiveEnvMode: "local",
-        activeWorktreePath: null,
-        worktrees,
-      }),
+      resolveWorktreePickerModel(
+        {
+          effectiveEnvMode: "local",
+          activeWorktreePath: null,
+          worktrees,
+        },
+        mSource,
+      ),
     ).toMatchObject({
       value: "/repo",
       options: [
@@ -346,28 +353,34 @@ describe("resolveWorktreePickerModel", () => {
 
   it("keeps an attached worktree selected", () => {
     expect(
-      resolveWorktreePickerModel({
-        effectiveEnvMode: "local",
-        activeWorktreePath: "/repo/worktrees/feature-a",
-        worktrees,
-      })?.value,
+      resolveWorktreePickerModel(
+        {
+          effectiveEnvMode: "local",
+          activeWorktreePath: "/repo/worktrees/feature-a",
+          worktrees,
+        },
+        mSource,
+      )?.value,
     ).toBe("/repo/worktrees/feature-a");
   });
 
   it("matches Windows worktree paths across separator and case differences", () => {
     expect(
-      resolveWorktreePickerModel({
-        effectiveEnvMode: "local",
-        activeWorktreePath: "c:\\repo\\worktrees\\feature-a",
-        worktrees: [
-          {
-            path: "C:/Repo/worktrees/feature-a",
-            head: "123456789abcdef0",
-            branch: "feature/a",
-            isPrimary: false,
-          },
-        ],
-      })?.value,
+      resolveWorktreePickerModel(
+        {
+          effectiveEnvMode: "local",
+          activeWorktreePath: "c:\\repo\\worktrees\\feature-a",
+          worktrees: [
+            {
+              path: "C:/Repo/worktrees/feature-a",
+              head: "123456789abcdef0",
+              branch: "feature/a",
+              isPrimary: false,
+            },
+          ],
+        },
+        mSource,
+      )?.value,
     ).toBe("C:/Repo/worktrees/feature-a");
   });
 });
@@ -391,58 +404,76 @@ describe("resolveLockedWorktreeDisplay", () => {
 
   it("uses the same compact labels as the editable picker", () => {
     expect(
-      resolveLockedWorktreeDisplay({
-        activeWorktreePath: null,
-        projectWorkspaceRoot: "/repo",
-        branch: "main",
-        worktrees,
-      }),
+      resolveLockedWorktreeDisplay(
+        {
+          activeWorktreePath: null,
+          projectWorkspaceRoot: "/repo",
+          branch: "main",
+          worktrees,
+        },
+        mSource,
+      ),
     ).toEqual({ isPrimary: true, label: "Main" });
     expect(
-      resolveLockedWorktreeDisplay({
-        activeWorktreePath: "/repo/worktrees/feature-a",
-        projectWorkspaceRoot: "/repo",
-        branch: "feature/a",
-        worktrees,
-      }),
+      resolveLockedWorktreeDisplay(
+        {
+          activeWorktreePath: "/repo/worktrees/feature-a",
+          projectWorkspaceRoot: "/repo",
+          branch: "feature/a",
+          worktrees,
+        },
+        mSource,
+      ),
     ).toEqual({ isPrimary: false, label: "feature/a" });
     expect(
-      resolveLockedWorktreeDisplay({
-        activeWorktreePath: "/repo/worktrees/detached-a",
-        projectWorkspaceRoot: "/repo",
-        branch: null,
-        worktrees,
-      }),
+      resolveLockedWorktreeDisplay(
+        {
+          activeWorktreePath: "/repo/worktrees/detached-a",
+          projectWorkspaceRoot: "/repo",
+          branch: null,
+          worktrees,
+        },
+        mSource,
+      ),
     ).toEqual({ isPrimary: false, label: "abcdef0 [detached]" });
   });
 
   it("falls back to thread metadata while the one-shot lookup is pending", () => {
     expect(
-      resolveLockedWorktreeDisplay({
-        activeWorktreePath: "/repo/worktrees/feature-a",
-        projectWorkspaceRoot: "/repo",
-        branch: "feature/a",
-        worktrees: [],
-      }),
+      resolveLockedWorktreeDisplay(
+        {
+          activeWorktreePath: "/repo/worktrees/feature-a",
+          projectWorkspaceRoot: "/repo",
+          branch: "feature/a",
+          worktrees: [],
+        },
+        mSource,
+      ),
     ).toEqual({ isPrimary: false, label: "feature/a" });
     expect(
-      resolveLockedWorktreeDisplay({
-        activeWorktreePath: "/repo/worktrees/detached-a",
-        projectWorkspaceRoot: "/repo",
-        branch: null,
-        worktrees: [],
-      }),
+      resolveLockedWorktreeDisplay(
+        {
+          activeWorktreePath: "/repo/worktrees/detached-a",
+          projectWorkspaceRoot: "/repo",
+          branch: null,
+          worktrees: [],
+        },
+        mSource,
+      ),
     ).toEqual({ isPrimary: false, label: "[detached]" });
   });
 
   it("resolves an implicit path against a linked project checkout", () => {
     expect(
-      resolveLockedWorktreeDisplay({
-        activeWorktreePath: null,
-        projectWorkspaceRoot: "/repo/worktrees/feature-a",
-        branch: "feature/a",
-        worktrees,
-      }),
+      resolveLockedWorktreeDisplay(
+        {
+          activeWorktreePath: null,
+          projectWorkspaceRoot: "/repo/worktrees/feature-a",
+          branch: "feature/a",
+          worktrees,
+        },
+        mSource,
+      ),
     ).toEqual({ isPrimary: false, label: "feature/a" });
   });
 });
@@ -554,7 +585,8 @@ describe("resolveConfirmedSelectedRef", () => {
       [{ ...listed, current: true }],
       "/worktree-b",
     ],
-    ["the claimed worktree lists it but not as current", [listed], null],
+    ["the claimed worktree lists it but not as current", [{ ...listed, worktreePath: null }], null],
+    ["the claimed worktree is detached while rebasing it", [listed], "/worktree-b"],
   ] as const)("%s", (_label, refs, expected) => {
     expect(resolveConfirmedSelectedRef(listed, refs === null ? null : { refs }).worktreePath).toBe(
       expected,

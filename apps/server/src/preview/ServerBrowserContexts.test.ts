@@ -15,17 +15,14 @@ import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { presentAsChrome, ServerBrowserContexts } from "./ServerBrowserContexts.ts";
 
-const launches = vi.hoisted(() => ({
+const launches = {
   launch: vi.fn<BrowserType["launch"]>(),
   persistent: vi.fn<BrowserType["launchPersistentContext"]>(),
   mkdir: vi.fn().mockResolvedValue(undefined),
   rm: vi.fn().mockResolvedValue(undefined),
-}));
+};
 const launchChromium = chromium.launch.bind(chromium);
 const launchPersistentChromium = chromium.launchPersistentContext.bind(chromium);
-vi.spyOn(chromium, "launch").mockImplementation(launches.launch);
-vi.spyOn(chromium, "launchPersistentContext").mockImplementation(launches.persistent);
-vi.mock("node:fs/promises", () => ({ mkdir: launches.mkdir, rm: launches.rm }));
 
 const makeContext = () => {
   const events = new NodeEvents.EventEmitter();
@@ -68,6 +65,14 @@ const options = () => ({
   executable: vi.fn(async () => "/test/chromium"),
   env: {},
   chrome: { version: "157.0.8103.78", platform: "linux" as NodeJS.Platform },
+  browserType: {
+    launch: launches.launch,
+    launchPersistentContext: launches.persistent,
+  },
+  fs: {
+    mkdir: launches.mkdir,
+    rm: launches.rm,
+  },
 });
 
 const withLauncher = () => {

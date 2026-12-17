@@ -1,9 +1,9 @@
 import { connectionStatusTitle } from "@t3tools/client-runtime/connection";
 import { resolveEnvironmentMachineKind, type EnvironmentId } from "@t3tools/contracts";
-import { msg, useGT, useMessages } from "gt-react";
+import { mSource, msg, useGT, useMessages } from "gt-react";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 import type { EnvironmentPresentation } from "../../state/environments";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -18,7 +18,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 
 function environmentDetail(
   environment: EnvironmentPresentation,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   if (environment.entry.target._tag === "PrimaryConnectionTarget")
     return resolve(msg("Primary device"));

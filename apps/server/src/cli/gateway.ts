@@ -21,7 +21,7 @@ import { installGateway, uninstallGateway } from "../gateway/gatewayInstall.ts";
 import { gatewayHelperFromStdin } from "../gateway/gatewayHelper.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { renderTerminalQrCode } from "../startupAccess.ts";
-import { serveCommand } from "./server.ts";
+import { serveCommand } from "./serverCommand.ts";
 
 const userArgument = Argument.String("user").pipe(Argument.withSchema(GatewayUserName));
 

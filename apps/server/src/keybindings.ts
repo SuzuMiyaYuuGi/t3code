@@ -200,6 +200,19 @@ const decodeRawKeybindingsEntriesExit = Schema.decodeUnknownExit(RawKeybindingsE
 const encodeRawKeybindingsEntriesPrettyJson = Schema.encodeEffect(RawKeybindingsEntriesPrettyJson);
 const isSameResolvedKeybindingRule = Schema.toEquivalence(ResolvedKeybindingRule);
 
+// The fork's recent-thread commands became upstream's ids; older config files still name them.
+const RENAMED_KEYBINDING_COMMANDS: Readonly<Record<string, KeybindingRule["command"]>> = {
+  "thread.recentNext": "thread.recent.next",
+  "thread.recentPrevious": "thread.recent.previous",
+};
+
+const renameRetiredKeybindingCommand = (entry: unknown): unknown => {
+  if (typeof entry !== "object" || entry === null || !("command" in entry)) return entry;
+  const renamed =
+    typeof entry.command === "string" ? RENAMED_KEYBINDING_COMMANDS[entry.command] : undefined;
+  return renamed === undefined ? entry : { ...entry, command: renamed };
+};
+
 export interface KeybindingsConfigState {
   readonly keybindings: ResolvedKeybindingsConfig;
   readonly issues: readonly ServerConfigIssue[];
@@ -344,7 +357,7 @@ const make = Effect.gen(function* () {
         decodedRule._tag === "Success" &&
         decodeResolvedKeybindingFromConfigExit(decodedRule.value)._tag === "Success"
       ) {
-        return { value: decodedRule.value, rule: decodedRule.value };
+        return { value: entry, rule: decodedRule.value };
       }
       return { value: entry, rule: null };
     });
@@ -354,11 +367,13 @@ const make = Effect.gen(function* () {
     {
       readonly keybindings: readonly KeybindingRule[];
       readonly issues: readonly ServerConfigIssue[];
+      readonly entries: ReadonlyArray<unknown>;
+      readonly renamedCommands: boolean;
     },
     KeybindingsConfigError
   > {
     if (!(yield* readConfigExists)) {
-      return { keybindings: [], issues: [] };
+      return { keybindings: [], issues: [], entries: [], renamedCommands: false };
     }
 
     const rawConfig = yield* readRawConfig;
@@ -368,12 +383,16 @@ const make = Effect.gen(function* () {
       return {
         keybindings: [],
         issues: [malformedConfigIssue(detail)],
+        entries: [],
+        renamedCommands: false,
       };
     }
 
+    const entries = decodedEntries.value.map(renameRetiredKeybindingCommand);
+    const renamedCommands = entries.some((entry, index) => entry !== decodedEntries.value[index]);
     const keybindings: KeybindingRule[] = [];
     const issues: ServerConfigIssue[] = [];
-    for (const [index, entry] of decodedEntries.value.entries()) {
+    for (const [index, entry] of entries.entries()) {
       const decodedRule = decodeKeybindingRuleExit(entry);
       if (decodedRule._tag === "Failure") {
         const detail = Cause.pretty(decodedRule.cause);
@@ -402,7 +421,7 @@ const make = Effect.gen(function* () {
       keybindings.push(decodedRule.value);
     }
 
-    return { keybindings, issues };
+    return { keybindings, issues, entries, renamedCommands };
   });
 
   const appliedMigrationsPath = path.join(
@@ -598,14 +617,15 @@ const make = Effect.gen(function* () {
           commands: skippedDefaults.map((rule) => rule.command),
         });
       }
-      if (defaultsToAppend.length > 0) {
+      if (defaultsToAppend.length > 0 || runtimeConfig.renamedCommands) {
         const appendedReplacements = pendingLateDefaults.filter(
           (late) => late.replaceAlongsideWith && defaultsToAppend.includes(late.rule),
         );
+        // With no issues every entry decoded, so the written-back raw entries line up by index.
         const updatedConfig = customConfig.map(
-          (entry) =>
+          (entry, index) =>
             appendedReplacements.find((late) => isSameKeybindingRule(entry, late.alongside))
-              ?.replaceAlongsideWith ?? entry,
+              ?.replaceAlongsideWith ?? runtimeConfig.entries[index],
         );
         yield* writeConfigAtomically([...defaultsToAppend, ...updatedConfig]);
       }

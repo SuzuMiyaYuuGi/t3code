@@ -1,8 +1,8 @@
 import type { StorageUsage, StorageUsageCategoryId } from "@t3tools/contracts";
 
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { formatBytes } from "../../lib/formatBytes";
 
 /** Share of the bar, in percent, that a tiny non-zero part still gets so it stays visible. */
@@ -73,7 +73,10 @@ export function storageUsageSegments(usage: StorageUsage) {
   return filled.map((part, index) => ({ id: part.id, percent: (percents[index] ?? 0) * scale }));
 }
 
-export function storageUsageSummary(usage: StorageUsage, resolve: MessageResolver = m): string {
+export function storageUsageSummary(
+  usage: StorageUsage,
+  resolve: MessageResolver = mSource,
+): string {
   const total = formatBytes(usage.totalBytes);
   const parts = usage.categories
     .filter((category) => category.bytes > 0)

@@ -8,7 +8,7 @@ import {
   RotateCwIcon,
   Trash2Icon,
 } from "lucide-react";
-import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
+import { mSource, msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -29,7 +29,7 @@ import {
   type ManagementApiKeyCreateResult,
   type ManagementApiKeyRecord,
 } from "~/environments/managementApiKeys";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { usePreparedConnection } from "~/state/session";
 import { cn } from "~/lib/utils";
@@ -118,7 +118,11 @@ function formatDate(value: string): string {
   return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date);
 }
 
-function formatLastUsed(value: string | null, nowMs: number, resolve: MessageResolver = m): string {
+function formatLastUsed(
+  value: string | null,
+  nowMs: number,
+  resolve: MessageResolver = mSource,
+): string {
   if (value === null) return resolve(msg("Not used yet"));
   const elapsed = formatElapsedDurationLabel(value, nowMs, resolve);
   return elapsed === resolve(msg("just now"))
@@ -128,7 +132,7 @@ function formatLastUsed(value: string | null, nowMs: number, resolve: MessageRes
 
 const isManagementApiKeyRequestError = Schema.is(ManagementApiKeyRequestError);
 
-function readErrorMessage(error: unknown): string {
+function readErrorMessage(error: unknown, m: MessageResolver): string {
   if (isManagementApiKeyRequestError(error)) {
     if (error.status === 401 || error.status === 403) {
       return m(msg("You need access-management permission to manage API keys."));
@@ -141,7 +145,7 @@ function readErrorMessage(error: unknown): string {
 function keyExpiryState(
   key: ManagementApiKeyRecord,
   nowMs: number,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): {
   readonly label: string;
   readonly tone: "default" | "warning" | "error";
@@ -654,6 +658,7 @@ const EMPTY_ENVIRONMENT_STATE: ManagementApiKeyEnvironmentState = {
 
 export function ManagementApiKeysSettings() {
   const gt = useGT();
+  const messages = useMessages();
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentOptions = buildManagementApiKeyEnvironmentOptions(
@@ -728,7 +733,7 @@ export function ManagementApiKeysSettings() {
         if (!isCurrentRequest()) return;
         setStateByEnvironment((current) => ({
           ...current,
-          [environmentId]: { keys: [], isLoading: false, error: readErrorMessage(cause) },
+          [environmentId]: { keys: [], isLoading: false, error: readErrorMessage(cause, messages) },
         }));
       }
     },
@@ -832,7 +837,7 @@ export function ManagementApiKeysSettings() {
         [environmentId]: {
           ...(current[environmentId] ?? EMPTY_ENVIRONMENT_STATE),
           isLoading: false,
-          error: readErrorMessage(cause),
+          error: readErrorMessage(cause, messages),
         },
       }));
     }
@@ -876,7 +881,7 @@ export function ManagementApiKeysSettings() {
         [environmentId]: {
           ...(current[environmentId] ?? EMPTY_ENVIRONMENT_STATE),
           isLoading: false,
-          error: readErrorMessage(cause),
+          error: readErrorMessage(cause, messages),
         },
       }));
     }

@@ -13,18 +13,16 @@ import * as PlatformError from "effect/PlatformError";
 import type * as Scope from "effect/Scope";
 
 import { CheckpointSnapshotUnavailableError, type CheckpointStoreError } from "./Errors.ts";
-import type { VcsCheckpointOps, VcsCheckpointRange } from "../vcs/VcsDriver.ts";
+import type * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
+import type {
+  VcsCaptureCheckpointInput,
+  VcsCheckpointOps,
+  VcsCheckpointRange,
+} from "../vcs/VcsDriver.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as SidecarCheckpointRepository from "./SidecarCheckpointRepository.ts";
 
-export interface CaptureCheckpointInput {
-  readonly cwd: string;
-  readonly checkpointRef: CheckpointRef;
-  /** The checkpoint this one follows, so a turn that switched branches starts where it landed. */
-  readonly previousCheckpointRef?: CheckpointRef;
-  /** Folders below `cwd` (relative, `/`-separated) that have their own checkpoints. */
-  readonly excludePaths?: ReadonlyArray<string>;
-}
+export type CaptureCheckpointInput = VcsCaptureCheckpointInput;
 
 export interface CaptureHeadCheckpointInput {
   readonly cwd: string;
@@ -102,6 +100,11 @@ export class CheckpointStore extends Context.Service<
       input: AllocateCheckpointRefInput,
     ) => Effect.Effect<CheckpointRef, CheckpointStoreError>;
 
+    readonly prepareProjectCheckpoint: (
+      cwd: string,
+    ) => Effect.Effect<void, never, ProjectStore.ProjectStoreV2>;
+
+    /** The range from `previousCheckpointRef`, or null when there is none to compare with. */
     readonly captureCheckpoint: (
       input: CaptureCheckpointInput,
     ) => Effect.Effect<VcsCheckpointRange | null, CheckpointStoreError>;
@@ -181,6 +184,11 @@ export const make = Effect.gen(function* () {
           : error,
       ),
     );
+
+  // Upstream warms the project's in-repo capture index here; new boundaries always use the
+  // sidecar's private index, so preparing would only write into the project's `.git`.
+  const prepareProjectCheckpoint: CheckpointStore["Service"]["prepareProjectCheckpoint"] = () =>
+    Effect.void;
 
   const resolveCheckpoints = Effect.fn("CheckpointStore.resolveCheckpoints")(function* (
     cwd: string,
@@ -358,6 +366,7 @@ export const make = Effect.gen(function* () {
   return CheckpointStore.of({
     isGitRepository,
     allocateCheckpointRef,
+    prepareProjectCheckpoint,
     captureCheckpoint,
     captureCheckpointWithMetadata,
     resolveCleanHead,

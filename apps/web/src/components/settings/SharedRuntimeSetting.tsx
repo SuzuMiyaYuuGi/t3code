@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import { useId, useState } from "react";
 
 import { useLocalStorage } from "../../hooks/useLocalStorage";
@@ -49,6 +49,7 @@ function SharedRuntimeDialog({
   readonly onConfirm?: () => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const passwordId = useId();
   const [password, setPassword] = useState("");
   const [pending, setPending] = useState(false);
@@ -68,7 +69,7 @@ function SharedRuntimeDialog({
         ? bridge.joinSharedRuntime(askPassword ? password : undefined)
         : bridge.leaveSharedRuntime()
     ).catch((cause: unknown) => {
-      setError(sharedRuntimeErrorMessage(cause));
+      setError(sharedRuntimeErrorMessage(cause, messages));
       setPending(false);
     });
   };

@@ -1,6 +1,6 @@
-import { T, msg, useGT } from "gt-react";
+import { mSource, useMessages, T, msg, useGT } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 import {
   type OrchestrationV2LimitRecovery,
   type OrchestrationV2LimitRecoveryUpdate,
@@ -106,8 +106,10 @@ function limitRecoveryScheduleState(
 
 export function useUsageLimitRecoveryBannerItem(
   props: RecoveryProps | null,
-  resolve: MessageResolver = m,
+  providedResolve?: MessageResolver,
 ): ComposerBannerStackItem | null {
+  const currentMessages = useMessages();
+  const resolve = providedResolve ?? currentMessages;
   const resetPassed = useDeadlinePassed(
     props === null ? null : parseEpochMs(limitRecoveryResetAt(props)),
   );
@@ -120,7 +122,7 @@ export function useUsageLimitRecoveryBannerItem(
 
 function usageLimitRecoveryBannerItem(
   props: RecoveryProps,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ComposerBannerStackItem {
   const { runId, errorCode, timestampFormat } = props;
   const { resetAt, canSchedule, canScheduleRetry, scheduled, resumes, displayAt } =
@@ -226,6 +228,7 @@ function RecoveryActions({
   onChange,
   manual,
 }: RecoveryProps & { manual: boolean }) {
+  const m = useMessages();
   const gt = useGT();
   const [pending, setPending] = useState(false);
 
@@ -306,6 +309,7 @@ function ScheduleRetryAction({
   scheduled: boolean;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [open, setOpen] = useState(false);
   const [pending, setPending] = useState(false);
   async function schedule(retryAt: string) {

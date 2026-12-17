@@ -1,10 +1,10 @@
 "use client";
 
-import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
 import type { ModelMetadataOverride } from "@t3tools/contracts";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 import { Button } from "../ui/button";
 import {
@@ -75,7 +75,7 @@ function parseEfforts(value: string): ReadonlyArray<string> {
 
 export function buildModelMetadataOverride(
   draft: CustomModelMetadataDraft,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ModelMetadataOverride {
   const displayName = draft.displayName.trim();
   const contextWindowTokens = parsePositiveInteger(

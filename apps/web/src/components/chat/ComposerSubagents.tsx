@@ -1,7 +1,7 @@
-import { msg, T, useMessages } from "gt-react";
+import { mSource, msg, T, useMessages } from "gt-react";
 import { BotIcon, ChevronDownIcon } from "lucide-react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 import type { SubagentRunSummary } from "../../session-logic";
 import { resolveSubagentAggregateStatus } from "../BranchToolbar.logic";
@@ -43,12 +43,12 @@ const triggerClass = {
   error: "text-red-600 hover:text-red-500 dark:text-red-400 dark:hover:text-red-300",
 } as const;
 
-function runLabel(run: SubagentRunSummary, resolve: MessageResolver = m): string {
+function runLabel(run: SubagentRunSummary, resolve: MessageResolver = mSource): string {
   if (run.title !== run.model) return run.title;
   return run.prompt.trim().split(/\r?\n/u, 1)[0] || resolve(msg("Subagent"));
 }
 
-function runMetadata(run: SubagentRunSummary, resolve: MessageResolver = m): string {
+function runMetadata(run: SubagentRunSummary, resolve: MessageResolver = mSource): string {
   const values = [run.model, run.reasoningEffort ? `${run.reasoningEffort} effort` : null].filter(
     (value): value is string => Boolean(value),
   );

@@ -12,7 +12,8 @@ import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 import { creditRedeemRequestId, makeCliproxyApi } from "./cliproxyApi.ts";
-import { BackgroundPolicy } from "../background/BackgroundPolicy.ts";
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
+import * as HostPowerMonitor from "../background/HostPowerMonitor.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import { make as makeUsageLimitSources } from "./UsageLimitSources.ts";
 
@@ -340,7 +341,7 @@ describe("CLIProxyAPI built-in management API", () => {
       const {
         accounts: [account],
       } = yield* (yield* test.api).readAccounts(config);
-      expect(account).toMatchObject({ driver: "grok", email: "x@example.com" });
+      expect(account).toMatchObject({ driver: "cursor", email: "x@example.com" });
       expect(account?.usageLimits.windows).toMatchObject([
         { id: "subscription", kind: "weekly", usedPercent: 40 },
       ]);
@@ -743,21 +744,15 @@ describe("CLIProxyAPI built-in management API", () => {
       ).toHaveLength(1);
       expect(test.requests.some((request) => request.path.endsWith("/reset-quota"))).toBe(false);
     }).pipe(
-      Effect.provideService(
-        BackgroundPolicy,
-        BackgroundPolicy.of({
-          reportClientActivity: () => Effect.void,
-          removeRpcClient: () => Effect.void,
-          snapshot: Effect.die("unused"),
-          shouldRunScopeWork: () => Effect.succeed(true),
-          shouldRunOpportunisticWork: Effect.succeed(true),
-          shouldRunHostWork: Effect.succeed(true),
-        }),
-      ),
       Effect.provide(
-        ServerSettingsService.layerTest({
-          usageLimitSources: { [UsageLimitSourceId.make("hub")]: config },
-        }),
+        BackgroundPolicy.layer.pipe(
+          Layer.provide(Layer.effect(HostPowerMonitor.HostPowerMonitor, HostPowerMonitor.make())),
+          Layer.provideMerge(
+            ServerSettingsService.layerTest({
+              usageLimitSources: { [UsageLimitSourceId.make("hub")]: config },
+            }),
+          ),
+        ),
       ),
       Effect.scoped,
     ),

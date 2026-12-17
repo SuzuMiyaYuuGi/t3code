@@ -1,11 +1,11 @@
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 import type {
   ModelMetadataOverride,
   ProviderOptionDescriptor,
   ServerProviderModel,
 } from "@t3tools/contracts";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { formatContextWindowTokens } from "../../lib/contextWindow";
 
 export interface ProviderModelDetailRow {
@@ -26,7 +26,7 @@ function reasoningDescriptor(
 
 export function formatModelTokenCount(
   value: number,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   locale?: string,
 ): string {
   return resolve(
@@ -34,7 +34,7 @@ export function formatModelTokenCount(
   );
 }
 
-function formatMetadataSource(source: string, resolve: MessageResolver = m): string {
+function formatMetadataSource(source: string, resolve: MessageResolver = mSource): string {
   switch (source.trim().toLowerCase()) {
     case "manual":
     case "override":
@@ -55,7 +55,7 @@ function formatMetadataSource(source: string, resolve: MessageResolver = m): str
 function formatMergedMetadataSource(
   override: ModelMetadataOverride | undefined,
   detectedSource: string | undefined,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string | undefined {
   if (!override) return detectedSource ? formatMetadataSource(detectedSource, resolve) : undefined;
   if (!detectedSource) return resolve(msg("Manual override"));
@@ -71,7 +71,7 @@ export function deriveProviderModelDetails(
     readonly override?: ModelMetadataOverride | undefined;
     readonly capabilityLabels: ReadonlyArray<string>;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   locale?: string,
 ): ReadonlyArray<ProviderModelDetailRow> {
   const { model, override } = input;

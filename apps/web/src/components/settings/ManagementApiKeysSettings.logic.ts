@@ -1,8 +1,8 @@
 import { type ManagementApiKeyScope as ContractManagementApiKeyScope } from "@t3tools/contracts";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { msg, part, plural } from "gt-react";
+import { mSource, msg, part, plural } from "gt-react";
 
-import { m, type MessageResolver } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 
 export const MANAGEMENT_API_KEY_SCOPES = [
   "models:read",
@@ -183,7 +183,7 @@ export function resolveManagementApiKeyExpiration(
 
 export function managementApiKeyScopeSummary(
   scopes: ReadonlyArray<string>,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string {
   const preset = managementApiKeyPresetForScopes(scopes);
   if (preset === "read-only") return resolve(msg("Read only"));

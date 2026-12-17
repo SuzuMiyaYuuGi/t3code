@@ -410,9 +410,9 @@ it.effect("repairs a lower upstream gap created by reconciliation once", () =>
       yield* sql`INSERT INTO repaired_upstream_gap (value) VALUES ('applied')`;
     });
     const entries = [
-      [36, "ProjectionThreadsPinned", Effect.void],
-      [41, "AuthSessionClientConnection", repaired],
-      [42, "Tail", Effect.void],
+      [36, "ProjectionThreadsPinned", async () => ({ default: Effect.void })],
+      [41, "AuthSessionClientConnection", async () => ({ default: repaired })],
+      [42, "Tail", async () => ({ default: Effect.void })],
     ] as const;
 
     yield* reconcileForkMigrationHistory([

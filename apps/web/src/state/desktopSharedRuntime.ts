@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 import { msg } from "gt-react";
 
-import { m } from "~/i18n/messages";
+import type { MessageResolver } from "~/i18n/messages";
 
 // Fork-only (gateway self-service): read once per page; join and leave relaunch the app.
 export const desktopSharedRuntimeAtom = Atom.make(
@@ -14,7 +14,7 @@ export const desktopSharedRuntimeAtom = Atom.make(
 ).pipe(Atom.keepAlive, Atom.withLabel("desktop:shared-runtime:load"));
 
 /** Electron prefixes rejected IPC calls with the channel and the error's tag. */
-export function sharedRuntimeErrorMessage(error: unknown): string {
+export function sharedRuntimeErrorMessage(error: unknown, m: MessageResolver): string {
   const message = error instanceof Error ? error.message : "";
   return (
     message.replace(/^Error invoking remote method '[^']+':\s*(?:\w+Error:\s*)?/u, "").trim() ||

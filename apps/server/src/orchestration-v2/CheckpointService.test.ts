@@ -28,18 +28,36 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import type * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
-import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
+import {
+  checkpointStoreTestLayer,
+  makeCheckpointScope,
+  workspaceFoldersTestLayer,
+} from "../../testkit/CheckpointFixtures.ts";
 
-const layerNoTrackedFolders = Layer.merge(
-  NodeServices.layer,
-  Layer.mock(WorkspaceFolders.WorkspaceFolders)({
-    forThread: () => Effect.succeed({ folders: [], extraRoots: [] }),
-    submodules: () => Effect.succeed([]),
-  }),
-);
+const NOW = DateTime.makeUnsafe("2026-07-28T00:00:00.000Z");
+
+const scopeFor = (
+  name: string,
+  cwd: string,
+  overrides: Partial<OrchestrationV2CheckpointScope> = {},
+): OrchestrationV2CheckpointScope =>
+  makeCheckpointScope(
+    ThreadId.make(`thread:${name}`),
+    CheckpointScopeId.make(`checkpoint-scope:${name}`),
+    NOW,
+    {
+      runId: RunId.make(`run:${name}:1`),
+      nodeId: NodeId.make(`node:${name}:1`),
+      providerThreadId: ProviderThreadId.make(`provider-thread:${name}`),
+      cwd,
+      ...overrides,
+    },
+  );
+
+const layerNoTrackedFolders = Layer.merge(NodeServices.layer, workspaceFoldersTestLayer());
 
 it.effect.each([false, true, "interrupt"] as const)(
   "materializes baseline, lookup fails=%s",
@@ -76,7 +94,7 @@ it.effect.each([false, true, "interrupt"] as const)(
         Layer.mergeAll(
           IdAllocator.layer,
           layerNoTrackedFolders,
-          Layer.mock(CheckpointStore.CheckpointStore)({
+          checkpointStoreTestLayer({
             isGitRepository: () => Effect.succeed(true),
             allocateCheckpointRef: (input) =>
               Effect.succeed(CheckpointRef.make(`t3-sidecar:v1:${input.snapshotId}`)),
@@ -150,19 +168,7 @@ it.effect(
   "skips unsupported baseline and turn checkpoints without swallowing capture failures",
   () =>
     Effect.gen(function* () {
-      const scope: OrchestrationV2CheckpointScope = {
-        id: CheckpointScopeId.make("checkpoint-scope:capture-failure"),
-        threadId: ThreadId.make("thread:capture-failure"),
-        runId: RunId.make("run:capture-failure:1"),
-        nodeId: NodeId.make("node:capture-failure:1"),
-        parentScopeId: null,
-        providerThreadId: ProviderThreadId.make("provider-thread:capture-failure"),
-        kind: "root_run",
-        ordinalWithinParent: 0,
-        advancesAppRunCount: true,
-        cwd: "/repo/ignored",
-        createdAt: DateTime.makeUnsafe("2026-07-28T00:00:00.000Z"),
-      };
+      const scope = scopeFor("capture-failure", "/repo/ignored");
       for (const captureError of [
         new VcsProcessTimeoutError({
           operation: "test.capture",
@@ -181,7 +187,7 @@ it.effect(
             Layer.mergeAll(
               IdAllocator.layer,
               layerNoTrackedFolders,
-              Layer.mock(CheckpointStore.CheckpointStore)({
+              checkpointStoreTestLayer({
                 isGitRepository: () => Effect.succeed(true),
                 allocateCheckpointRef: (input) =>
                   Effect.succeed(CheckpointRef.make(`t3-sidecar:v1:${input.snapshotId}`)),
@@ -251,7 +257,7 @@ it.effect("bounds a slow baseline snapshot and skips an in-flight capture of the
         Layer.mergeAll(
           IdAllocator.layer,
           layerNoTrackedFolders,
-          Layer.mock(CheckpointStore.CheckpointStore)({
+          checkpointStoreTestLayer({
             isGitRepository: () => Effect.succeed(true),
             allocateCheckpointRef: ({ snapshotId }) =>
               Effect.succeed(CheckpointRef.make(`test:${snapshotId}`)),
@@ -319,19 +325,7 @@ it.effect.each([
   { label: "a declined copy", source: 2, copy: false, calls: ["copy", "snapshot"] },
 ])("baselines a turn after steered queued messages with $label", (row) =>
   Effect.gen(function* () {
-    const scope: OrchestrationV2CheckpointScope = {
-      id: CheckpointScopeId.make("checkpoint-scope:queue-gap"),
-      threadId: ThreadId.make("thread:queue-gap"),
-      runId: RunId.make("run:queue-gap:1"),
-      nodeId: NodeId.make("node:queue-gap:1"),
-      parentScopeId: null,
-      providerThreadId: ProviderThreadId.make("provider-thread:queue-gap"),
-      kind: "root_run",
-      ordinalWithinParent: 0,
-      advancesAppRunCount: true,
-      cwd: "/repo/queue-gap",
-      createdAt: DateTime.makeUnsafe("2026-07-28T00:00:00.000Z"),
-    };
+    const scope = scopeFor("queue-gap", "/repo/queue-gap");
     const calls = yield* Ref.make<ReadonlyArray<string>>([]);
     const record = (call: string) => Ref.update(calls, (current) => [...current, call]);
     const layerTest = CheckpointService.layer.pipe(
@@ -339,15 +333,12 @@ it.effect.each([
         Layer.mergeAll(
           IdAllocator.layer,
           layerNoTrackedFolders,
-          Layer.mock(CheckpointStore.CheckpointStore)({
+          checkpointStoreTestLayer({
             isGitRepository: () => Effect.succeed(true),
             allocateCheckpointRef: ({ snapshotId }) =>
               Effect.succeed(CheckpointRef.make(`test:${snapshotId}`)),
             hasCheckpointRef: () => Effect.succeed(false),
-            copyCheckpointRef: () =>
-              record("copy").pipe(
-                Effect.andThen(row.copy === undefined ? Effect.never : Effect.succeed(row.copy)),
-              ),
+            copyCheckpointRef: () => record("copy").pipe(Effect.as(row.copy)),
             captureCheckpoint: () => record("snapshot").pipe(Effect.as(null)),
           }),
         ),
@@ -371,19 +362,7 @@ it.effect(
   "asks Git about a tracked repository once a turn and snapshots it only when changed",
   () =>
     Effect.gen(function* () {
-      const scope: OrchestrationV2CheckpointScope = {
-        id: CheckpointScopeId.make("checkpoint-scope:repositories"),
-        threadId: ThreadId.make("thread:repositories"),
-        runId: RunId.make("run:repositories:1"),
-        nodeId: NodeId.make("node:repositories:1"),
-        parentScopeId: null,
-        providerThreadId: ProviderThreadId.make("provider-thread:repositories"),
-        kind: "root_run",
-        ordinalWithinParent: 0,
-        advancesAppRunCount: true,
-        cwd: "/wrapper",
-        createdAt: DateTime.makeUnsafe("2026-07-28T00:00:00.000Z"),
-      };
+      const scope = scopeFor("repositories", "/wrapper");
       const thread = { projectId: ProjectId.make("project:repositories"), worktreePath: null };
       const repositories = Array.from({ length: 30 }, (_, index) => `/wrapper/repo-${index}`);
       const [slowRepository, changedRepository] = [repositories[7]!, repositories[3]!];
@@ -401,7 +380,7 @@ it.effect(
           Layer.mergeAll(
             IdAllocator.layer,
             NodeServices.layer,
-            Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+            workspaceFoldersTestLayer({
               forThread: () =>
                 Effect.succeed({
                   folders: [
@@ -418,9 +397,7 @@ it.effect(
                 }),
               submodules: () => Effect.succeed([]),
             }),
-            Layer.mock(CheckpointStore.CheckpointStore)({
-              allocateCheckpointRef: ({ snapshotId }) =>
-                Effect.succeed(CheckpointRef.make(`test:${snapshotId}`)),
+            checkpointStoreTestLayer({
               isGitRepository: (cwd) => record(`probe ${cwd}`).pipe(Effect.as(cwd !== "/wrapper")),
               resolveCleanHead: (cwd) =>
                 Effect.gen(function* () {
@@ -549,19 +526,11 @@ it.effect(
 // A project can hold dozens of repositories with work in progress that a turn never touches.
 it.effect("copies the baseline of a repository whose uncommitted work a turn left alone", () =>
   Effect.gen(function* () {
-    const repository: OrchestrationV2CheckpointScope = {
-      id: CheckpointScopeId.make("checkpoint-scope:untouched"),
-      threadId: ThreadId.make("thread:untouched"),
-      runId: RunId.make("run:untouched:1"),
-      nodeId: NodeId.make("node:untouched:1"),
-      parentScopeId: null,
-      providerThreadId: ProviderThreadId.make("provider-thread:untouched"),
+    const repository = scopeFor("untouched", "/wrapper/untouched", {
       kind: "manual",
       ordinalWithinParent: 1,
       advancesAppRunCount: false,
-      cwd: "/wrapper/untouched",
-      createdAt: DateTime.makeUnsafe("2026-07-28T00:00:00.000Z"),
-    };
+    });
     const untouched = yield* Ref.make(true);
     const calls = yield* Ref.make<ReadonlyArray<string>>([]);
     const record = (call: string) => Ref.update(calls, (current) => [...current, call]);
@@ -574,7 +543,7 @@ it.effect("copies the baseline of a repository whose uncommitted work a turn lef
         Layer.mergeAll(
           IdAllocator.layer,
           layerNoTrackedFolders,
-          Layer.mock(CheckpointStore.CheckpointStore)({
+          checkpointStoreTestLayer({
             isGitRepository: () => Effect.succeed(true),
             allocateCheckpointRef: ({ snapshotId }) =>
               Effect.succeed(CheckpointRef.make(`test:${snapshotId}`)),
@@ -645,7 +614,7 @@ it.effect("keeps the pre-rewind snapshot of a folder a failed rewind could not p
       Layer.mergeAll(
         IdAllocator.layer,
         layerNoTrackedFolders,
-        Layer.mock(CheckpointStore.CheckpointStore)({
+        checkpointStoreTestLayer({
           allocateCheckpointRef: ({ snapshotId }) =>
             Effect.succeed(CheckpointRef.make(`test:${snapshotId}`)),
           prepareRestoreCheckpoint: () => Effect.void,
@@ -748,7 +717,7 @@ it.effect(
               IdAllocator.layer,
               Layer.merge(
                 NodeServices.layer,
-                Layer.mock(WorkspaceFolders.WorkspaceFolders)({
+                workspaceFoldersTestLayer({
                   forThread: () =>
                     Effect.succeed({
                       folders: [
@@ -764,7 +733,7 @@ it.effect(
                   submodules: () => Effect.succeed([]),
                 }),
               ),
-              Layer.mock(CheckpointStore.CheckpointStore)({
+              checkpointStoreTestLayer({
                 isGitRepository: (cwd) => Effect.succeed(cwd === "/repo/tracked"),
                 allocateCheckpointRef: ({ snapshotId }) =>
                   Effect.succeed(CheckpointRef.make(`test:${snapshotId}`)),

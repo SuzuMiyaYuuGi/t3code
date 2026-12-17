@@ -96,7 +96,9 @@ can still use it.
 Open the project in **Settings → Projects** to see its **MCP servers** and **Skills**: servers and
 skills defined in the project's own files, and switches that apply only to that project. You can add
 a server for the project only, switch an environment server off there, or ask an agent to do either.
-In the file, `projectSettingsOverrides`, keyed by project id, changes these for one project:
+Select the project in **Settings → Tools** to see the servers it adds, sign in to or out of one, or
+remove it. In the file, `projectSettingsOverrides`, keyed by project id, changes these for one
+project:
 
 ```json
 {

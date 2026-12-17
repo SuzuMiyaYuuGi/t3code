@@ -1,3 +1,4 @@
+import { mSource } from "gt-react";
 import { parseStandaloneComposerSlashCommand } from "./composer-logic";
 import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
 import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
@@ -47,6 +48,7 @@ describe("composerSubmissionIntentForKey", () => {
     context: {},
     platform: "Linux",
     isSoftwareKeyboardOpen: false,
+    hasSoftwareKeyboard: false,
     isDraftThread: false,
   };
   const enter = {
@@ -173,12 +175,18 @@ describe("composerSubmissionIntentForKey", () => {
 
   it.each([
     { isSoftwareKeyboardOpen: true },
-    { event: { ...enter, code: "" } },
+    { hasSoftwareKeyboard: true, event: { ...enter, code: "" } },
     { event: { ...enter, isComposing: true } },
     { event: { ...enter, keyCode: 229 } },
     { event: { ...enter, repeat: true } },
   ])("does not submit with %j", (override) => {
     expect(composerSubmissionIntentForKey({ ...input, event: enter, ...override })).toBeNull();
+  });
+
+  it("submits an Enter that a dictation or macro tool injects with an empty code", () => {
+    expect(composerSubmissionIntentForKey({ ...input, event: { ...enter, code: "" } })).toBe(
+      "foreground",
+    );
   });
 
   it("falls through Ctrl+Enter to foreground submit when no queued message intercepted it", () => {
@@ -217,6 +225,7 @@ describe("detectComposerTrigger", () => {
       ["@src", "path", "src"],
       ["#123", "pull-request", "123"],
       ["$review", "skill", "review"],
+      [":review", "skill", "review"],
       ["/model", "slash-command", "model"],
     ]) {
       const prefix = `日本語${space}`;
@@ -348,6 +357,18 @@ describe("composerStateAtPromptEnd", () => {
     expect(composerStateAtPromptEnd(prompt).cursor).not.toBe(0);
     expect(composerStateAtPromptEnd(prompt).cursor).not.toBe(prompt.length);
   });
+
+  it("detects a trigger at the end of the draft after a mention chip", () => {
+    const prompt = "see @AGENTS.md @src/comp";
+
+    expect(composerStateAtPromptEnd(prompt).trigger).toEqual({
+      kind: "path",
+      query: "src/comp",
+      rangeStart: "see @AGENTS.md ".length,
+      rangeEnd: prompt.length,
+    });
+    expect(composerStateAtPromptEnd(prompt, true).trigger).toBeNull();
+  });
 });
 
 describe("assistant citation cursor offsets", () => {
@@ -411,15 +432,18 @@ describe("resolveCheckpointNavigationDisabledReason", () => {
   const resolve = (
     overrides: Partial<Parameters<typeof resolveCheckpointNavigationDisabledReason>[0]> = {},
   ) =>
-    resolveCheckpointNavigationDisabledReason({
-      command: "undo",
-      threadCreated: true,
-      reconnectLabel: null,
-      busy: false,
-      locallyNavigating: false,
-      navigation,
-      ...overrides,
-    });
+    resolveCheckpointNavigationDisabledReason(
+      {
+        command: "undo",
+        threadCreated: true,
+        reconnectLabel: null,
+        busy: false,
+        locallyNavigating: false,
+        navigation,
+        ...overrides,
+      },
+      mSource,
+    );
 
   it("reports busy, pending, contended, and no-target reasons", () => {
     expect(resolve({ busy: true })).toBe(
