@@ -29,6 +29,30 @@ push-triggered CI, which agents monitor with the host CLI without opening a PR s
 
 **Last updated:** 2026-12-17
 
+### DL087 — Codex tool-mode handoffs on model switches
+
+Gateway Codex catalogs retain each model's `tool_mode`. Codex normalizes `direct`, `code_mode`,
+and `code_mode_only` into tool-surface families and creates a full-thread handoff when a native
+conversation crosses between the direct and Code Mode families. Same-family switches keep the
+existing native thread. The last model loaded into the native conversation is retained in the
+provider thread's native metadata, so a picker change saved before the next message is compared
+with the native conversation rather than only with the already-updated app-thread selection.
+
+This composes with upstream's model-switch bookkeeping and portable provider handoffs. Unknown
+tool modes remain turn-scoped until the catalog provides enough information to classify them.
+
+**Implementation evidence:** `apps/server/src/provider/GatewayModelCatalog.ts`,
+`apps/server/src/provider/Drivers/CodexDriver.ts`,
+`apps/server/src/orchestration-v2/Adapters/CodexAdapterV2.ts`,
+`apps/server/src/orchestration-v2/Orchestrator.ts`, and
+`apps/server/src/orchestration-v2/testkit/ProviderSwitch.integration.test.ts`.
+
+**Recorded validation:** `GatewayModelCatalog.test.ts` (20), `CodexAdapterV2.test.ts` (217),
+and `ProviderSwitch.integration.test.ts` (12) pass. The focused changed-file check passes
+formatting, lint, type-aware Effect checks, and types.
+
+**Last updated:** 2026-12-17
+
 ### DL001 — Provider startup and artifact safeguards
 
 Windows Claude commands are resolved before the Agent SDK starts a session. The resolver follows npm and pnpm launcher shims (upstream #48615) to a native executable or JavaScript entry point and preserves explicit executable paths. Provider snapshots and DevTools expose sanitized resolver diagnostics. Startup provenance identifies installed web artifacts without exposing command output or environment values.

@@ -9818,28 +9818,45 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       projection.thread.historyOrigin === "v1_import" && contextBoundary === 0
         ? yield* readHandoffItems(command.threadId, [null])
         : [];
-    const isProviderSwitch =
+    const providerInstanceChanged =
       activeProviderThread !== undefined &&
       activeProviderThread.providerInstanceId !== modelSelection.instanceId;
-    // Account overlays share native history. Selection commands may already
-    // have updated the app thread, so classify against the native thread's owner.
-    const providerSwitchPlan = isProviderSwitch
-      ? yield* providerSwitchService
-          .plan({
-            projection: {
-              ...projection,
-              thread: {
-                ...projection.thread,
-                modelSelection: {
-                  ...projection.thread.modelSelection,
-                  instanceId: activeProviderThread.providerInstanceId,
+    const nativeModelSelection =
+      activeProviderThread?.nativeMetadata?.modelSelection ??
+      (activeProviderThread === undefined
+        ? undefined
+        : lastDeliveredRunForProviderThread(projection, activeProviderThread.id)?.modelSelection);
+    const currentNativeSelection =
+      activeProviderThread === undefined
+        ? undefined
+        : providerInstanceChanged
+          ? {
+              ...projection.thread.modelSelection,
+              instanceId: activeProviderThread.providerInstanceId,
+            }
+          : (nativeModelSelection ?? projection.thread.modelSelection);
+    // Account overlays and model picks can update the app thread before the next turn. Classify
+    // against the selection that last loaded the native thread so incompatible Codex tool
+    // surfaces take the same portable handoff path as a provider switch.
+    const providerSwitchPlan =
+      currentNativeSelection !== undefined &&
+      !modelSelectionsEqual(currentNativeSelection, modelSelection)
+        ? yield* providerSwitchService
+            .plan({
+              projection: {
+                ...projection,
+                thread: {
+                  ...projection.thread,
+                  modelSelection: currentNativeSelection,
                 },
               },
-            },
-            targetModelSelection: modelSelection,
-          })
-          .pipe(mapDispatchError(command))
-      : null;
+              targetModelSelection: modelSelection,
+            })
+            .pipe(mapDispatchError(command))
+        : null;
+    const isProviderSwitch =
+      activeProviderThread !== undefined &&
+      (providerInstanceChanged || providerSwitchPlan?.transition.type === "create_with_handoff");
     const canResumeAcrossInstances =
       !freshContext &&
       isProviderSwitch &&
@@ -10327,9 +10344,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     );
+    const sameProviderHandoff =
+      !providerInstanceChanged && providerSwitchPlan?.transition.type === "create_with_handoff";
     const targetProviderThread =
       isProviderSwitch && !canResumeAcrossInstances
-        ? rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0]
+        ? sameProviderHandoff
+          ? undefined
+          : rootProviderThreadsForProvider(projection, modelSelection.instanceId)[0]
         : activeProviderThread;
     const providerSessionId =
       (canResumeAcrossInstances ? undefined : targetProviderThread?.providerSessionId) ??
