@@ -1,5 +1,9 @@
 import { RegistryContext } from "@effect/atom-react";
-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  scopedThreadKey,
+  scopeProjectRef,
+  scopeThreadRef,
+} from "@t3tools/client-runtime/environment";
 import { scopeProject, scopeThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   EnvironmentId,
@@ -25,6 +29,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
+import { DraftId, useComposerDraftStore } from "~/composerDraftStore";
 import { registerCommands } from "~/shortcuts/dispatcher";
 import { environmentSummaries } from "~/state/presentation";
 import { environmentProjects } from "~/state/projects";
@@ -143,6 +148,12 @@ function createTestRouter(onStash: () => void) {
     },
   });
 
+  const draftRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/draft/$draftId",
+    component: () => <p>Draft page.</p>,
+  });
+
   const settingsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: "/settings",
@@ -158,7 +169,12 @@ function createTestRouter(onStash: () => void) {
   });
 
   return createRouter({
-    routeTree: rootRoute.addChildren([threadRoute, settingsRoute, settingsGeneralRoute]),
+    routeTree: rootRoute.addChildren([
+      threadRoute,
+      draftRoute,
+      settingsRoute,
+      settingsGeneralRoute,
+    ]),
     history: createMemoryHistory({ initialEntries: [pathOf(threadA)] }),
     disableGlobalCatchBoundary: true,
   });
@@ -350,4 +366,47 @@ it("returns to the starting thread on two taps before the first switch resolves"
 
   await vi.waitFor(() => expect(paths).toEqual([pathOf(threadB), pathOf(threadC)]));
   await vi.waitFor(() => expect(router.state.location.pathname).toBe(pathOf(threadC)));
+});
+
+it("comes back to an unsent draft and drops it once it is emptied", async () => {
+  const drafts = useComposerDraftStore.getState();
+  using _store = {
+    [Symbol.dispose]: () => useComposerDraftStore.setState(drafts, true),
+  };
+  const draftId = DraftId.make("draft-switch");
+  await act(() => {
+    drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("draft-switch-thread"),
+    });
+    drafts.setPrompt(draftId, "Plan the launch\nwith details");
+  });
+  const { router, app } = await renderAfterVisitingThreeThreads();
+  await using _app = app;
+  const draftPath = `/draft/${draftId}`;
+  await act(() => router.navigate({ to: "/draft/$draftId", params: { draftId } }));
+  await expect.element(page.getByText("Draft page.")).toBeVisible();
+  // A failed send can give the draft a new thread id while it stays open.
+  await act(() =>
+    drafts.setProjectDraftThreadId(scopeProjectRef(ENVIRONMENT_ID, PROJECT_ID), draftId, {
+      threadId: ThreadId.make("draft-switch-retry"),
+    }),
+  );
+
+  await userEvent.keyboard("{Control>}{Tab}{/Control}");
+  await vi.waitFor(() => expect(router.history.location.pathname).toBe(pathOf(threadC)));
+  await userEvent.keyboard("{Control>}{Tab}{/Control}");
+  await vi.waitFor(() => expect(router.history.location.pathname).toBe(draftPath));
+
+  await userEvent.keyboard("{Control>}{Tab}{Tab}");
+  const options = recentThreads().getByRole("option");
+  await expect
+    .element(options.nth(0))
+    .toHaveAccessibleName("Plan the launch, render, Unsent draft, current, 1 of 4");
+  await userEvent.keyboard("{Escape}{/Control}");
+
+  await act(() => useComposerDraftStore.getState().setPrompt(draftId, ""));
+  await userEvent.keyboard("{Control>}{Tab}{Tab}");
+  await expect.element(options.nth(0)).toHaveAccessibleName(/^Thread thread-c/);
+  await userEvent.keyboard("{Escape}{/Control}");
+  expect(router.history.location.pathname).toBe(draftPath);
 });

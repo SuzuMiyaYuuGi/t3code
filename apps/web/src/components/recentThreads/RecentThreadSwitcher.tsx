@@ -13,19 +13,26 @@ import { threadSearchRecency } from "@t3tools/client-runtime/state/thread-search
 import { threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { resolveThreadActivityTimestamp } from "@t3tools/client-runtime/state/thread-sort";
 import { movedThreadCopyKeys } from "@t3tools/client-runtime/state/threads";
-import type { EnvironmentMachineKind, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentMachineKind } from "@t3tools/contracts";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { useRouter, type AnyRouter } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
+import { SquarePenIcon } from "lucide-react";
 import { type AtomRegistry } from "effect/reactivity";
 import { use, useId, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
+import { useShallow } from "zustand/react/shallow";
 
 import { resolveShortcutCommand } from "../../keybindings";
 import { isEditableFocused } from "../../lib/editableFocus";
 import { primaryServerKeybindingsAtom } from "../../state/server";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
+import {
+  composerDraftHasUserContent,
+  DraftId,
+  useComposerDraftStore,
+} from "../../composerDraftStore";
 import { registerCommands } from "../../shortcuts/dispatcher";
 import { prepareSplitViewThreadNavigation } from "../../splitViewNavigation";
 import { findSplitViewGroupForThread, useSplitViewStore } from "../../splitViewStore";
@@ -34,8 +41,8 @@ import { useEnvironmentIdentities, useEnvironmentMachines } from "../../state/en
 import { environmentThreadShells } from "../../state/threads";
 import {
   buildThreadRouteParams,
-  isThreadRoutePathname,
   resolveThreadRouteRef,
+  resolveThreadRouteTarget,
 } from "../../threadRoutes";
 import { useUiStateStore } from "../../uiStateStore";
 import { useProjectLookups } from "../CommandPaletteLookups";
@@ -49,6 +56,8 @@ import {
   ThreadTopStatusLabel,
   type SidebarProviderEntry,
 } from "../sidebar/SidebarThreadRow";
+import { draftPreview } from "../sidebar/SidebarDraftBlock";
+import { draftPenClassName } from "../sidebar/SidebarThreadRow";
 import { CommandFooter, CommandListHeading, CommandOverlayPopup } from "../ui/command";
 import { Kbd, KbdGroup } from "../ui/kbd";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -100,30 +109,55 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
   let stop: (() => void) | null = null;
   const listeners = new Set<() => void>();
 
-  // Persisted, non-archived, non-hidden, non-moved threads (includes subagents opened in main view).
-  const openableThreadKeys = () => {
+  /**
+   * Persisted, non-archived, non-hidden, non-moved threads (includes subagents opened in main view),
+   * then unsent drafts with composer content. A draft is keyed by the thread it becomes and maps to
+   * its draft id; a thread maps to null.
+   */
+  const openableTargets = () => {
     const active = registry
       .get(environmentThreadShells.visibleThreadShellsAtom)
       .filter((t) => t.archivedAt === null);
     const moved = movedThreadCopyKeys(active);
-    return new Set(
+    const targets = new Map<string, DraftId | null>(
       active
         .filter((t) => !moved.has(threadKey(scopeThreadRef(t.environmentId, t.id))))
-        .map(threadKeyOf),
+        .map((t) => [threadKeyOf(t), null]),
     );
+    const drafts = useComposerDraftStore.getState();
+    for (const [draftId, session] of Object.entries(drafts.draftThreadsByThreadKey)) {
+      const key = threadKeyOf({ environmentId: session.environmentId, id: session.threadId });
+      if (
+        session.promotedTo == null &&
+        !targets.has(key) &&
+        composerDraftHasUserContent(drafts.draftsByThreadKey[draftId])
+      ) {
+        targets.set(key, DraftId.make(draftId));
+      }
+    }
+    return targets;
   };
 
   const routeThreadRef = () => resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
+  // A draft's route stands for the thread it becomes, so its visit carries over once sent.
+  const routeViewRef = (location: AnyRouter["latestLocation"]) => {
+    const target = resolveThreadRouteTarget(router.matchRoutes(location).at(-1)?.params ?? {});
+    if (target?.kind !== "draft") return target?.threadRef ?? null;
+    const session = useComposerDraftStore.getState().getDraftSession(target.draftId);
+    return session ? scopeThreadRef(session.environmentId, session.threadId) : null;
+  };
 
-  const navigateTo = (key: string) => {
+  const navigateTo = (key: string, draftId: DraftId | null) => {
     const ref = parseScopedThreadKey(key);
     if (ref === null) return;
     const replace = prepareSplitViewThreadNavigation(ref);
-    void router.navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(ref),
-      replace,
-    });
+    void (draftId === null
+      ? router.navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(ref),
+          replace,
+        })
+      : router.navigate({ to: "/draft/$draftId", params: { draftId }, replace }));
   };
 
   const apply = (result: SwitcherResult, now = view?.now ?? "") => {
@@ -136,9 +170,11 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
       releaseKeys?.();
       releaseKeys = null;
     }
-    // A thread archived or deleted while the list was open is not opened.
-    if (result.switchTo !== null && openableThreadKeys().has(result.switchTo))
-      navigateTo(result.switchTo);
+    // A thread archived or deleted, or a draft sent or discarded, while the list was open is not opened.
+    if (result.switchTo === null) return;
+    const targets = openableTargets();
+    const draftId = targets.get(result.switchTo);
+    if (draftId !== undefined) navigateTo(result.switchTo, draftId);
   };
 
   const dispatch: Dispatch = (event) => {
@@ -146,10 +182,13 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
   };
 
   const readList = (backwards: boolean) => {
+    // A failed send can give the open draft a new thread id, so count where the window is now.
+    recordVisit(router.latestLocation);
     const splitView = useSplitViewStore.getState();
+    const targets = openableTargets();
     const { keys, ownCount } = recentThreadList(
       readThreadVisits(),
-      openableThreadKeys(),
+      targets,
       () =>
         registry.get(environmentThreadShells.liveNavigationThreadShellsAtom).map((thread) => ({
           key: threadKeyOf(thread),
@@ -163,10 +202,9 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     );
     // The first row is covered unless the window is on its thread. The latest location already
     // names a switch that has not resolved yet, so a quick second tap sees where the first went.
-    const firstRef = keys[0] === undefined ? null : parseScopedThreadKey(keys[0]);
-    const covered =
-      firstRef === null || !isThreadRoutePathname(router.latestLocation.pathname, firstRef);
-    return { keys, options: { backwards, covered, ownCount } };
+    const currentRef = routeViewRef(router.latestLocation);
+    const covered = currentRef === null || scopedThreadKey(currentRef) !== keys[0];
+    return { keys, targets, options: { backwards, covered, ownCount } };
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -191,7 +229,7 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
     // Only Ctrl is held for the list; any other binding switches at once.
     if (!event.ctrlKey) {
       const target = tapTarget(list.keys, list.options);
-      if (target !== null) navigateTo(target);
+      if (target !== null) navigateTo(target, list.targets.get(target) ?? null);
       return;
     }
     apply(openSwitcher(list.keys, list.options), new Date().toISOString());
@@ -210,17 +248,16 @@ function createRecentThreadSwitcher(router: AnyRouter, registry: AtomRegistry.At
   const onPointerDown = () => {
     if (view !== null && !view.open.shown) dispatch({ type: "cancel" });
   };
-  const recordVisit = (ref: ScopedThreadRef | null) => {
+  const recordVisit = (location: AnyRouter["latestLocation"]) => {
+    const ref = routeViewRef(location);
     if (ref !== null) recordThreadVisit(scopedThreadKey(ref));
   };
 
   const start = () => {
-    recordVisit(routeThreadRef());
+    recordVisit(router.state.location);
     const disposers = [
       // onBeforeLoad counts a visit before its route resolves and still fires after redirects like /settings.
-      router.subscribe("onBeforeLoad", ({ toLocation }) =>
-        recordVisit(resolveThreadRouteRef(router.matchRoutes(toLocation).at(-1)?.params ?? {})),
-      ),
+      router.subscribe("onBeforeLoad", ({ toLocation }) => recordVisit(toLocation)),
       registerCommands(
         {
           "thread.recent.next": (event) => open(event, false),
@@ -371,25 +408,81 @@ function RecentThreadRow(props: {
   readonly dispatch: Dispatch;
 }) {
   const { threadKey, index, view, dispatch } = props;
-  const thread = useQuietThreadShell(parseScopedThreadKey(threadKey));
+  const ref = parseScopedThreadKey(threadKey);
+  const thread = useQuietThreadShell(ref);
+  const draft = useComposerDraftStore(
+    useShallow((state) => {
+      const draftId = thread === null && ref !== null ? state.getDraftIdByRef(ref) : null;
+      return draftId === null
+        ? null
+        : {
+            session: state.draftThreadsByThreadKey[draftId],
+            composer: state.draftsByThreadKey[draftId] ?? null,
+          };
+    }),
+  );
   const gt = useGT();
+  const resolve = useMessages();
   const localLastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
-  if (thread === null || thread.archivedAt !== null) return null;
   const current = index === 0 && !view.open.covered;
   const selected = index === view.open.highlight;
-  const project = props.projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null;
-  const environmentLabel = props.environmentLabelById.get(thread.environmentId) ?? null;
-  const { status, topStatus } = resolveSidebarThreadStatus(
-    thread,
-    resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
-    threadWokeAt(thread, { now: view.now }),
-    gt,
-  );
+  const currentLabel = gt({ context: "the thread you are on now" })`Current`;
+  const row = (() => {
+    if (thread !== null && thread.archivedAt === null) {
+      const { status, topStatus } = resolveSidebarThreadStatus(
+        thread,
+        resolveThreadLastVisitedAt(thread.lastVisitedAt, localLastVisitedAt),
+        threadWokeAt(thread, { now: view.now }),
+        gt,
+      );
+      return {
+        title: thread.title,
+        environmentId: thread.environmentId,
+        projectId: thread.projectId,
+        spokenStatus: topStatus?.label ?? null,
+        trailing: topStatus ? (
+          <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
+        ) : current ? (
+          currentLabel
+        ) : (
+          <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
+        ),
+        providers: (
+          <SidebarProviderStack
+            thread={thread}
+            providerEntryByInstanceId={
+              props.providerEntriesByEnvironment.get(thread.environmentId) ?? EMPTY_PROVIDER_ENTRIES
+            }
+          />
+        ),
+      };
+    }
+    if (draft?.session === undefined || draft.session.promotedTo != null) return null;
+    const unsent = gt`Unsent draft`;
+    return {
+      title: draftPreview(draft.composer, null, gt, resolve),
+      environmentId: draft.session.environmentId,
+      projectId: draft.session.projectId,
+      spokenStatus: unsent,
+      trailing: current ? (
+        currentLabel
+      ) : (
+        <>
+          <SquarePenIcon aria-hidden className={draftPenClassName} />
+          <span className="ms-1">{unsent}</span>
+        </>
+      ),
+      providers: null,
+    };
+  })();
+  if (row === null) return null;
+  const project = props.projectByKey.get(`${row.environmentId}:${row.projectId}`) ?? null;
+  const environmentLabel = props.environmentLabelById.get(row.environmentId) ?? null;
   const spoken = [
-    thread.title,
+    row.title,
     project?.title,
     environmentLabel,
-    topStatus?.label,
+    row.spokenStatus,
     current ? gt({ context: "the thread you are on now" })`current` : null,
     gt`${{ position: index + 1 }} of ${{ count: view.open.order.length }}`,
   ]
@@ -414,15 +507,9 @@ function RecentThreadRow(props: {
       {project ? <ProjectFavicon project={project} className="size-4 shrink-0" /> : null}
       <span aria-hidden="true" className="flex min-w-0 flex-1 flex-col">
         <span className="flex h-5 min-w-0 items-center gap-1.5">
-          <span className="min-w-0 flex-1 truncate font-medium">{thread.title}</span>
+          <span className="min-w-0 flex-1 truncate font-medium">{row.title}</span>
           <span className="flex shrink-0 items-center text-muted-foreground text-xs tabular-nums">
-            {topStatus ? (
-              <ThreadTopStatusLabel topStatus={topStatus} status={status} thread={thread} />
-            ) : current ? (
-              gt({ context: "the thread you are on now" })`Current`
-            ) : (
-              <RelativeTimeLabel timestamp={resolveThreadActivityTimestamp(thread)} />
-            )}
+            {row.trailing}
           </span>
         </span>
         <span className="flex h-4 min-w-0 items-center gap-1.5 text-secondary-label text-xs">
@@ -432,7 +519,7 @@ function RecentThreadRow(props: {
               {project ? <span className="shrink-0 text-muted-foreground/70">·</span> : null}
               <EnvironmentMachineIcon
                 aria-hidden
-                kind={props.environmentMachineById.get(thread.environmentId) ?? "server"}
+                kind={props.environmentMachineById.get(row.environmentId) ?? "server"}
                 className="size-3.5 shrink-0 text-icon-muted"
               />
               <span className="min-w-0 flex-1 truncate">{environmentLabel}</span>
@@ -440,15 +527,7 @@ function RecentThreadRow(props: {
           ) : (
             <span className="flex-1" />
           )}
-          <span className="inline-flex shrink-0 items-center gap-1">
-            <SidebarProviderStack
-              thread={thread}
-              providerEntryByInstanceId={
-                props.providerEntriesByEnvironment.get(thread.environmentId) ??
-                EMPTY_PROVIDER_ENTRIES
-              }
-            />
-          </span>
+          <span className="inline-flex shrink-0 items-center gap-1">{row.providers}</span>
         </span>
       </span>
       {selected && props.liveRegion ? createPortal(spoken, props.liveRegion) : null}

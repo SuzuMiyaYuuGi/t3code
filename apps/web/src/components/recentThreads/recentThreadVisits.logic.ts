@@ -11,7 +11,7 @@ interface RecentThreadFillCandidate {
  */
 export function recentThreadList(
   visits: readonly string[],
-  visibleKeys: ReadonlySet<string>,
+  visibleKeys: Pick<ReadonlySet<string>, "has">,
   fill: readonly RecentThreadFillCandidate[] | (() => readonly RecentThreadFillCandidate[]),
   viewKeyOf: (key: string) => string = (key) => key,
 ): { readonly keys: readonly string[]; readonly ownCount: number } {

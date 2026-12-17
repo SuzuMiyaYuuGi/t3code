@@ -81,6 +81,50 @@ const EMPTY_ENVIRONMENT_IDS: ReadonlyArray<EnvironmentId> = [];
 const EMPTY_WANTED_THREAD_KEYS: ReadonlySet<string> = new Set();
 const EMPTY_PROJECTS: ReadonlyArray<EnvironmentProject> = [];
 
+/** A draft's one-line title: its prompt's first line, else its terminal or attachment count. */
+export function draftPreview(
+  draft: ComposerThreadDraftState | null,
+  terminalLabel: string | null,
+  gt: ReturnType<typeof useGT>,
+  resolve: ReturnType<typeof useMessages>,
+): string {
+  const composer = draft ?? EMPTY_COMPOSER_PARTS;
+  const terminalLabels = terminalContextDisplayLabels(composer.terminalContexts, resolve);
+  const promptPreview =
+    assistantCitationsToPlainText(
+      composerFileLinksToPlainText(
+        replaceComposerContextReferences(
+          composer.prompt,
+          (occurrence) =>
+            (occurrence.kind === "terminal"
+              ? terminalLabels.get(occurrence.contextId)
+              : undefined) ?? occurrence.label,
+        ),
+      ),
+    )
+      .trim()
+      .split("\n", 1)[0] ?? "";
+  // images mirrors persistedAttachments once rehydration finishes; before
+  // that only the persisted list is populated, hence max not sum.
+  const attachmentCount =
+    Math.max(composer.images.length, composer.persistedAttachments.length) +
+    composer.files.length +
+    composer.terminalContexts.length +
+    composer.previewAnnotations.length +
+    composer.reviewComments.length;
+  return promptPreview.length > 0
+    ? promptPreview
+    : attachmentCount === 0 && terminalLabel !== null
+      ? terminalLabel
+      : gt`${plural(
+          { count: attachmentCount },
+          {
+            one: part`${{ count: attachmentCount }} attachment`,
+            other: part`${{ count: attachmentCount }} attachments`,
+          },
+        )}`;
+}
+
 /** Terminal labels for draft threads; an unsent draft stays listed while it has a terminal. */
 export function useDraftTerminalLabels(): ReadonlyMap<string, string> {
   const draftRefsKey = useComposerDraftStore((store) => {
@@ -143,44 +187,9 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   onFileDrop: (draftId: DraftId, files: File[]) => void;
 }) {
   const { draftId, onContextMenu, onDiscard, onFileDrop, onNavigate } = props;
-  const composer = props.composer ?? EMPTY_COMPOSER_PARTS;
   const gt = useGT();
   const resolve = useMessages();
-  const terminalLabels = terminalContextDisplayLabels(composer.terminalContexts, resolve);
-  const promptPreview =
-    assistantCitationsToPlainText(
-      composerFileLinksToPlainText(
-        replaceComposerContextReferences(
-          composer.prompt,
-          (occurrence) =>
-            (occurrence.kind === "terminal"
-              ? terminalLabels.get(occurrence.contextId)
-              : undefined) ?? occurrence.label,
-        ),
-      ),
-    )
-      .trim()
-      .split("\n", 1)[0] ?? "";
-  // images mirrors persistedAttachments once rehydration finishes; before
-  // that only the persisted list is populated, hence max not sum.
-  const attachmentCount =
-    Math.max(composer.images.length, composer.persistedAttachments.length) +
-    composer.files.length +
-    composer.terminalContexts.length +
-    composer.previewAnnotations.length +
-    composer.reviewComments.length;
-  const preview =
-    promptPreview.length > 0
-      ? promptPreview
-      : attachmentCount === 0 && props.terminalLabel !== null
-        ? props.terminalLabel
-        : gt`${plural(
-            { count: attachmentCount },
-            {
-              one: part`${{ count: attachmentCount }} attachment`,
-              other: part`${{ count: attachmentCount }} attachments`,
-            },
-          )}`;
+  const preview = draftPreview(props.composer, props.terminalLabel, gt, resolve);
   const accessibility = resolveSidebarRowAccessibility({
     title: preview,
     statusLabel: gt`Unsent draft`,
