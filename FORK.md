@@ -83,19 +83,17 @@ Projectless drafts retain upstream's scratch-project picker beside the machine c
 
 **Last updated:** 2026-11-07
 
-### DL004 — Windows headless server preview
-
-Windows server preview tabs use headless Chromium even when the desktop app is attached. This removes their dependency on Electron guest compositing when displays are off. The desktop shows these tabs through the existing preview stream, and Windows must remain awake for agents and remote connections to run. Upstream keeps the desktop-drawn path on other platforms, including its capture lease for hidden guests.
+### DL004 — Browser automation request recovery
 
 The server browser acknowledges each broker request before starting page work, and the desktop bounds its native debugger commands (such as color-scheme emulation) below the broker deadline. A hung command then detaches only its cached session, so the same tab can reattach. Upstream owns `preview_open` readiness, dropping a Chromium-detached debugger session until the next request, and load-failure reporting to the browser host.
 
 Browser development's single-origin Vite proxy behavior is upstream behavior and is not a fork divergence. Explicit IPv4 loopback URLs remain only for the desktop renderer and local-preview automation, where they protect Windows local routing.
 
-**Implementation evidence:** `apps/server/src/preview/ServerBrowser.ts` and `ServerBrowser.test.ts` ("agent tabs use headless Chromium on Windows…"), `apps/server/src/mcp/PreviewAutomationBroker.ts` and its test, `packages/contracts/src/previewAutomation.ts`, and `apps/desktop/src/preview/Manager.ts` (`timeoutControlWork`).
+**Implementation evidence:** `apps/server/src/preview/ServerBrowser.ts`, `apps/server/src/mcp/PreviewAutomationBroker.ts` and its test, `packages/contracts/src/previewAutomation.ts`, and `apps/desktop/src/preview/Manager.ts` (`timeoutControlWork`).
 
-**Recorded validation:** On the 2026-12-14 merge, the desktop preview manager suite (including the hung-command timeout and drop-on-detach cases) passed. Earlier Windows passes covered 123 server browser and context tests, real Chromium automation through the broker with an available desktop channel, and streamed page input in an isolated web client.
+**Recorded validation:** The 2026-12-18 Windows x64 desktop build with upstream browser routing kept both a new agent tab and an existing tab in Electron with the monitor powered off and Windows awake and unlocked. On the new tab, navigation, typing, clicking, evaluation, and screenshot capture succeeded through agent tools. The paired web viewer interacted with the existing tab and received fresh frames from both. `ServerBrowser.test.ts` covers desktop attachment and the headless fallback on Windows. The 2026-12-14 desktop preview manager suite covered hung-command timeout and drop-on-detach recovery.
 
-**Last updated:** 2026-12-14
+**Last updated:** 2026-12-18
 
 ### DL005 — Windows portability in CLI fixtures, Git, and tests
 

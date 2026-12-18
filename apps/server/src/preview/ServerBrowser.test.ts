@@ -759,35 +759,33 @@ it.effect.each(["desktop" as const, undefined])(
     ).pipe(Effect.provide(layer)),
 );
 
-it.effect.each(["darwin", "linux", "win32"] as const)(
-  "%s agent tabs use headless Chromium on Windows and otherwise reuse the desktop when attached",
-  (platform) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const { broker, tabId } = yield* ready;
-        const manager = yield* Manager.PreviewManager;
-        desktopRendersNext = true;
-        const desktopTab = yield* broker.invoke<PreviewAutomationStatus>({
-          scope,
-          operation: "open",
-          input: { reuseExistingTab: false, show: false },
-        });
-        const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
-        const headlessOf = (id: string | null) =>
-          sessions.find((session) => session.tabId === id)?.headless;
+it.effect("uses the attached desktop on Windows and falls back when it does not attach", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { broker, tabId } = yield* ready;
+      const manager = yield* Manager.PreviewManager;
+      desktopRendersNext = true;
+      const desktopTab = yield* broker.invoke<PreviewAutomationStatus>({
+        scope,
+        operation: "open",
+        input: { reuseExistingTab: false, show: false },
+      });
+      const { sessions } = yield* manager.list({ threadId: scope.thread.threadId });
+      const headlessOf = (id: string | null) =>
+        sessions.find((session) => session.tabId === id)?.headless;
 
-        expect(headlessOf(tabId)).toBe(true);
-        expect(headlessOf(desktopTab.tabId)).toBe(platform === "win32" ? true : undefined);
-        expect(desktopConnections).toHaveLength(platform === "win32" ? 0 : 1);
-      }),
-    ).pipe(
-      Effect.provide(
-        ServerBrowser.layer.pipe(
-          Layer.provideMerge(dependencies),
-          Layer.provide(Layer.succeed(HostProcess.Platform, platform)),
-        ),
+      expect(headlessOf(tabId)).toBe(true);
+      expect(headlessOf(desktopTab.tabId)).toBeUndefined();
+      expect(desktopConnections).toHaveLength(1);
+    }),
+  ).pipe(
+    Effect.provide(
+      ServerBrowser.layer.pipe(
+        Layer.provideMerge(dependencies),
+        Layer.provide(Layer.succeed(HostProcess.Platform, "win32")),
       ),
     ),
+  ),
 );
 
 it.effect(
