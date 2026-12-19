@@ -1067,7 +1067,10 @@ it.layer(Layer.merge(layerTest, ProviderContinuationRequests.layer))(
         )!.delegatedCompletion!.delivery!;
         assert.deepEqual(reserved.taskIds, [siblingId]);
         yield* worker.drain();
-        assert.lengthOf(offer.mock.calls, 2);
+        assert.lengthOf(
+          offer.mock.calls.filter(([request]) => request.threadId === threadId),
+          2,
+        );
         const completed = yield* orchestrator.getThreadProjection(threadId);
         assert.equal(
           completed.subagents.find((task) => task.id === firstId)?.completionDelivery?.state,

@@ -364,6 +364,7 @@ export class ProviderSessionManagerV2 extends Context.Service<
 interface LiveSessionEntry {
   readonly providerRevision: object | undefined;
   readonly attachedThreadIds: ReadonlySet<ThreadId>;
+  readonly idleDetachedThreadId?: ThreadId;
   readonly loadedProviderThreadKeyByThread: ReadonlyMap<ThreadId, string>;
   /** Scope revocation to recorded credential ids so superseded sessions cannot revoke replacements opened before detach. */
   readonly mcpCredentialIdByThread: ReadonlyMap<ThreadId, string>;
@@ -380,6 +381,7 @@ interface LiveSessionEntry {
   /** Increases with every open, so a late release can tell a replacement took its session id. */
   readonly openGeneration: number;
   readonly requestIdleRelease: Deferred.Deferred<void> | undefined;
+  readonly superseded: Deferred.Deferred<void> | undefined;
   readonly busyTurns: ReadonlySet<string>;
   readonly idleFiber: Fiber.Fiber<unknown, unknown> | null;
   readonly pinnedSinceMs: number | null;
@@ -493,6 +495,8 @@ function providerThreadLoadKey(input: {
     providerThread: providerThreadRuntimeKey(input.providerThread),
     modelSelection: modelSelection ?? null,
     runtimePolicy: input.runtimePolicy ?? null,
+    // Redacted values serialize as a placeholder, so a changed token needs its own digest.
+    environment: ProviderAdapter.runtimePolicyEnvironmentKey(input.runtimePolicy),
   });
 }
 
@@ -1084,9 +1088,10 @@ export const layerWithOptions = (
         readonly type: "provider-session.attached" | "provider-session.updated";
         readonly payload: OrchestrationV2ProviderSession;
         readonly onlyIf?: Effect.Effect<boolean>;
+        readonly append?: ReadonlyArray<OrchestrationV2DomainEvent>;
       }) {
         const now = yield* DateTime.now;
-        const events = yield* Effect.forEach(input.threadIds, (threadId) =>
+        const sessionEvents = yield* Effect.forEach(input.threadIds, (threadId) =>
           Effect.gen(function* () {
             return {
               id: yield* idAllocator.allocate.event({
@@ -1102,6 +1107,7 @@ export const layerWithOptions = (
             } satisfies OrchestrationV2DomainEvent;
           }),
         );
+        const events = [...sessionEvents, ...(input.append ?? [])];
         if (events.length > 0) {
           yield* eventSink.write({
             events,
@@ -1110,32 +1116,37 @@ export const layerWithOptions = (
         }
       });
 
-      const writeIdleDetachEvent = Effect.fn("ProviderSessionManager.writeIdleDetachEvent")(
+      const makeIdleDetachEvent = Effect.fn("ProviderSessionManager.makeIdleDetachEvent")(
         function* (input: {
           readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
           readonly threadId: ThreadId;
         }) {
           const now = yield* DateTime.now;
-          yield* eventSink.write({
-            events: [
-              {
-                id: yield* idAllocator.allocate.event({
-                  threadId: input.threadId,
-                  providerSessionId: input.runtime.providerSessionId,
-                }),
-                type: "provider-session.detached",
-                threadId: input.threadId,
-                driver: input.runtime.driver,
-                providerInstanceId: input.runtime.instanceId,
-                occurredAt: now,
-                payload: {
-                  providerSessionId: input.runtime.providerSessionId,
-                  detachedAt: now,
-                  reason: "Idle thread unloaded from the shared provider session.",
-                },
-              },
-            ],
-          });
+          return {
+            id: yield* idAllocator.allocate.event({
+              threadId: input.threadId,
+              providerSessionId: input.runtime.providerSessionId,
+            }),
+            type: "provider-session.detached",
+            threadId: input.threadId,
+            driver: input.runtime.driver,
+            providerInstanceId: input.runtime.instanceId,
+            occurredAt: now,
+            payload: {
+              providerSessionId: input.runtime.providerSessionId,
+              detachedAt: now,
+              reason: "Idle thread unloaded from the shared provider session.",
+            },
+          } satisfies OrchestrationV2DomainEvent;
+        },
+      );
+
+      const writeIdleDetachEvent = Effect.fn("ProviderSessionManager.writeIdleDetachEvent")(
+        function* (input: {
+          readonly runtime: ProviderAdapter.ProviderAdapterSessionRuntime;
+          readonly threadId: ThreadId;
+        }) {
+          yield* eventSink.write({ events: [yield* makeIdleDetachEvent(input)] });
         },
       );
 
@@ -1167,12 +1178,26 @@ export const layerWithOptions = (
         const isLatestOpen = Effect.sync(
           () => latestOpenGeneration.get(key) === input.entry.openGeneration,
         );
+        const { attachedThreadIds, idleDetachedThreadId } = input.entry;
+        // With every thread idle-detached, the status still needs a thread to persist through;
+        // detaching it again in the same write keeps live clients from re-adding the session.
+        const viaDetached = attachedThreadIds.size === 0 && idleDetachedThreadId !== undefined;
         yield* writeProviderSessionEvents({
           runtime: input.entry.runtime,
-          threadIds: input.entry.attachedThreadIds,
+          threadIds: viaDetached ? [idleDetachedThreadId] : attachedThreadIds,
           type: "provider-session.updated",
           payload,
           onlyIf: isLatestOpen,
+          ...(viaDetached
+            ? {
+                append: [
+                  yield* makeIdleDetachEvent({
+                    runtime: input.entry.runtime,
+                    threadId: idleDetachedThreadId,
+                  }),
+                ],
+              }
+            : {}),
         });
         // Compare and clear in one step: a replacement may publish its generation if this fiber yields.
         yield* Effect.sync(() => {
@@ -2722,6 +2747,7 @@ export const layerWithOptions = (
                       new Map(current).set(key, {
                         ...latest,
                         attachedThreadIds,
+                        ...(detach ? { idleDetachedThreadId: input.threadId } : {}),
                       }),
                     ] as const;
                   }),
@@ -3692,6 +3718,16 @@ export const layerWithOptions = (
               }
               const key = sessionKey(input.providerSessionId);
               let existing = (yield* Ref.get(sessions)).get(key);
+              if (existing?.superseded && (yield* Deferred.isDone(existing.superseded))) {
+                // Pins such as a listening dev server must not keep a new turn on a stale catalog.
+                yield* releaseEntry({
+                  providerSessionId: input.providerSessionId,
+                  reason: "manual_shutdown",
+                  detail: `Provider instance ${existing.runtime.instanceId} was reconfigured.`,
+                  keepIfBusyOtherThan: { providerThreadIds: [], throughRunOrdinal: 0 },
+                });
+                existing = (yield* Ref.get(sessions)).get(key);
+              }
               const target = {
                 providerSessionId: input.providerSessionId,
                 instanceId: input.modelSelection.instanceId,
@@ -3793,9 +3829,20 @@ export const layerWithOptions = (
               yield* Scope.addFinalizer(sessionScope, Deferred.done(sessionClosed, Exit.void));
               yield* agentScope.clear(input.threadId);
               const viewedIdlePolicy = adapter.viewedIdlePolicy?.();
-              const requestIdleRelease = adapter.requiresInstallationWhileRunning
-                ? yield* Deferred.make<void>()
-                : undefined;
+              const requestIdleRelease =
+                adapter.requiresInstallationWhileRunning || adapter.superseded !== undefined
+                  ? yield* Deferred.make<void>()
+                  : undefined;
+              const superseded =
+                adapter.superseded === undefined ? undefined : yield* Deferred.make<void>();
+              if (requestIdleRelease && adapter.superseded && superseded) {
+                // A model-list edit lets the running turn finish, then reopens on the new catalog.
+                yield* adapter.superseded.pipe(
+                  Effect.andThen(Deferred.succeed(superseded, undefined)),
+                  Effect.andThen(Deferred.succeed(requestIdleRelease, undefined)),
+                  Effect.forkIn(sessionScope),
+                );
+              }
               const runtime = yield* installationGate
                 .execute(
                   input.modelSelection.instanceId,
@@ -3819,11 +3866,9 @@ export const layerWithOptions = (
                             input.initialProviderItemIdentityVersion,
                         }),
                   }),
-                  requestIdleRelease && {
-                    scope: sessionScope,
-                    requestIdleRelease,
-                    closed: sessionClosed,
-                  },
+                  requestIdleRelease && adapter.requiresInstallationWhileRunning
+                    ? { scope: sessionScope, requestIdleRelease, closed: sessionClosed }
+                    : undefined,
                 )
                 .pipe(
                   Effect.provideService(Scope.Scope, sessionScope),
@@ -3889,6 +3934,7 @@ export const layerWithOptions = (
                 scope: sessionScope,
                 openGeneration: yield* Ref.updateAndGet(openGenerations, (last) => last + 1),
                 requestIdleRelease,
+                superseded,
                 busyTurns: new Set(),
                 idleFiber: null,
                 pinnedSinceMs: null,

@@ -48,22 +48,20 @@ export function promptSuggestionToAccept(suggestion: string | null, draft: strin
 
 /**
  * The agent's predicted next prompt while the run that produced it is the thread's latest
- * completed run and Escape has not dismissed it. Claude's native prediction arrives over an
- * unpersisted subscription; the reply's tagged suggestion is the durable fallback, so older
- * servers, Codex, and reloads still offer one. Threads another agent drives never show one.
+ * completed run and Escape has not dismissed it. Native predictions arrive over an unpersisted
+ * subscription; the reply's tagged suggestion is the fallback. Delegated threads show none.
  */
 export function usePromptSuggestion(input: {
   readonly environmentId: EnvironmentId;
   readonly thread: Thread | undefined;
   readonly runs: ReadonlyArray<OrchestrationV2Run>;
   readonly tagged: PromptSuggestionCandidate | null;
-  /** The thread runs on Claude, the only provider with native suggestions. */
+  /** The thread runs on Claude, whose native suggestions follow a client setting. */
   readonly claudeThread: boolean;
 }): { readonly suggestion: string | null; readonly dismiss: () => void } {
   const { environmentId, thread, runs } = input;
   const claudeNative = useClientSettings((settings) => settings.claudeNativePromptSuggestions);
   const serverConfig = useServerConfigs().get(environmentId);
-  const nativeSupported = serverConfig?.environment.capabilities.promptSuggestions === true;
   // Older servers decode the missing setting as false.
   const enabled =
     serverConfig?.settings.promptSuggestionsEnabled === true &&
@@ -72,7 +70,8 @@ export function usePromptSuggestion(input: {
       lineage: thread.lineage,
       delegatedFrom: thread.delegatedFrom ?? undefined,
     });
-  const native = enabled && claudeNative && input.claudeThread && nativeSupported;
+  // Claude streams native suggestions only while its setting is on; other providers decide server-side.
+  const native = enabled && (claudeNative || !input.claudeThread);
   const { data } = useEnvironmentQuery(
     // A local draft has no run, and so no suggestion, until its first send.
     native && thread?.latestRun

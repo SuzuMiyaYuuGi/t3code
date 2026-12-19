@@ -230,11 +230,12 @@ function elevenLabsAudioBody(
   form.set("model_id", endpoints.elevenlabs.model);
   if (language !== "auto") form.set("language_code", language);
   // Scribe accepts key terms of up to 50 characters and five words.
+  const accepts = (term: string) => term.length <= 50 && term.split(/\s+/).length <= 5;
   for (const term of speechRecognitionWords(
-    options.speechHints,
-    [...options.speechCustomWords, ...defaults].map(({ term }) => term),
+    options.speechHints?.filter(accepts),
+    [...options.speechCustomWords, ...defaults].map(({ term }) => term).filter(accepts),
   )) {
-    if (term.length <= 50 && term.split(/\s+/).length <= 5) form.append("keyterms", term);
+    form.append("keyterms", term);
   }
   form.set("tag_audio_events", "false");
   form.set("file", new Blob([audio], { type: "audio/wav" }), "dictation.wav");
@@ -251,11 +252,12 @@ function audioBody(
   const form = new FormData();
   form.set("model", endpoints[provider].model);
   if (language !== "auto") form.set(provider === "openai" ? "languages[]" : "language", language);
+  const accepts = provider === "openai" ? (term: string) => !/[<>\r\n]/.test(term) : undefined;
+  const terms = [...options.speechCustomWords, ...defaults].map(({ term }) => term);
   for (const term of speechRecognitionWords(
-    options.speechHints,
-    [...options.speechCustomWords, ...defaults].map(({ term }) => term),
+    accepts ? options.speechHints?.filter(accepts) : options.speechHints,
+    accepts ? terms.filter(accepts) : terms,
   )) {
-    if (provider === "openai" && /[<>\r\n]/.test(term)) continue;
     form.append(provider === "openai" ? "keywords[]" : "keyterm", term);
   }
   if (provider === "xai") {
