@@ -3805,6 +3805,18 @@ const make = Effect.gen(function* () {
             (run.delegatedTaskId === input.taskId || run.id === current.childRunId),
         )
       ) {
+        // Fork DL032: a usage-limited child reads as running while its auto-resume is armed.
+        const heldRun = child.runs.find((run) => run.id === current.childRunId);
+        const heldStatus = heldRun === undefined ? undefined : taskStatusForRun(heldRun);
+        if (heldStatus !== undefined && isTerminalTaskStatus(heldStatus)) {
+          yield* stopWithinLimit;
+          const cancelled = yield* cancelOrphan;
+          yield* disposeCompletionDelivery;
+          return {
+            taskId: input.taskId,
+            status: cancelled ? "cancelled" : heldStatus,
+          } satisfies OrchestratorMcpTaskCancelResult;
+        }
         if (yield* cancelOrphan) return { taskId: input.taskId, status: "cancelled" };
         return yield* failure(
           "task_not_cancellable",

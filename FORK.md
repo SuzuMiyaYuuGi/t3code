@@ -566,13 +566,21 @@ work, inspect the current workspace and subagent state, repair partial operation
 repeating completed work or expanding scope. Recovery survives a server restart, as upstream now supports. An explicit thread restart, archive, settle, a newer turn, or a changed provider selection invalidates the saved recovery. The one-hour wait and scheduler behavior are
 upstream V2 behavior; the default and prompt are the fork's surviving differences.
 
-**Implementation evidence:** UsageLimitRecoveryWorker, Orchestrator, Scheduler, orchestrationV2/settings
+While its auto-resume is armed, a usage-limited delegated child reads as running, but it has no
+active or queued run. `task_cancel` therefore treats a task whose child run has already ended like
+a finished task: it stops the child, which disarms the resume, and reports the run's terminal
+status. Upstream's cancel-after-limit case expects exactly that.
+
+**Implementation evidence:** UsageLimitRecoveryWorker, Orchestrator, OrchestratorMcpService (task cancel), Scheduler, orchestrationV2/settings
 contracts, serverSettings, and SettingsPanels.
 
 **Recorded validation:** focused usage-limit parsing, scheduler, recovery-worker, V2 runtime, and
 server-settings tests; vp check; vp run typecheck; and the isolated migration/startup smoke.
+2026-12-19: UsageLimitRecoveryWorker 7/7, including upstream's cancel-after-limit case, which
+failed on the fork before this fix; the task-cancel suites (OrchestratorMcpService, Toolkit and
+native-subagent integration, DelegatedCompletionDelivery, RemoteDelegation) pass 197/197.
 
-**Last updated:** 2026-11-07
+**Last updated:** 2026-12-19
 
 ### DL033 — Model search within the selected group
 
