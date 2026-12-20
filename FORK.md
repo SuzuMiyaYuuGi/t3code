@@ -1205,6 +1205,24 @@ Project-specific checks every upstream sync runs, in addition to the full test s
 
 This is an append-only decision record, newest first, with one entry per upstream sync. It explains past integrations but does not by itself establish a current divergence; use the Divergence Log for that. Sync with upstream only when the user explicitly asks. Do not edit past entries.
 
+### 2026-12-21 — Corrective sync with Type-Delta `origin/main`
+
+The previous `44b24d8f77` restore commit was retired from the release path because it reintroduced
+deleted V1 orchestration files and removed newer V2 migrations. The working tree now starts from
+Type-Delta `34866a9ff3`, which is also the second parent of the rejected merge, and carries the
+surviving fork split-drag behavior in `apps/web/src/components/Sidebar.pointer.ts`. The pointer
+sensor keeps its native pointer capture and cancels cleanly when search unmounts the drag context,
+while split destinations continue to receive the release position.
+
+**Implementation evidence:** `apps/web/src/components/Sidebar.pointer.ts`.
+
+**Recorded validation:** `effect-tsgo vp check apps/web/src/components/Sidebar.pointer.ts`,
+`vp test run apps/web/src/components/Sidebar.drag.test.ts` (21 tests), and `git diff --check` pass.
+The browser test also executed its 21 assertions, but its Playwright browser process reported a
+missing Chromium headless shell on this machine.
+
+**Last updated:** 2026-12-21
+
 ### 2026-12-17 — Merge upstream/main through `ee0f0356ca1`
 
 **Merge commit:** this commit
