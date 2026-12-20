@@ -1,74 +1,76 @@
-import { readAloudController } from "../../speech/readAloud";
-import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
-import { readAloudSourceAt } from "../../speech/readAloudHighlight";
-import { toastReadAloudError } from "./ReadAloudButton";
-import { T, useGT, useMessages, Var } from "gt-react";
-import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
-import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
+import { ArrowUpIcon, ClockIcon } from "lucide-react";
+import { ReadOnlySourcePreview } from "../files/AttachmentFilePreview";
+import { useRightPanelStore } from "~/rightPanelStore";
 import {
-  historyGapSeamsByRow,
-  INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
-  threadErrorText,
-  transitionThreadHistoryAutoLoad,
-  type ThreadHistoryAutoLoadBoundary,
-  type ThreadHistoryAutoLoadGap,
-  type ThreadHistoryAutoLoadState,
-  type ThreadHistoryAutoLoadViewport,
-  type ThreadHistoryGapSeam,
-} from "@t3tools/client-runtime/state/threads";
-import { threadEnvironment } from "../../state/threads";
-import { useAtomCommand } from "../../state/use-atom-command";
-import type { ToolCallDiffTarget } from "../../diffPanelStore";
-import { AudioPreviewUnmountContext } from "../files/AudioPreview";
-import { ThreadFindTimelineContext } from "./ThreadFindProvider";
-import { MarkdownFindContext } from "./markdownFindContext";
-import { ChatCanvasTimelineContext } from "./ChatCanvasContext";
-import { WorkLogBlock, WorkLogRow } from "./WorkLog";
-import { TimelinePendingApprovalRow } from "./TimelinePendingApprovalRow";
-import type { WorktreeSetupSnapshot } from "@t3tools/contracts";
-import { deriveTimelineMinimapItems } from "./timelineMinimapItems";
+  getQuestionAnswerPreview,
+  getQuestionAnswerText,
+  hasQuestionAnswer,
+} from "@t3tools/client-runtime/work-log/user-input";
 import {
+  deriveTimelineMinimapItems,
+  resolveTimelineMinimapPreview,
+  type TimelineMinimapItem,
+} from "./timelineMinimapItems";
+import {
+  COMPOSER_CONTEXT_KINDS,
   type AssistantCitation,
   type EnvironmentId,
   type MessageId,
-  type OrchestrationV2TurnItem,
-  type RunAttemptId,
+  type ScopedThreadRef,
   type ServerProviderSkill,
-  type RunId,
-  ThreadId,
+  type ToolActivityIcon,
+  type TurnId,
+  type WorktreeSetupSnapshot,
 } from "@t3tools/contracts";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
+import { replaceComposerContextReferences } from "@t3tools/shared/composerContextReferences";
+import type { CodexArtifactTemplate } from "@t3tools/client-runtime/codex-artifact-templates";
+import {
+  resolveWorkEntryToolPresentation,
+  resolveViewedImageAsset,
+  workEntryViewedImagePath,
+  summarizeToolGroup,
+  omitSupersededLifecycleMarkers,
+} from "@t3tools/client-runtime/work-log/presentation";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
-import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
-import { flushSync } from "react-dom";
-import { observeResize } from "~/lib/observeResize";
-import { preserveReadingPosition } from "~/lib/preserveReadingPosition";
-import { useStableCallback } from "~/hooks/useStableCallback";
-import { useDelayedStatus } from "~/hooks/useDelayedStatus";
+import type {
+  AgentPanelModel,
+  RuntimeSubagent,
+} from "@t3tools/client-runtime/state/subagentRuntime";
+import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import {
+  emptyAgentPanelModel,
+  formatSubagentModelLabel,
+  formatSubagentTokenCount,
+  isActiveSubagentStatus,
+  isTerminalSubagentStatus,
+} from "@t3tools/client-runtime/state/subagentRuntime";
 
+const EMPTY_AGENT_PANEL_MODEL = emptyAgentPanelModel();
+const NOOP_OPEN_AGENTS = () => {};
+const EMPTY_QUEUED_MESSAGES: ReadonlyArray<QueuedComposerMessage> = [];
+const NOOP_QUEUED_MESSAGE_ACTION = (_id: string) => {};
 const NOOP_USE_ARTIFACT_TEMPLATE = () => {};
-const EMPTY_PENDING_APPROVALS: ReadonlyArray<PendingApproval> = [];
-const EMPTY_RESPONDING_REQUEST_IDS: TimelineRowSharedState["respondingRequestIds"] = [];
-
 const NOOP_OPEN_ATTACHMENT = (_attachment: ChatFileAttachment) => {};
-
 import { resolveChatListAnchoredEndSpace } from "@t3tools/shared/chatList";
+import { toolActivityFaviconUrl } from "@t3tools/shared/favicon";
+import { formatDuration } from "@t3tools/shared/orchestrationTiming";
+import { getProjectFaviconCacheKey } from "@t3tools/shared/projectFavicon";
 import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import {
+  createContext,
   memo,
   use,
-  useContext,
-  useLayoutEffect,
+  useCallback,
   useEffect,
-  useEffectEvent,
   useId,
-  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
   useRef,
   useState,
-  type ComponentRef,
+  type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
-  type Ref,
-  type SyntheticEvent,
 } from "react";
 import {
   LegendList,
@@ -108,12 +110,9 @@ import remarkGfm from "remark-gfm";
 import type { Root, RootContent } from "mdast";
 import { T3Wordmark } from "../T3Wordmark";
 import {
-  ArrowRightIcon,
   BotIcon,
-  CircleAlertIcon,
-  MessageSquareIcon,
-  MessagesSquareIcon,
-  Minimize2Icon,
+  BrainIcon,
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ChevronUpIcon,
@@ -138,14 +137,37 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
-import { Skeleton } from "../ui/skeleton";
-import { ExpandedImagePreview } from "./ExpandedImagePreview";
+import type {
+  ComposerContextId,
+  ComposerContextRecord,
+  KnownComposerContextRecord,
+} from "@t3tools/contracts";
+import { Button } from "../ui/button";
+import type { QueuedComposerMessage } from "../../queuedMessageStore";
+import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
+import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
+import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
+import {
+  buildAttachmentVideoAsset,
+  buildAttachmentVideoPreview,
+  buildExpandedImagePreview,
+  ExpandedImagePreview,
+} from "./ExpandedImagePreview";
+import {
+  SNAP_SHOT_ATTACHMENT_FRAME_CLASS,
+  SnapShotAttachmentDetails,
+} from "./SnapShotAttachmentDetails";
+import { ProposedPlanCard } from "./ProposedPlanCard";
+import { ChangedFilesCard } from "./ChangedFilesTree";
+import { useAtomValue } from "@effect/atom-react";
+import { useFileContextMenuHandler } from "../../fileContextMenu";
+import { useProject, useThread } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import {
   CHAT_TIMELINE_ANCHOR_OFFSET,
   readTimelinePosition,
-  type RememberedTimelinePosition,
   rememberTimelinePosition,
+  timelineContentOverflowsViewport,
 } from "./timelineScrollAnchoring";
 import { MessageCopyButton } from "./MessageCopyButton";
 import { openThreadForkDialog } from "~/state/threadFork";
@@ -154,87 +176,100 @@ import { PierreEntryIcon } from "./PierreEntryIcon";
 import { inferEntryKindFromPath } from "../../pierre-icons";
 import { AssistantSelectionToolbar } from "./AssistantSelectionToolbar";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
-import type { ShortcutMatchContext } from "~/keybindings";
-import { type AssistantCitationRequest } from "./AssistantCitationSource";
-import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
-import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
-import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
+  AssistantCitationSource,
+  type AssistantCitationRequest,
+  type AssistantCitationTarget,
+} from "./AssistantCitationSource";
+import { useAssistantCitationTarget, type CitationHistoryPage } from "./useAssistantCitationTarget";
+import {
+  computeStableMessagesTimelineRows,
+  deriveMessagesTimelineRowsWithState,
+  deriveUnsettledTurnId,
+  type MessagesTimelineRowsProjection,
+  liveWorkEntryLabel,
+  workEntryIsActiveTurnActivity,
+  resolveAssistantMessageCopyState,
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapHasPersistentGutter,
   resolveTimelineMinimapCurrentIndex,
-  isTimelineMinimapTurnVisible,
-  resolveTimelineMinimapVisibleRange,
-  resolveTimelineMinimapHitStrip,
-  TIMELINE_MINIMAP_TARGET_OFFSET,
-  timelineTurnFoldRunIdsByEntryId,
-  timelineRowHistoryEndOrdinal,
-  liveAnswerPreview,
+  resolveTimelineMinimapHeightStyle,
+  resolveTimelineMinimapHitStripWidth,
+  resolveTimelineMinimapIndexFromPointer,
+  resolveTimelineMinimapInteractiveWidth,
+  resolveTimelineMinimapTopPercent,
+  resolveWorkGroupScrollIndex,
+  shouldFollowWorkGroupAppend,
+  shouldPreserveAssistantLineBreaks,
+  toolGroupAction,
+  workEntryDisplayLabel,
+  workEntryIsVisibleInGroup,
+  worktreeSetupAgentStarted,
+  type StableMessagesTimelineRowsState,
   type MessagesTimelineRow,
-  type TimelineLatestRun,
+  TIMELINE_MINIMAP_MIN_ITEMS,
+  type TimelineLatestTurn,
+  type WorkGroupScrollAnchor,
 } from "./MessagesTimeline.logic";
-import { type ThreadFindMatch } from "./threadFind";
-import { useThreadFindNavigation } from "./useThreadFindNavigation";
-import { TooltipProvider, TooltipScrollDismissArea } from "../ui/tooltip";
+import { TerminalContextInlineChip } from "./TerminalContextInlineChip";
+import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import { Spinner } from "../ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorktreeSetupCard } from "./WorktreeSetupCard";
+import {
+  ContextChipPopover as UserMessageContextPopover,
+  ContextChipShell,
+  FileChip,
+  ImageChipButton,
+  PullRequestChip,
+  UnresolvedChip,
+} from "../contextChipParts";
+import {
+  asKnownContextRecord,
+  isPullRequestSummaryContext,
+  pullRequestContextDisplayState,
+  pullRequestContextKindLabel,
+  resolveUserMessageContext,
+  reviewCommentContextLabel,
+  selectedMessageContextFragment,
+} from "~/lib/composerContextRecords";
+import {
+  collectComposerContextReferences,
+  formatComposerContextReference,
+} from "@t3tools/shared/composerContextReferences";
+import {
+  COMPOSER_CONTEXT_CLIPBOARD_MIME,
+  encodeComposerContextClipboardHtml,
+  encodeComposerContextFragment,
+} from "@t3tools/shared/composerContextClipboard";
+import { chatMarkdownClipboardPayload } from "../../markdown-clipboard";
+import {
+  CHAT_INLINE_CHIP_CLASS_NAME,
+  CHAT_INLINE_CHIP_LABEL_CLASS_NAME,
+  COMPOSER_INLINE_CHIP_ICON_CLASS_NAME,
+  SKILL_CHIP_ICON_SVG,
+  CONTEXT_INLINE_CHIP_ICON_TONE_CLASS_NAMES,
+  CONTEXT_INLINE_CHIP_TONE_CLASS_NAMES,
+  PULL_REQUEST_INLINE_CHIP_TONE_CLASS_NAMES,
+} from "../composerInlineChip";
+import { createContextPresentationRegistry } from "../contextPresentationRegistry";
 import { useOpenPrLink } from "~/lib/openPullRequestLink";
+import type { ChatMarkdownContextReference } from "../ChatMarkdown";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
+import { useUiStateStore } from "~/uiStateStore";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
-import { type HandoffTimelineRun } from "./V2LifecycleRow";
-import { TimelineSystemDivider } from "./TimelineSystemDivider";
+import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 
-import { forwardWheelToTimeline } from "./timelineMinimapWheel";
-import { TimelineMinimap } from "./TimelineMinimap";
+import { SkillInlineText } from "./SkillInlineText";
+import { deriveAgentSpawnSummary } from "./agentSpawnSummary";
+import { formatWorkspaceRelativePath } from "../../filePathDisplay";
 import {
-  type TimelineRowSharedState,
-  type TimelineRowActivityState,
-  TimelineRowCtx,
-  TimelineRowActivityCtx,
-  type WorkGroupViewState,
-  type TimelineRow,
-} from "./timelineRowContext";
-import { McpServerIconsProvider } from "./McpServerIconsContext";
-import { TimelineRowTimestamp, ActivityShimmerOverlay } from "./TimelineRowParts";
-import {
-  WorkGroupSection,
-  WorkingTimelineRow,
-  WorkDisclosure,
-  ThinkingTimelineRow,
-  LiveWorkEntryTimelineRow,
-  WorkGroupToggleTimelineRow,
-} from "./TimelineWorkGroupRows";
-import { ViewedImagesTimelineRow } from "./TimelineWorkEntryRow";
-import { UserMessageRow } from "./TimelineUserMessageRow";
-import {
-  AssistantTimelineRow,
-  AssistantMetaTimelineRow,
-  ProposedPlanTimelineRow,
-  HtmlRenderTimelineRow,
-  SentMessageTimelineRow,
-  HomeWidgetTimelineRow,
-  McpAppTimelineRow,
-} from "./TimelineAssistantRows";
-import { V2EventTimelineRow } from "./TimelineV2EventRow";
-import {
-  lastUserMessageRowIndex,
-  resolveTimelineOpeningTarget,
-  holdTimelineRowTarget,
-  startTimelinePositionRestore,
-  type TimelineRowTarget,
-} from "./useTimelinePositionRestore";
-import {
-  attachTimelineViewport,
-  nextListOpening,
-  type TimelineListOpening,
-  type TimelineViewport,
-} from "./timelineViewport";
-import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
-import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
-import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
-import { useClientSettings } from "../../hooks/useSettings";
-import { useAtomValue } from "@effect/atom-react";
-import { serverEnvironment } from "../../state/server";
+  buildReviewCommentRenderablePatch,
+  formatReviewCommentFence,
+  type ReviewCommentContext,
+} from "../../reviewCommentContext";
+import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 
 // ---------------------------------------------------------------------------
 // Context — shared state consumed by every row component via Context.
@@ -312,38 +347,29 @@ const TIMELINE_LIST_HEADER = <div className="h-3 sm:h-4" />;
 const TIMELINE_LIST_FADE_HEADER = (
   <div className="h-[var(--workspace-titlebar-scroll-fade-height)]" />
 );
-function TimelineListFooter({
-  composerInset,
-  onGrow,
-  status,
-  children,
+
+// Header row shown when older turns exist beyond the loaded window. Plain
+// button, no spinner animation; the label change is the loading indicator.
+function TimelineLoadEarlierHeader({
+  loading,
+  onLoadEarlier,
+  fade,
 }: {
-  readonly composerInset: number;
-  readonly onGrow: (() => void) | undefined;
-  readonly status: ReactNode;
-  readonly children?: ReactNode;
+  loading: boolean;
+  onLoadEarlier: () => void;
+  fade: boolean;
 }) {
-  const contentRef = useRef<HTMLDivElement>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports growth of the footer's content, which the list does not follow
-  useLayoutEffect(() => {
-    const content = contentRef.current;
-    if (!content || !onGrow) return;
-    let height = content.offsetHeight;
-    return observeResize(content, () => {
-      const next = content.offsetHeight;
-      if (next > height) onGrow();
-      height = next;
-    });
-  }, [onGrow]);
   return (
-    <div>
-      <div ref={contentRef}>{children}</div>
-      <div className="relative min-h-4 overflow-clip">
-        {status === null ? null : (
-          <div className="pointer-events-none absolute inset-x-0 top-0">{status}</div>
-        )}
-        <div aria-hidden style={{ height: composerInset }} />
-        <div aria-hidden className="h-3 sm:h-4" />
+    <div className={fade ? "pt-[var(--workspace-titlebar-scroll-fade-height)]" : "pt-3 sm:pt-4"}>
+      <div className="mx-auto w-full max-w-3xl pb-2">
+        <button
+          type="button"
+          onClick={onLoadEarlier}
+          disabled={loading}
+          className="w-full py-1.5 text-xs text-muted-foreground/60 hover:text-foreground disabled:cursor-default"
+        >
+          {loading ? "Loading earlier turns…" : "Load earlier turns"}
+        </button>
       </div>
     </div>
   );
@@ -362,44 +388,35 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END = {
   animated: false,
   on: {
     dataChange: true,
+    // Composer inset changes must not move already-visible messages. New
+    // rows and row growth still keep live-follow pinned through the other
+    // triggers below.
     footerLayout: false,
     itemLayout: true,
     layout: true,
   },
 } as const satisfies MaintainScrollAtEndOptions;
-const EMPTY_RUN_IDS: ReadonlySet<RunId> = new Set();
-const EMPTY_TIMELINE_ENTRIES: ReadonlyArray<TimelineEntry> = [];
+// Streamed text lands a paragraph at a time. A smooth scroll to the end
+// turns each landing into a short glide instead of a jump. Thread switches
+// and layout settles keep the instant variant so nothing visibly travels.
 const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
   ...TIMELINE_MAINTAIN_SCROLL_AT_END,
   animated: true,
 } as const satisfies MaintainScrollAtEndOptions;
 
-const CITED_HISTORY_LOADING: CitedHistory = { _tag: "loading" };
-
-export interface MessagesTimelineHistoryControls {
-  readonly hasMoreHistory: boolean;
-  readonly loading: boolean;
-  readonly error: string | null;
-  readonly onLoadEarlier: (throughEntryId?: string, runId?: RunId | null) => void;
-  readonly gaps?: ReadonlyArray<ThreadHistoryGapSeam>;
-  readonly onLoadGap?: (seamItemId: string) => Promise<unknown>;
-}
+// ---------------------------------------------------------------------------
+// Props (public API)
+// ---------------------------------------------------------------------------
 
 interface MessagesTimelineProps {
-  pendingApprovals?: ReadonlyArray<PendingApproval>;
-  heldApprovalRequestIds?: ReadonlySet<string> | undefined;
-  respondingRequestIds?: TimelineRowSharedState["respondingRequestIds"];
-  canOperateThread?: boolean;
-  onRespondToApproval?: TimelineRowSharedState["onRespondToApproval"];
   citationRequest?: AssistantCitationRequest | null;
-  citationHistory?: CitedHistory;
+  citationHistoryLoading?: boolean;
   onCiteAssistantText?: (
     citation: AssistantCitation,
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
-  getShortcutContext?: (target?: EventTarget | null) => ShortcutMatchContext;
-  onAskAssistantTextInSideChat?: (citation: AssistantCitation) => boolean;
-  onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
+  agentPanelModel?: AgentPanelModel;
+  onOpenAgents?: () => void;
   isWorking: boolean;
   activeTurnInProgress?: boolean;
   isPreparingWorktree?: boolean;
@@ -408,84 +425,44 @@ interface MessagesTimelineProps {
   /** Live bootstrap progress for this thread, or null when none is tracked. */
   worktreeSetup?: WorktreeSetupSnapshot | null;
   onCancelWorktreeSetup?: () => void;
-  retryableWorkspacePreparationRunIds?: ReadonlySet<RunId>;
-  onRetryWorkspacePreparation?: (runId: RunId) => void;
   onWorktreeSetupWorkLocally?: () => void;
   onOpenWorktreeSetupTerminal?: (terminalId: string) => void;
-  isPreparingWorktree?: boolean;
-  isCompacting?: boolean;
-  awaitingUser?: "approval" | "input" | null;
-  /** Which request is waiting, so a second one of the same kind is announced too. */
-  awaitingRequestId?: string | null;
-  footer?: ReactNode;
-  /** A transient line in the timeline's existing end padding. */
-  footerStatus?: ReactNode;
-
   listRef: React.RefObject<LegendListRef | null>;
-  timelineEntries: ReadonlyArray<TimelineEntry>;
-  latestRun: TimelineLatestRun | null;
-  /** The run the screen reader announcer follows; see announcedRun. */
-  announcedRun?: { readonly runId: RunId; readonly status: TimelineLatestRun["status"] } | null;
-  /** See isDetailBehindShell. */
-  detailBehindShell?: boolean;
-  runningRunId?: RunId | null;
+  timelineEntries: ReturnType<typeof deriveTimelineEntries>;
+  latestTurn: TimelineLatestTurn | null;
+  runningTurnId: TurnId | null;
   turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   routeThreadKey: string;
-  displayThreadKey?: string;
-  /** Off where another region already speaks the thread's status, like a subagent's bar. */
-  announceTurnStatus?: boolean;
-  onOpenToolDiff?: (target: ToolCallDiffTarget) => void;
-  subagentRequests?: TimelineRowSharedState["subagentRequests"];
-  onOpenThread: (
-    threadId: OrchestrationV2TurnItem["threadId"],
-    environmentId?: EnvironmentId,
-    /** How the click asked to open a subagent or side chat; a plain click when absent. */
-    intent?: SideThreadOpenIntent,
-  ) => void;
-  renderHtmlRender?: TimelineRowSharedState["renderHtmlRender"];
-  turnItemSource?: TimelineRowSharedState["turnItemSource"];
   /**
-   * The thread this one is a subagent or side chat of; `open` is absent when it cannot be
-   * opened from here.
+   * Thread whose entries are currently painted. Differs from `routeThreadKey`
+   * while a jump is still holding the previous list. Identity for row
+   * projection and list extraData — do not remount on this value.
    */
-  parentThreadLink?: {
-    readonly title: string;
-    /** A side chat's inherited rows collapse into this link. */
-    readonly sideChat?: boolean;
-    /** Where it runs, when that is another environment. */
-    readonly environmentLabel?: string;
-    /** What this thread is to it, when not its subagent or side chat: `Step of`, say. */
-    readonly relation?: { readonly label: string; readonly actionLabel: string };
-    readonly open?: () => void;
-  } | null;
-  workflowOpening?: WorkflowOpening | null;
-  onForkFromRun?: (input: {
-    readonly sourceThreadId: ThreadId;
-    readonly runId: RunId;
-  }) => Promise<void>;
+  displayThreadKey?: string;
+  onOpenTurnDiff: (turnId: TurnId, filePath?: string) => void;
   supportsConversationRollback: boolean;
-  threadStartCheckpointAvailable?: boolean;
-  availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
   onRevertToTurnCount: (targetTurnCount: number, messageId: MessageId) => void;
   onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
-  onSendAppMessage?: (text: string) => Promise<void>;
-  onRunShellCommand?: (command: string) => void;
   isRevertingCheckpoint: boolean;
   onImageExpand: (preview: ExpandedImagePreview) => void;
   onFileOpen?: (attachment: ChatFileAttachment) => void;
   onFileDownload?: (attachment: ChatFileAttachment) => void;
   activeThreadEnvironmentId: EnvironmentId;
-  machineName?: string;
   markdownCwd: string | undefined;
   resolvedTheme: "light" | "dark";
   timestampFormat: TimestampFormat;
   workspaceRoot: string | undefined;
-  skills?: ReadonlyArray<ServerProviderSkill>;
-  runs: ReadonlyArray<HandoffTimelineRun>;
+  skills?: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
   anchorMessageId: MessageId | null;
   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
-  onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
   contentInsetEndAdjustment: number;
+  /**
+   * Whether the timeline should keep pinning to the live edge as content
+   * grows. Off while the user is reading history; LegendList's own
+   * maintainScrollAtEnd would otherwise re-pin regardless of ChatView's
+   * scroll-mode refs whenever the user drifts near the bottom.
+   */
+  liveFollowEnabled: boolean;
   onIsAtEndChange: (isAtEnd: boolean) => void;
   /**
    * Whether the real rows extend past the viewport above the composer.
@@ -500,117 +477,60 @@ interface MessagesTimelineProps {
   };
   cancelPositionRestoreRef?: React.RefObject<(() => void) | null>;
   hideEmptyPlaceholder?: boolean;
-  /** Composer space to center the empty state against; held steady through collapse. */
-  emptyPlaceholderInset: number;
   topFadeEnabled?: boolean;
-  historyControls?: MessagesTimelineHistoryControls | undefined;
-  findExpanded?: boolean;
-  findQuery?: string;
-  activeFindMatch?: ThreadFindMatch | null;
-  findNavigationId?: number;
-  turnNavigationRef?: Ref<TimelineTurnNavigation>;
+  /** Non-null when older turns exist beyond the loaded window. */
+  loadEarlier?: CitationHistoryPage | null;
+  /** Messages sent during the running turn. They render as ghost bubbles after the live rows. */
+  queuedMessages?: ReadonlyArray<QueuedComposerMessage>;
+  onSteerQueuedMessage?: (id: string) => void;
+  steerQueuedMessageShortcutLabel?: string | null;
+  onRemoveQueuedMessage?: (id: string) => void;
 }
 
-export interface TimelineTurnNavigation {
-  /** Jumps like the minimap arrows; false when there is no turn that way. */
-  step(direction: "previous" | "next"): boolean;
-}
+// ---------------------------------------------------------------------------
+// MessagesTimeline — list owner
+// ---------------------------------------------------------------------------
 
-export function MessagesTimeline(props: MessagesTimelineProps) {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Speech follows the displayed thread rather than the lifetime of virtualized message rows.
-  useEffect(
-    () => () => {
-      if (readAloudController.getSnapshot().id?.startsWith(`${props.routeThreadKey}:`))
-        readAloudController.stop();
-    },
-    [props.routeThreadKey],
-  );
-  const find = useContext(ThreadFindTimelineContext);
-  const findOpen = find?.findOpen ?? props.findOpen;
-  return (
-    <McpServerIconsProvider environmentId={props.activeThreadEnvironmentId}>
-      <ConversationTimeline
-        {...props}
-        {...find}
-        liveFollowEnabled={!findOpen && props.liveFollowEnabled}
-      />
-    </McpServerIconsProvider>
-  );
-}
-
-const ConversationTimeline = memo(function ConversationTimeline({
-  pendingApprovals = EMPTY_PENDING_APPROVALS,
-  heldApprovalRequestIds,
-  respondingRequestIds = EMPTY_RESPONDING_REQUEST_IDS,
-  canOperateThread = false,
-  onRespondToApproval,
+export const MessagesTimeline = memo(function MessagesTimeline({
   citationRequest = null,
-  citationHistory = CITED_HISTORY_LOADING,
+  citationHistoryLoading = false,
   onCiteAssistantText,
-  getShortcutContext,
-  onAskAssistantTextInSideChat,
-  onReplyToResponse,
   isWorking,
   activeTurnInProgress = false,
   worktreeSetup = null,
-  footer = null,
-  footerStatus = null,
   onCancelWorktreeSetup,
-  retryableWorkspacePreparationRunIds = EMPTY_RUN_IDS,
-  onRetryWorkspacePreparation,
   onWorktreeSetupWorkLocally,
   onOpenWorktreeSetupTerminal,
   isPreparingWorktree = false,
   isCompacting = false,
-  awaitingUser = null,
-  awaitingRequestId = null,
+  activeTurnStartedAt,
+  agentPanelModel,
+  onOpenAgents = NOOP_OPEN_AGENTS,
   listRef,
   timelineEntries,
-  findOpen = false,
-  findExpanded = false,
-  findQuery = "",
-  activeFindMatch = null,
-  findNavigationId = 0,
-  turnNavigationRef,
-  latestRun,
-  announcedRun = null,
-  detailBehindShell = false,
-  runningRunId = null,
+  latestTurn,
+  runningTurnId,
   turnDiffSummaries,
   routeThreadKey,
   displayThreadKey,
-  announceTurnStatus = true,
-  onOpenToolDiff,
-  onOpenThread,
-  subagentRequests,
-  renderHtmlRender,
-  turnItemSource,
-  parentThreadLink = null,
-  workflowOpening = null,
-  onForkFromRun,
+  onOpenTurnDiff,
   supportsConversationRollback,
-  threadStartCheckpointAvailable = false,
-  availableRevertTurnCounts,
   onRevertToTurnCount,
   onUseArtifactTemplate = NOOP_USE_ARTIFACT_TEMPLATE,
-  onSendAppMessage,
-  onRunShellCommand,
   isRevertingCheckpoint,
   onImageExpand,
   onFileOpen = NOOP_OPEN_ATTACHMENT,
   onFileDownload = NOOP_OPEN_ATTACHMENT,
   activeThreadEnvironmentId,
-  machineName = "This device",
   markdownCwd,
   resolvedTheme,
   timestampFormat,
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
-  runs: runsProp,
   anchorMessageId,
   onAnchorReady,
-  onAnchorSizeChanged,
-  contentInsetEndAdjustment: composerInsetEnd,
+  contentInsetEndAdjustment,
+  liveFollowEnabled,
   onIsAtEndChange,
   onContentOverflowChange,
   onToolOutputCollapsedAtEnd,
@@ -619,480 +539,421 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyState = { machineName: "" },
   cancelPositionRestoreRef,
   hideEmptyPlaceholder = false,
-  emptyPlaceholderInset,
   topFadeEnabled = false,
-  historyControls,
+  loadEarlier = null,
+  queuedMessages = EMPTY_QUEUED_MESSAGES,
+  onSteerQueuedMessage = NOOP_QUEUED_MESSAGE_ACTION,
+  steerQueuedMessageShortcutLabel = null,
+  onRemoveQueuedMessage = NOOP_QUEUED_MESSAGE_ACTION,
 }: MessagesTimelineProps) {
-  const m = useMessages();
-  const windowsHost = useAtomValue(
-    serverEnvironment.configValueAtom(activeThreadEnvironmentId),
-    (config) => config?.environment.platform.os === "windows",
-  );
-  const gt = useGT();
-  const canvas = use(ChatCanvasTimelineContext);
-  const previewEndInset = canvas?.previewEndInset;
-  const contentInsetEndAdjustment =
-    previewEndInset == null ? composerInsetEnd : Math.max(composerInsetEnd, previewEndInset);
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
-  // LegendList keys its WeakMap size cache by keyExtractor; a per-mount instance lets
-  // unmounted timelines and their detached DOM be collected.
-  const [keyExtractor] = useState(createTimelineKeyExtractor);
-  const openAtLastUserMessage = useClientSettings(
-    (settings) => settings.openThreadsAtLastUserMessage,
+  const rememberedPosition = useMemo(
+    () => readTimelinePosition(listIdentityKey),
+    [listIdentityKey],
   );
-  // Snapshot restore positions on identity changes; ongoing scroll writes must not move them.
-  // Find open at the opening is part of the snapshot: opening find later
-  // announces its own navigation (threadFindStore's announceOpening).
-  const [listState, setListState] = useState(() => ({
-    ...timelineListStateFor(listIdentityKey),
-    findOpenAtOpening: findOpen,
-  }));
-  const [expandedRunIds, setExpandedRunIds] = useState<ReadonlySet<RunId>>(
-    () => listState.rememberedPosition?.disclosures?.runs ?? new Set(),
+  const [expandedTurnIds, setExpandedTurnIds] = useState<ReadonlySet<TurnId>>(
+    () => rememberedPosition?.disclosures?.turns ?? new Set(),
   );
   const [expandedWorkGroupIds, setExpandedWorkGroupIds] = useState<ReadonlySet<string>>(
-    () => listState.rememberedPosition?.disclosures?.workGroups ?? new Set(),
+    () => rememberedPosition?.disclosures?.workGroups ?? new Set(),
   );
-  const [expandedAttemptIds, setExpandedAttemptIds] = useState<ReadonlySet<RunAttemptId>>(
-    () => listState.rememberedPosition?.disclosures?.attempts ?? new Set(),
+  const [expandedSpawnEntryIds, setExpandedSpawnEntryIds] = useState<ReadonlySet<string>>(
+    () => rememberedPosition?.disclosures?.spawnEntries ?? new Set(),
   );
-  // A list that opens on a thread with find open takes the opening step below,
-  // so the restore runs and releases follow once for find.
+  const [expandedReasoningMessageIds, setExpandedReasoningMessageIds] = useState<
+    ReadonlySet<string>
+  >(() => rememberedPosition?.disclosures?.reasoningMessages ?? new Set());
   const [positionedThreadKey, setPositionedThreadKey] = useState<string | null>(() =>
-    listState.rememberedPosition?.atEnd === false || openAtLastUserMessage || findOpen
-      ? null
-      : listIdentityKey,
+    rememberedPosition?.atEnd === false ? null : listIdentityKey,
   );
   const restoringThreadPosition = positionedThreadKey !== listIdentityKey;
-  const [alignedThreadKey, setAlignedThreadKey] = useState<string | null>(null);
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
-  const [settlingListIdentity, setSettlingListIdentity] = useState<string | null>(listIdentityKey);
-  const [playingAudioRows, setPlayingAudioRows] = useState<ReadonlyMap<HTMLAudioElement, string>>(
-    () => new Map(),
-  );
-  const [fullscreenAppRowId, setFullscreenAppRowId] = useState<string | null>(null);
-  let paintedExpandedRunIds = expandedRunIds;
+  const listIdentityRef = useRef(listIdentityKey);
+  const previousLatestTurnRef = useRef(latestTurn);
+  // The list stays mounted across thread switches. Its first end pins on the
+  // new thread must snap, not glide, even if that thread is mid-turn.
+  const [settlingListIdentity, setSettlingListIdentity] = useState<string | null>(null);
+  let paintedExpandedTurnIds = expandedTurnIds;
   let paintedExpandedWorkGroupIds = expandedWorkGroupIds;
-  let paintedExpandedAttemptIds = expandedAttemptIds;
-  const identityChanged = listState.identity !== listIdentityKey;
-  const { rememberedPosition, workGroupViewState } = identityChanged
-    ? timelineListStateFor(listIdentityKey)
-    : listState;
-  if (identityChanged) {
-    setPlayingAudioRows(new Map());
-    setListState({
-      identity: listIdentityKey,
-      rememberedPosition,
-      workGroupViewState,
-      findOpenAtOpening: findOpen,
-    });
+  let paintedExpandedSpawnEntryIds = expandedSpawnEntryIds;
+  let paintedExpandedReasoningMessageIds = expandedReasoningMessageIds;
+  if (listIdentityRef.current !== listIdentityKey) {
+    listIdentityRef.current = listIdentityKey;
     setPositionedThreadKey(null);
+    previousLatestTurnRef.current = latestTurn;
     setSettlingListIdentity(listIdentityKey);
-    // A viewer pinned in another thread must not keep live follow off here,
-    // nor when that thread comes back.
-    setFullscreenAppRowId(null);
-    paintedExpandedRunIds = rememberedPosition?.disclosures?.runs ?? new Set();
+    paintedExpandedTurnIds = rememberedPosition?.disclosures?.turns ?? new Set();
     paintedExpandedWorkGroupIds = rememberedPosition?.disclosures?.workGroups ?? new Set();
-    paintedExpandedAttemptIds = rememberedPosition?.disclosures?.attempts ?? new Set();
-    setExpandedRunIds(paintedExpandedRunIds);
+    paintedExpandedSpawnEntryIds = rememberedPosition?.disclosures?.spawnEntries ?? new Set();
+    paintedExpandedReasoningMessageIds =
+      rememberedPosition?.disclosures?.reasoningMessages ?? new Set();
+    setExpandedTurnIds(paintedExpandedTurnIds);
     setExpandedWorkGroupIds(paintedExpandedWorkGroupIds);
-    setExpandedAttemptIds(paintedExpandedAttemptIds);
+    setExpandedSpawnEntryIds(paintedExpandedSpawnEntryIds);
+    setExpandedReasoningMessageIds(paintedExpandedReasoningMessageIds);
   }
-  const citationThreadRef = parseScopedThreadKey(routeThreadKey);
+  const onToggleSpawnRow = useCallback((entryId: string, expanded: boolean) => {
+    setExpandedSpawnEntryIds((current) => {
+      if (current.has(entryId) === expanded) return current;
+      const next = new Set(current);
+      if (expanded) next.add(entryId);
+      else next.delete(entryId);
+      return next;
+    });
+  }, []);
+  const citationThreadRef = useMemo(() => parseScopedThreadKey(routeThreadKey), [routeThreadKey]);
   const openPullRequest = useOpenPrLink(citationThreadRef ?? undefined);
+  const expandCitedTurn = useCallback((turnId: TurnId) => {
+    setExpandedTurnIds((current) =>
+      current.has(turnId) ? current : new Set([...current, turnId]),
+    );
+  }, []);
+  // Nested tool state shares the bounded thread-position cache.
+  const workGroupViewState = useMemo<WorkGroupViewState>(
+    () =>
+      rememberedPosition?.disclosures?.workGroupState ?? {
+        scrollPositions: new Map(),
+        expandedEntries: new Set(),
+      },
+    [listIdentityKey, rememberedPosition],
+  );
+  const [disclosureToggleSettling, setDisclosureToggleSettling] = useState(false);
   const [minimapStripMap] = useState(() => new Map<string, HTMLSpanElement>());
-  const normalizedFindQuery = findQuery.trim();
-  const findActive = findExpanded;
-  const findHasSelection = findActive && activeFindMatch !== null;
-
-  const preserveDisclosurePosition = (anchorKey: string, pauseLiveFollow = false) => {
-    const list = listRef.current;
-    if (!list || (!pauseLiveFollow && isWorking && list.getState().isFollowingEnd)) return;
-    list.cancelScroll();
-    list.anchorVisibleContent({ key: anchorKey });
-  };
-
-  // Turn and attempt folds reveal later rows rather than growing their own row.
-  const onToggleTurnFold = (runId: RunId) => {
-    preserveDisclosurePosition(`turn-fold:${runId}`);
-    setExpandedRunIds((existing) => {
-      const next = new Set(existing);
-      if (next.has(runId)) {
-        next.delete(runId);
-      } else {
-        next.add(runId);
+  const disclosureAnchorKeyRef = useRef<string | null>(null);
+  const disclosureSettleFrameRef = useRef<number | null>(null);
+  const disclosureSettleSecondFrameRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (disclosureSettleFrameRef.current !== null) {
+        cancelAnimationFrame(disclosureSettleFrameRef.current);
       }
-      return next;
-    });
-  };
-  const onToggleWorkGroup = (groupId: string, anchorKey: string) => {
-    preserveDisclosurePosition(anchorKey, true);
-    setExpandedWorkGroupIds((existing) => {
-      const next = new Set(existing);
-      if (next.has(groupId)) {
-        next.delete(groupId);
-      } else {
-        next.add(groupId);
+      if (disclosureSettleSecondFrameRef.current !== null) {
+        cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
       }
-      return next;
-    });
-  };
-  const onToggleAttemptFold = (attemptId: RunAttemptId) => {
-    preserveDisclosurePosition(`attempt-fold:${attemptId}`);
-    setExpandedAttemptIds((existing) => {
-      const next = new Set(existing);
-      if (next.has(attemptId)) {
-        next.delete(attemptId);
-      } else {
-        next.add(attemptId);
-      }
-      return next;
-    });
-  };
+    };
+  }, []);
 
-  // An interrupted run opens its fold; a newer run closes the previous run's.
-  const [observedLatestRun, setObservedLatestRun] = useState({
-    identity: listIdentityKey,
-    runId: latestRun?.runId,
-    status: latestRun?.status,
-  });
-  if (
-    observedLatestRun.identity !== listIdentityKey ||
-    observedLatestRun.runId !== latestRun?.runId ||
-    observedLatestRun.status !== latestRun?.status
-  ) {
-    setObservedLatestRun({
-      identity: listIdentityKey,
-      runId: latestRun?.runId,
-      status: latestRun?.status,
+  useEffect(() => {
+    if (settlingListIdentity === null) return;
+    // Two frames covers the fresh-data layout pass and the initial end pin.
+    let second: number | null = null;
+    const first = requestAnimationFrame(() => {
+      second = requestAnimationFrame(() => {
+        setSettlingListIdentity((current) => (current === settlingListIdentity ? null : current));
+      });
     });
-    const previousRunId = observedLatestRun.runId;
-    if (
-      observedLatestRun.identity === listIdentityKey &&
-      latestRun &&
-      previousRunId !== undefined
-    ) {
-      if (latestRun.runId === previousRunId) {
-        if (observedLatestRun.status === "running" && latestRun.status === "interrupted") {
-          setExpandedRunIds((existing) => new Set(existing).add(latestRun.runId));
+    return () => {
+      cancelAnimationFrame(first);
+      if (second !== null) cancelAnimationFrame(second);
+    };
+  }, [settlingListIdentity]);
+
+  const suspendEndScrollMaintenanceForDisclosure = useCallback(
+    (anchorKey: string, collapsed = false) => {
+      disclosureAnchorKeyRef.current = anchorKey;
+      setDisclosureToggleSettling(true);
+      if (disclosureSettleFrameRef.current !== null) {
+        cancelAnimationFrame(disclosureSettleFrameRef.current);
+      }
+      if (disclosureSettleSecondFrameRef.current !== null) {
+        cancelAnimationFrame(disclosureSettleSecondFrameRef.current);
+      }
+      disclosureSettleFrameRef.current = requestAnimationFrame(() => {
+        disclosureSettleSecondFrameRef.current = requestAnimationFrame(() => {
+          disclosureAnchorKeyRef.current = null;
+          setDisclosureToggleSettling(false);
+          disclosureSettleFrameRef.current = null;
+          disclosureSettleSecondFrameRef.current = null;
+          // Wait for row measurement and the disclosure click's blur check.
+          // Closing output can reveal the end without a scroll event.
+          if (collapsed && resolveTimelineIsAtEnd(listRef.current?.getState()) === true) {
+            onToolOutputCollapsedAtEnd?.();
+          }
+        });
+      });
+    },
+    [listRef, onToolOutputCollapsedAtEnd],
+  );
+
+  const shouldRestoreVisibleContentPosition = useCallback((row: MessagesTimelineRow) => {
+    const disclosureAnchorKey = disclosureAnchorKeyRef.current;
+    return disclosureAnchorKey === null || row.id === disclosureAnchorKey;
+  }, []);
+
+  const maintainVisibleContentPosition = useMemo(
+    () => ({
+      data: true,
+      size: true,
+      shouldRestorePosition: shouldRestoreVisibleContentPosition,
+    }),
+    [shouldRestoreVisibleContentPosition],
+  );
+
+  const onToggleTurnFold = useCallback(
+    (turnId: TurnId) => {
+      suspendEndScrollMaintenanceForDisclosure(`turn-fold:${turnId}`);
+      setExpandedTurnIds((existing) => {
+        const next = new Set(existing);
+        if (next.has(turnId)) {
+          next.delete(turnId);
+        } else {
+          next.add(turnId);
         }
-      } else {
-        setExpandedRunIds((existing) => {
-          if (!existing.has(previousRunId)) return existing;
+        return next;
+      });
+    },
+    [suspendEndScrollMaintenanceForDisclosure],
+  );
+  const onToggleWorkGroup = useCallback(
+    (groupId: string, anchorKey: string) => {
+      suspendEndScrollMaintenanceForDisclosure(anchorKey, expandedWorkGroupIds.has(groupId));
+      setExpandedWorkGroupIds((existing) => {
+        const next = new Set(existing);
+        if (next.has(groupId)) {
+          next.delete(groupId);
+        } else {
+          next.add(groupId);
+        }
+        return next;
+      });
+    },
+    [expandedWorkGroupIds, suspendEndScrollMaintenanceForDisclosure],
+  );
+  const onToggleReasoning = useCallback(
+    (messageId: string, expanded: boolean, anchorKey: string) => {
+      suspendEndScrollMaintenanceForDisclosure(anchorKey, !expanded);
+      setExpandedReasoningMessageIds((current) => {
+        if (current.has(messageId) === expanded) return current;
+        const next = new Set(current);
+        if (expanded) next.add(messageId);
+        else next.delete(messageId);
+        return next;
+      });
+    },
+    [suspendEndScrollMaintenanceForDisclosure],
+  );
+
+  // An in-session interrupt leaves its turn expanded so the user keeps their
+  // place; the next turn (or a reload, since this is local state) folds it.
+  useEffect(() => {
+    const previous = previousLatestTurnRef.current;
+    previousLatestTurnRef.current = latestTurn;
+    if (!latestTurn || previous?.turnId === undefined) {
+      return;
+    }
+    if (latestTurn.turnId === previous.turnId) {
+      if (previous.state === "running" && latestTurn.state === "interrupted") {
+        setExpandedTurnIds((existing) => {
           const next = new Set(existing);
-          next.delete(previousRunId);
+          next.add(latestTurn.turnId);
           return next;
         });
       }
+      return;
     }
-  }
+    setExpandedTurnIds((existing) => {
+      if (!existing.has(previous.turnId)) {
+        return existing;
+      }
+      const next = new Set(existing);
+      next.delete(previous.turnId);
+      return next;
+    });
+  }, [latestTurn]);
 
-  const preferredToolCallVisibility = useClientSettings((settings) => settings.toolCallVisibility);
-  const screenReaderAnnouncements = useClientSettings(
-    (settings) => settings.screenReaderAnnouncements,
+  const rowsProjectionRef = useRef<{
+    threadKey: string;
+    workspaceRoot: string | undefined;
+    projection: MessagesTimelineRowsProjection;
+  } | null>(null);
+  // Match the row header's liveness, retaining projection input identity
+  // across unrelated panel updates.
+  const liveAgentTaskKey = useMemo(() => {
+    if (agentPanelModel === undefined) return undefined;
+    const ids: string[] = [];
+    const consider = (agent: { id: string; status: RuntimeSubagent["status"] }) => {
+      if (isActiveSubagentStatus(agent.status)) ids.push(agent.id);
+    };
+    agentPanelModel.directAgents.forEach(consider);
+    for (const group of agentPanelModel.workflows) {
+      if (!isTerminalSubagentStatus(group.workflow.status)) ids.push(group.workflow.id);
+      group.unphasedMembers.forEach(consider);
+      group.phases.forEach((phase) => phase.members.forEach(consider));
+    }
+    return ids.sort().join("\n");
+  }, [agentPanelModel]);
+  const liveAgentTaskIds = useMemo(
+    () =>
+      liveAgentTaskKey === undefined
+        ? undefined
+        : new Set(liveAgentTaskKey.length > 0 ? liveAgentTaskKey.split("\n") : []),
+    [liveAgentTaskKey],
   );
-  const toolCallVisibility =
-    findActive && preferredToolCallVisibility === "zen" ? "hideAll" : preferredToolCallVisibility;
-  const revealedMessageId = citationRequest?.citation.messageId ?? null;
-  // Imported turns and post-steer work fold under synthetic keys, not the entries' run ids.
-  const findFoldRunIds = findActive
-    ? timelineTurnFoldRunIdsByEntryId(
-        {
-          timelineEntries,
-          latestRun,
-          runningRunId,
-          isWorking,
-          runlessWorkActive,
-          toolCallVisibility,
-          revealedMessageId,
-        },
-        m,
-      )
-    : null;
-  const activeFindRunId =
-    findActive && activeFindMatch ? findFoldRunIds?.get(activeFindMatch.entryId) : undefined;
-  const [expandedFindRunId, setExpandedFindRunId] = useState<RunId | undefined>();
-  if (expandedFindRunId !== activeFindRunId) {
-    setExpandedFindRunId(activeFindRunId);
-    if (activeFindRunId) {
-      setExpandedRunIds((previous) =>
-        previous.has(activeFindRunId) ? previous : new Set(previous).add(activeFindRunId),
-      );
-    }
-  }
-  // A cited response folded inside a turn opens its fold once per activation;
-  // the user can fold it again. Only a citation that can still land opens one.
-  // The marker stops the O(entries) fold lookup once the entry is found, since
-  // the href stays in the URL after the citation settles.
-  const [citationExpandedFor, setCitationExpandedFor] = useState<string | null>(null);
-  // Back/Forward can restore an earlier activation key, so the marker clears
-  // between activations and a revisit opens the fold again.
-  if (!citationRequest && citationExpandedFor !== null) setCitationExpandedFor(null);
-  const citedEntry =
-    citationRequest &&
-    citationExpandedFor !== citationRequest.key &&
-    citationHistory._tag !== "failed"
-      ? timelineEntries.find(
-          (entry) =>
-            (entry.kind === "message" &&
-              entry.message.role === "assistant" &&
-              entry.message.id === citationRequest.citation.messageId) ||
-            ((entry.kind === "sent-message" || entry.kind === "proposed-plan") &&
-              entry.id === citationRequest.citation.messageId),
-        )
-      : undefined;
-  if (citationRequest && citedEntry) {
-    const citedRunId = (
-      findFoldRunIds ??
-      timelineTurnFoldRunIdsByEntryId(
-        {
-          timelineEntries,
-          latestRun,
-          runningRunId,
-          isWorking,
-          runlessWorkActive,
-          toolCallVisibility,
-          revealedMessageId,
-        },
-        m,
-      )
-    ).get(citedEntry.id);
-    setCitationExpandedFor(citationRequest.key);
-    if (citedRunId) {
-      setExpandedRunIds((previous) =>
-        previous.has(citedRunId) ? previous : new Set(previous).add(citedRunId),
-      );
-    }
-    const citedAttempt = citedEntry.attempt;
-    if (citedAttempt?.status === "superseded") {
-      setExpandedAttemptIds((previous) =>
-        previous.has(citedAttempt.id) ? previous : new Set(previous).add(citedAttempt.id),
-      );
-    }
-  }
-  const visibleExpandedRunIds =
-    !activeFindRunId || paintedExpandedRunIds.has(activeFindRunId)
-      ? paintedExpandedRunIds
-      : new Set(paintedExpandedRunIds).add(activeFindRunId);
-
-  const activeFindAttemptId = activeFindMatch
-    ? timelineEntries.find((entry) => entry.id === activeFindMatch.entryId)?.attempt?.id
-    : undefined;
-  const [expandedFindAttemptId, setExpandedFindAttemptId] = useState<RunAttemptId | undefined>();
-  if (expandedFindAttemptId !== activeFindAttemptId) {
-    setExpandedFindAttemptId(activeFindAttemptId);
-    if (activeFindAttemptId) {
-      setExpandedAttemptIds((previous) =>
-        previous.has(activeFindAttemptId) ? previous : new Set(previous).add(activeFindAttemptId),
-      );
-    }
-  }
-  const visibleExpandedAttemptIds =
-    activeFindAttemptId && !paintedExpandedAttemptIds.has(activeFindAttemptId)
-      ? new Set(paintedExpandedAttemptIds).add(activeFindAttemptId)
-      : paintedExpandedAttemptIds;
-
-  const isVisiblePendingApproval = (approval: PendingApproval) =>
-    !heldApprovalRequestIds?.has(approval.requestId);
-  const pendingApprovalRequestIds = new Set(
-    pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
-  );
-  const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
+  const rawRows = useMemo(() => {
+    const previous = rowsProjectionRef.current;
+    const projection = deriveMessagesTimelineRowsWithState(
+      {
+        timelineEntries,
+        latestTurn,
+        runningTurnId,
+        expandedTurnIds: paintedExpandedTurnIds,
+        expandedWorkGroupIds: paintedExpandedWorkGroupIds,
+        isWorking,
+        activeTurnStartedAt,
+        turnDiffSummaries,
+        supportsConversationRollback,
+        liveAgentTaskIds,
+        worktreeSetup,
+        queuedMessages,
+      },
+      previous?.threadKey === listIdentityKey && previous.workspaceRoot === workspaceRoot
+        ? previous.projection
+        : null,
+    );
+    rowsProjectionRef.current = { threadKey: listIdentityKey, workspaceRoot, projection };
+    return projection.rows;
+  }, [
+    rowsProjectionRef,
+    listIdentityKey,
+    workspaceRoot,
     timelineEntries,
-    pendingApprovalRequestIds,
-    latestRun,
-    runningRunId,
-    expandedRunIds: visibleExpandedRunIds,
-    subagentRequests,
-    expandedAttemptIds: visibleExpandedAttemptIds,
-    expandedWorkGroupIds: paintedExpandedWorkGroupIds,
+    latestTurn,
+    runningTurnId,
+    paintedExpandedTurnIds,
+    paintedExpandedWorkGroupIds,
     isWorking,
-    runlessWorkActive,
     activeTurnStartedAt,
     turnDiffSummaries,
     supportsConversationRollback,
-    threadStartCheckpointAvailable,
-    historyGaps: historyControls?.gaps?.length ? historyControls.gaps : undefined,
-    availableRevertTurnCounts,
+    liveAgentTaskIds,
     worktreeSetup,
-    toolCallVisibility,
-    revealedMessageId,
-  });
-  const rows = useStableRows(rawRows, listIdentityKey);
-  // A long turn can page its user message out; that thread opens at the end like any other.
-  const anchorLastUserMessage =
-    openAtLastUserMessage &&
-    rememberedPosition?.atEnd !== false &&
-    lastUserMessageRowIndex(rows) >= 0;
-  const opensAwayFromEnd = rememberedPosition?.atEnd === false || anchorLastUserMessage;
-  // A shrinking bottom inset is a layout settle: it can reveal an earlier row whose measured
-  // height the animated follow only chases, so the end follows instantly until new rows land.
-  const [insetShrink, setInsetShrink] = useState({
-    inset: contentInsetEndAdjustment,
-    rows: null as ReadonlyArray<MessagesTimelineRow> | null,
-  });
-  if (insetShrink.inset !== contentInsetEndAdjustment) {
-    setInsetShrink({
-      inset: contentInsetEndAdjustment,
-      rows: contentInsetEndAdjustment < insetShrink.inset ? rows : insetShrink.rows,
-    });
-  }
-  const insetSettling = insetShrink.rows === rows;
-  const readAloudSettings = useClientSettings((settings) => settings.readAloud);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lends the read-aloud player a way back to a reply that virtualization unmounted.
-  useEffect(
-    () =>
-      setReadAloudRevealer((id) => {
-        const index = rows.findIndex(
-          (row) => row.kind === "message" && `${routeThreadKey}:${row.message.id}` === id,
-        );
-        if (index === -1) return false;
-        void listRef.current?.scrollToIndex({
-          index,
-          animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-          viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-        });
-        return true;
-      }),
-    [rows, routeThreadKey, listRef],
-  );
-  // Read aloud reads only finished replies, as the reply's own button does.
-  const readableText = (messageId: string) => {
-    const row = rows.find(
-      (candidate) => candidate.kind === "message" && candidate.message.id === messageId,
-    );
-    return row?.kind === "message" &&
-      row.message.role === "assistant" &&
-      !row.message.streaming &&
-      row.message.text.trim()
-      ? row.message.text
-      : null;
-  };
-  const readFromHere =
-    readAloudSettings.provider === "off"
-      ? undefined
-      : {
-          canRead: (messageId: string) => readableText(messageId) !== null,
-          read: (messageId: string, node: Node, offset: number) => {
-            const markdown = readableText(messageId);
-            if (markdown === null) return;
-            const id = `${routeThreadKey}:${messageId}`;
-            const from = readAloudSourceAt(id, markdown, node, offset);
-            void (
-              from === null
-                ? readAloudController.start(id, markdown, readAloudSettings)
-                : readAloudController.start(id, markdown, readAloudSettings, from, true)
-            ).then(() => toastReadAloudError(id, gt`Could not read aloud`));
-          },
-        };
-  const matchedApprovalRequestIds = new Set<string>();
-  for (const row of pendingApprovalRequestIds.size > 0 ? rows : []) {
-    const entries =
-      row.kind === "work" ? row.groupedEntries : row.kind === "work-live" ? [row.entry] : [];
-    for (const entry of entries) {
-      const item = entry.projectedItem?.item;
-      if (item?.type === "approval_request") matchedApprovalRequestIds.add(item.requestId);
-    }
-  }
-  const unmatchedPendingApprovals = pendingApprovals.filter(
-    (approval) =>
-      isVisiblePendingApproval(approval) && !matchedApprovalRequestIds.has(approval.requestId),
-  );
-  // Run status/timestamps change per stream event; keep them out of shared row context.
-  const runs = useStableHandoffRuns(runsProp);
-  const minimapItems = deriveTimelineMinimapItems(rows);
-  const minimapRowIndices = minimapItems.map((item) => item.rowIndex);
-  const restoreRowIndex = restoringThreadPosition
-    ? (resolveTimelineOpeningTarget(rows, rememberedPosition, anchorLastUserMessage)?.index ?? -1)
-    : -1;
-  const restoringAlwaysRender =
-    restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined;
-  const empty =
-    rows.length === 0 &&
-    unmatchedPendingApprovals.length === 0 &&
-    !isWorking &&
-    parentThreadLink === null &&
-    historyControls === undefined &&
-    footer === null;
-  const [listOpening, setListOpening] = useState<TimelineListOpening>(() =>
-    nextListOpening({ mounted: false }, !empty, listIdentityKey),
-  );
-  // A fresh LegendList hides its rows until it measures them. Keep the measured
-  // viewport across a cold switch, with no rows from the previous thread.
-  const loading = empty && syncing && hideEmptyPlaceholder;
-  const showsEmptyState = empty && !(loading && listOpening.mounted);
-  const nextOpening = nextListOpening(listOpening, !showsEmptyState, listIdentityKey);
-  if (nextOpening !== listOpening) setListOpening(nextOpening);
-  const listOpenedOn = nextOpening.mounted ? nextOpening.identity : null;
-  const viewportRef = useRef<TimelineViewport | null>(null);
-  // The list can attach twice on a cold open; a restore holding the first viewport would
-  // release follow where nothing listens.
-  const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
-  const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
-  const restoreReady = restoringThreadPosition && rows.length > 0;
-  const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
-  const [heldOpeningTarget, setHeldOpeningTarget] = useState<{
-    readonly identity: string;
-    readonly target: TimelineRowTarget;
-  } | null>(null);
-  // Another thread, a sent message or a citation jump owns the position from then on.
-  if (
-    heldOpeningTarget &&
-    (heldOpeningTarget.identity !== listIdentityKey ||
-      anchorMessageId !== null ||
-      citationRequest !== null)
-  ) {
-    setHeldOpeningTarget(null);
-  }
-  // Z: syncs LegendList's scroll position with which thread it shows. The list
-  // is not keyed per thread and reports no "new data" event, and the restore
-  // must land before paint, after LegendList's own layout effects applied the
-  // new data. A citation request that arrives mid-restore takes over.
-  const { findOpenAtOpening } = identityChanged ? { findOpenAtOpening: findOpen } : listState;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores LegendList's scroll position for the shown thread before paint, after the list's own layout
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    const viewport = attachedViewport;
-    if (!restoreReady || !list || !viewport) return;
-    return startTimelinePositionRestore({
-      list,
-      viewport,
-      listIdentityKey,
-      listOpenedOn,
-      rememberedPosition,
-      anchorLastUserMessage,
-      citationPending: citationRequest !== null,
-      releaseForFind: findOpenAtOpening,
-      onLeftEnd: reportLeftEnd,
-      onAnchored: (target) => setHeldOpeningTarget({ identity: listIdentityKey, target }),
-      onAligned: () => setAlignedThreadKey(listIdentityKey),
-      onPositioned: setPositionedThreadKey,
-    });
-  }, [
-    anchorLastUserMessage,
-    attachedViewport,
-    citationRequest,
-    findOpenAtOpening,
-    listIdentityKey,
-    listOpenedOn,
-    listRef,
-    rememberedPosition,
-    reportLeftEnd,
-    restoreReady,
+    queuedMessages,
   ]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps the opening user message in place as LegendList's rows resize after the restore
+  const rows = useStableRows(rawRows, listIdentityKey);
+  const minimapItems = useMemo(() => deriveTimelineMinimapItems(rows), [rows]);
+  const restoreRowIndex =
+    restoringThreadPosition && rememberedPosition?.atEnd === false
+      ? rows.findIndex((row) => row.id === rememberedPosition.rowId)
+      : -1;
+  const restoringAlwaysRender = useMemo(
+    () =>
+      restoringThreadPosition && restoreRowIndex >= 0 ? { indices: [restoreRowIndex] } : undefined,
+    [restoreRowIndex, restoringThreadPosition],
+  );
   useLayoutEffect(() => {
+    if (!restoringThreadPosition || rows.length === 0) return;
     const list = listRef.current;
-    const viewport = attachedViewport;
-    if (!heldOpeningTarget || heldOpeningTarget.identity !== listIdentityKey || !list || !viewport)
+    if (!list) return;
+    if (citationRequest !== null) {
+      setPositionedThreadKey(listIdentityKey);
       return;
-    return holdTimelineRowTarget({
-      list,
-      viewport,
-      target: heldOpeningTarget.target,
-      onDone: () => setHeldOpeningTarget(null),
+    }
+    let cancelled = false;
+    let settleFrame: number | null = null;
+    const viewport: HTMLElement | null = list.getScrollableNode();
+    const cancelRestoration = () => {
+      if (cancelled) return;
+      cancelled = true;
+      if (settleFrame !== null) cancelAnimationFrame(settleFrame);
+      // Supersede any pending estimated-index scroll before the browser applies the gesture.
+      if (viewport) void list.scrollToOffset({ offset: viewport.scrollTop, animated: false });
+      setPositionedThreadKey(listIdentityKey);
+    };
+    const cancelForNavigation = () => {
+      cancelRestoration();
+      onManualNavigation();
+    };
+    const onScrollKey = (event: globalThis.KeyboardEvent) => {
+      if (
+        ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(event.key) &&
+        !(
+          event.target instanceof Element &&
+          event.target.closest("input, textarea, [contenteditable=true]")
+        )
+      )
+        cancelForNavigation();
+    };
+    viewport?.addEventListener("wheel", cancelForNavigation, { passive: true });
+    viewport?.addEventListener("touchmove", cancelForNavigation, { passive: true });
+    viewport?.addEventListener("pointerdown", cancelForNavigation, { passive: true });
+    viewport?.ownerDocument.addEventListener("keydown", onScrollKey);
+    const position = rememberedPosition;
+    const index = position ? rows.findIndex((row) => row.id === position.rowId) : -1;
+    if (position?.atEnd === false) onManualNavigation();
+    if (cancelPositionRestoreRef) cancelPositionRestoreRef.current = cancelRestoration;
+    const scrolling =
+      position?.atEnd === false
+        ? index >= 0
+          ? list.scrollToIndex({
+              index,
+              animated: false,
+              viewPosition: 0,
+              viewOffset: -position.offsetWithinRow,
+            })
+          : list.scrollToOffset({ offset: position.scrollOffset, animated: false })
+        : list.scrollToEnd({ animated: false });
+    void Promise.resolve(scrolling).then(() => {
+      if (cancelled) return;
+      if (position?.atEnd !== false || index < 0) {
+        setPositionedThreadKey(listIdentityKey);
+        return;
+      }
+      // Index scrolling starts from estimates. Keep the saved row mounted
+      // until its measured position and the DOM agree for two layout frames.
+      let stableFrames = 0;
+      const reconcile = () => {
+        if (cancelled) return;
+        const state = list.getState();
+        const rowIndex = state.indexByKey(position.rowId);
+        const row = rowIndex === undefined ? undefined : state.elementAtIndex(rowIndex);
+        const element = list.getScrollableNode();
+        if (!row || !element) return;
+        const offset = Math.max(
+          0,
+          Math.min(
+            element.scrollTop +
+              row.getBoundingClientRect().top -
+              element.getBoundingClientRect().top +
+              position.offsetWithinRow,
+            element.scrollHeight - element.clientHeight,
+          ),
+        );
+        if (Math.abs(element.scrollTop - offset) > 1) {
+          stableFrames = 0;
+          void list.scrollToOffset({ offset, animated: false }).then(() => {
+            if (!cancelled) settleFrame = requestAnimationFrame(reconcile);
+          });
+          return;
+        }
+        if (++stableFrames >= 2) {
+          setPositionedThreadKey(listIdentityKey);
+        } else {
+          settleFrame = requestAnimationFrame(reconcile);
+        }
+      };
+      settleFrame = requestAnimationFrame(reconcile);
     });
-  }, [attachedViewport, heldOpeningTarget, listIdentityKey, listRef]);
+    return () => {
+      cancelled = true;
+      if (cancelPositionRestoreRef?.current === cancelRestoration) {
+        cancelPositionRestoreRef.current = null;
+      }
+      if (settleFrame !== null) cancelAnimationFrame(settleFrame);
+      viewport?.removeEventListener("wheel", cancelForNavigation);
+      viewport?.removeEventListener("touchmove", cancelForNavigation);
+      viewport?.removeEventListener("pointerdown", cancelForNavigation);
+      viewport?.ownerDocument.removeEventListener("keydown", onScrollKey);
+    };
+  }, [
+    citationRequest,
+    cancelPositionRestoreRef,
+    listIdentityKey,
+    listRef,
+    onManualNavigation,
+    rememberedPosition,
+    restoringThreadPosition,
+    rows,
+  ]);
 
   const [timelineViewportElement, setTimelineViewportElement] = useState<HTMLDivElement | null>(
     null,
@@ -1104,292 +965,188 @@ const ConversationTimeline = memo(function ConversationTimeline({
     alwaysRender: citationAlwaysRender,
   } = useAssistantCitationTarget({
     request: citationRequest,
-    phase: citationRequest
-      ? resolveCitationPhase({
-          history: citationHistory,
-          messageId: citationRequest.citation.messageId,
-          entries: timelineEntries,
-          rows,
-        })
-      : null,
-    viewport: timelineViewportElement,
-    onManualNavigation: navigateTimeline,
-  });
-  const [findListReady, setFindListReady] = useState(false);
-  const handleListLoad = () => {
-    onCitationListLoad();
-    setFindListReady(true);
-  };
-  const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
-  // Every full-screen viewer reports false when it unmounts, so a row that leaves the list
-  // while full screen releases its pin too.
-  const onAppFullscreenChange = (rowId: string, fullscreen: boolean) => {
-    setFullscreenAppRowId((current) => (fullscreen ? rowId : current === rowId ? null : current));
-  };
-  const selectedRowIds = useSelectedTimelineRowIds(timelineViewportElement);
-  const alwaysRenderIndices = [
-    ...(restoringAlwaysRender?.indices ?? []),
-    ...timelineRowSpanIndices(rows, selectedRowIds),
-  ];
-  // Screen readers can only reach headings in the DOM. Keeping the first and
-  // last messages mounted lets heading navigation wrap to either end.
-  const firstMessageRow = rows.find(isMessageRow);
-  const lastMessageRow = rows.findLast(isMessageRow);
-  const alwaysRenderKeys = [
-    ...(firstMessageRow ? [firstMessageRow.id] : []),
-    ...(lastMessageRow && lastMessageRow !== firstMessageRow ? [lastMessageRow.id] : []),
-    ...(citationAlwaysRender?.keys ?? []),
-    ...(fullscreenAppRowId === null ? [] : [fullscreenAppRowId]),
-    ...new Set(
-      [...playingAudioRows].filter(([audio]) => audio.isConnected).map(([, rowId]) => rowId),
-    ),
-  ];
-  const alwaysRender =
-    alwaysRenderIndices.length === 0 && alwaysRenderKeys.length === 0
-      ? undefined
-      : {
-          ...(alwaysRenderIndices.length === 0 ? {} : { indices: alwaysRenderIndices }),
-          ...(alwaysRenderKeys.length === 0 ? {} : { keys: alwaysRenderKeys }),
-        };
-  const [minimapHitStrip, setMinimapHitStrip] = useState({ left: 0, width: 0 });
-  const minimapRef = useRef<ComponentRef<typeof TimelineMinimap>>(null);
-  useImperativeHandle(turnNavigationRef, () => ({
-    step: (direction) => minimapRef.current?.step(direction) ?? false,
-  }));
-  const handleAnchorReady = (info: { anchorIndex: number | undefined }) => {
-    if (anchorMessageId !== null && info.anchorIndex !== undefined) {
-      onAnchorReady(anchorMessageId, info.anchorIndex);
-    }
-  };
-  const handleAnchorSizeChanged = (size: number) => {
-    if (anchorMessageId !== null) {
-      onAnchorSizeChanged(anchorMessageId, size);
-    }
-  };
-  const anchoredEndSpaceConfig = resolveChatListAnchoredEndSpace(
+    entries: timelineEntries,
     rows,
-    anchorMessageId,
-    (row) => (row.kind === "message" && row.message.role === "user" ? row.message.id : null),
-    { anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET },
+    listRef,
+    viewport: timelineViewportElement,
+    historyLoading: citationHistoryLoading,
+    loadEarlier,
+    onExpandTurn: expandCitedTurn,
+    onManualNavigation,
+  });
+  const [minimapHasPersistentGutter, setMinimapHasPersistentGutter] = useState(false);
+  const alwaysRender = citationAlwaysRender ?? restoringAlwaysRender;
+  const [minimapHitStripWidth, setMinimapHitStripWidth] = useState(0);
+  const [minimapCurrentIndex, setMinimapCurrentIndex] = useState<number | null>(null);
+  const handleAnchorReady = useCallback(
+    (info: { anchorIndex: number | undefined }) => {
+      if (anchorMessageId !== null && info.anchorIndex !== undefined) {
+        onAnchorReady(anchorMessageId, info.anchorIndex);
+      }
+    },
+    [anchorMessageId, onAnchorReady],
   );
-  const anchoredEndSpace = anchoredEndSpaceConfig
-    ? {
-        ...anchoredEndSpaceConfig,
-        onReady: handleAnchorReady,
-        onSizeChanged: handleAnchorSizeChanged,
-      }
-    : undefined;
-  const maintainVisibleContentPosition = {
-    data: true,
-    size: true,
-  };
-
-  const refreshMinimap = useStableCallback(() => {
-    const state = listRef.current?.getState?.();
-    if (restoringThreadPosition || state?.data !== rows) return;
-    if (!state || minimapItems.length === 0) {
-      return;
-    }
-
-    const firstBufferedIndex = state.startBuffered;
-    const firstBufferedRow: HTMLElement | undefined =
-      firstBufferedIndex == null ? undefined : state.elementAtIndex(firstBufferedIndex);
-    const firstBufferedTop =
-      firstBufferedIndex == null ? undefined : state.positionAtIndex(firstBufferedIndex);
-    const viewport = listRef.current?.getScrollableNode() ?? undefined;
-    // Cached row positions exclude the header and pending scroll adjustments.
-    const scroll =
-      firstBufferedRow && viewport && firstBufferedTop !== undefined
-        ? firstBufferedTop +
-          viewport.getBoundingClientRect().top -
-          firstBufferedRow.getBoundingClientRect().top
-        : state.scroll;
-    const visibleRange = resolveTimelineMinimapVisibleRange({ ...state, scroll });
-    // Long threads share a strip between items; it is in view if any of them is.
-    const stripsInView = new Map<HTMLSpanElement, boolean>();
-    for (const [index, item] of minimapItems.entries()) {
-      const strip = minimapStripMap.get(item.id);
-      if (!strip) continue;
-      const inView = isTimelineMinimapTurnVisible(
-        item.rowIndex,
-        minimapItems[index + 1]?.rowIndex,
-        visibleRange.start,
-        visibleRange.end,
-      );
-      stripsInView.set(strip, inView || stripsInView.get(strip) === true);
-    }
-    for (const [strip, inView] of stripsInView) {
-      const next = inView ? "true" : "false";
-      // Avoid dirtying style state on every scroll tick for unchanged strips.
-      if (strip.dataset.inView !== next) {
-        strip.dataset.inView = next;
-      }
-    }
-    // Ignore rows ending within the offset minimap navigation leaves above its target, or
-    // Next turn keeps retargeting the same row. 1px absorbs device-pixel scroll rounding.
-    const currentInset = TIMELINE_MINIMAP_TARGET_OFFSET + 1;
-    const currentRange = resolveTimelineMinimapVisibleRange({
-      ...state,
-      scroll: scroll + currentInset,
-      scrollLength: state.scrollLength - currentInset,
-    });
-    const nextCurrentIndex = resolveTimelineMinimapCurrentIndex({
-      visibleStart: currentRange.start,
-      visibleEnd: currentRange.end,
-      rowIndices: minimapRowIndices,
-    });
-    minimapRef.current?.setCurrentIndex(nextCurrentIndex);
-    // The exact bottom, not the follow re-arm zone: Next can still scroll inside that zone.
-    minimapRef.current?.setAtEnd(
-      viewport !== undefined &&
-        viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 1,
+  const anchoredEndSpace = useMemo(() => {
+    const config = resolveChatListAnchoredEndSpace(
+      rows,
+      anchorMessageId,
+      (row) => (row.kind === "message" && row.message.role === "user" ? row.message.id : null),
+      { anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET },
     );
-  });
+    return config ? { ...config, onReady: handleAnchorReady } : undefined;
+  }, [anchorMessageId, handleAnchorReady, rows]);
+  const timelineListFooter = useMemo(
+    () => <TimelineListFooter composerInset={anchoredEndSpace ? 0 : contentInsetEndAdjustment} />,
+    [anchoredEndSpace, contentInsetEndAdjustment],
+  );
 
-  const minimapRefreshFrameRef = useRef<number | null>(null);
-  const scheduleMinimapRefresh = useStableCallback(() => {
-    if (minimapRefreshFrameRef.current !== null) return;
-    // LegendList recycles row containers before React commits their positions.
-    minimapRefreshFrameRef.current = requestAnimationFrame(() => {
-      minimapRefreshFrameRef.current = null;
-      refreshMinimap();
+  const measureContentOverflow = useCallback(
+    () =>
+      timelineContentOverflowsViewport(listRef.current?.getState?.(), {
+        composerInset: contentInsetEndAdjustment,
+        anchorOffset: CHAT_TIMELINE_ANCHOR_OFFSET,
+      }),
+    [contentInsetEndAdjustment, listRef],
+  );
+  // LegendList lays rows out from layout effects, so a read on the next frame
+  // sees the settled positions. One frame is shared across bursts of size
+  // changes.
+  const contentOverflowFrameRef = useRef<number | null>(null);
+  const cancelContentOverflowFrame = useCallback(() => {
+    if (contentOverflowFrameRef.current !== null) {
+      cancelAnimationFrame(contentOverflowFrameRef.current);
+      contentOverflowFrameRef.current = null;
+    }
+  }, []);
+  const reportContentOverflow = useCallback(() => {
+    if (!onContentOverflowChange || contentOverflowFrameRef.current !== null) return;
+    contentOverflowFrameRef.current = requestAnimationFrame(() => {
+      contentOverflowFrameRef.current = null;
+      onContentOverflowChange(measureContentOverflow());
     });
-  });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the minimap skips refreshes until the restore commits, and the restore can land without a scroll event
+  }, [measureContentOverflow, onContentOverflowChange]);
+  useEffect(() => cancelContentOverflowFrame, [cancelContentOverflowFrame]);
+  // The list's own layout effects have already run here, so estimated row
+  // positions are in place. Reporting before the first paint lets a thread
+  // open in its final composer layout instead of correcting it a frame later.
+  // A frame scheduled with the previous inset would overwrite this read, so
+  // it is dropped first.
   useLayoutEffect(() => {
-    if (!restoringThreadPosition) scheduleMinimapRefresh();
-  }, [restoringThreadPosition, scheduleMinimapRefresh]);
+    cancelContentOverflowFrame();
+    onContentOverflowChange?.(measureContentOverflow());
+  }, [cancelContentOverflowFrame, measureContentOverflow, onContentOverflowChange, rows.length]);
 
-  // The measurement the last remember wrote, so a follow release can rewrite
-  // it without reading render state from a listener.
-  const lastRememberedRef = useRef<{
-    readonly data: unknown;
-    readonly threadKey: string;
-    readonly position: Parameters<typeof rememberTimelinePosition>[1];
-  } | null>(null);
-  const rememberPosition = (followingEnd: boolean) => {
+  const handleScroll = useCallback(() => {
     const state = listRef.current?.getState?.();
     if (restoringThreadPosition || state?.data !== rows) return;
     const isAtEnd = resolveTimelineIsAtEnd(state);
-    const position = state.data.length ? resolveWorkGroupScrollAnchor(state) : undefined;
-    if (position && isAtEnd !== undefined) {
+    const position = state?.data?.length ? resolveWorkGroupScrollAnchor(state) : undefined;
+    if (position && state && isAtEnd !== undefined) {
       const index = state.indexByKey(position.rowId);
       const row = index === undefined ? undefined : state.elementAtIndex(index);
       const element = listRef.current?.getScrollableNode();
       if (row && element) {
-        const measured = {
+        rememberTimelinePosition(listIdentityKey, {
           ...position,
+          // DOM geometry includes the header and the virtualizer's layout adjustment.
           offsetWithinRow: element.getBoundingClientRect().top - row.getBoundingClientRect().top,
           scrollOffset: element.scrollTop,
           atEnd: isAtEnd,
           disclosures: {
-            runs: paintedExpandedRunIds,
+            turns: paintedExpandedTurnIds,
             workGroups: paintedExpandedWorkGroupIds,
-            attempts: paintedExpandedAttemptIds,
+            spawnEntries: paintedExpandedSpawnEntryIds,
+            reasoningMessages: paintedExpandedReasoningMessageIds,
             workGroupState: workGroupViewState,
           },
-        };
-        lastRememberedRef.current = { data: rows, threadKey: listIdentityKey, position: measured };
-        rememberTimelinePosition(listIdentityKey, measured, followingEnd);
+        });
       }
     }
-    return isAtEnd;
-  };
-  // A follow release without a scroll after it would leave the position
-  // remembered as following.
-  const rememberReleasedPosition = () => {
-    const last = lastRememberedRef.current;
-    if (last && listRef.current?.getState().data === last.data) {
-      rememberTimelinePosition(last.threadKey, last.position, false);
+    if (isAtEnd !== undefined && !citationPositioning) {
+      onIsAtEndChange(isAtEnd);
     }
-  };
+    reportContentOverflow();
+    if (!state || minimapItems.length === 0) {
+      return;
+    }
 
-  const gapSeamsByRow = historyGapSeamsByRow(
-    historyControls?.gaps,
-    rows,
-    timelineRowHistoryEndOrdinal,
-    (row) => (row.kind === "turn-fold" && !row.expanded ? row.runId : undefined),
-  );
-  const historyAutoLoadSuppressed =
-    restoringThreadPosition ||
-    settlingListIdentity !== null ||
-    findActive ||
-    citationPositioning ||
-    anchoredEndSpace !== undefined;
-  const historyAutoLoadRef = useRef<ThreadHistoryAutoLoadState>(
-    INITIAL_THREAD_HISTORY_AUTO_LOAD_STATE,
-  );
-  const autoLoadThreadKeyRef = useRef(listIdentityKey);
-  const autoLoadSettleFrameRef = useRef<number | null>(null);
-  const headerSizeRef = useRef(0);
-  const handleListMetricsChange = useStableCallback((metrics: { readonly headerSize: number }) => {
-    headerSizeRef.current = Number.isFinite(metrics.headerSize) ? metrics.headerSize : 0;
-    scheduleMinimapRefresh();
-  });
-  const cancelAutoLoadSettleFrame = () => {
-    if (autoLoadSettleFrameRef.current !== null) {
-      cancelAnimationFrame(autoLoadSettleFrameRef.current);
-      autoLoadSettleFrameRef.current = null;
-    }
-  };
-  const dispatchHistoryAutoLoad = (type: "scroll" | "intent-up" | "sync" | "layout-settled") => {
-    if (historyControls === undefined && historyAutoLoadRef.current.phase === "idle") return;
-    const listState = listRef.current?.getState?.();
-    const scrollNode = listRef.current?.getScrollableNode();
-    if (!listState || !scrollNode || listState.data !== rows) return;
-    const viewport: ThreadHistoryAutoLoadViewport = {
-      scrollOffset: scrollNode.scrollTop,
-      viewportSize: scrollNode.clientHeight,
-      contentSize: scrollNode.scrollHeight,
-      timestampMs: performance.now(),
-      suppressed: historyAutoLoadSuppressed,
-    };
-    const gaps: ThreadHistoryAutoLoadGap[] = [];
-    if (gapSeamsByRow.size > 0 && historyControls?.onLoadGap) {
-      const headerSize = headerSizeRef.current;
-      for (const [rowId, seams] of gapSeamsByRow) {
-        const rowPosition = rowId === null ? undefined : listState.positionByKey(rowId);
-        const offset =
-          rowId === null
-            ? scrollNode.scrollHeight
-            : rowPosition !== undefined && Number.isFinite(rowPosition)
-              ? headerSize + rowPosition
-              : Number.NaN;
-        for (const seamItemId of seams) {
-          gaps.push({ seamItemId, offset });
-        }
+    const scrollTop = state.scroll ?? 0;
+    const scrollBottom = scrollTop + (state.scrollLength ?? 0);
+
+    const itemBounds = minimapItems.map((item) => ({
+      top: resolveTimelineRowTop(state, item.rowIndex),
+      height: resolveTimelineRowHeight(state, item.rowIndex),
+    }));
+
+    for (const [index, item] of minimapItems.entries()) {
+      const strip = minimapStripMap.get(item.id);
+      const bounds = itemBounds[index];
+      const rowTop = bounds?.top ?? null;
+      const rowHeight = bounds?.height ?? null;
+      const inView =
+        rowTop !== null &&
+        rowTop < scrollBottom &&
+        rowTop + Math.max(1, rowHeight ?? 1) > scrollTop;
+
+      if (strip) {
+        strip.dataset.inView = inView ? "true" : "false";
       }
     }
-    const firstRow = rows[0];
-    const leadingItemId =
-      firstRow === undefined
-        ? null
-        : firstRow.kind === "work" || firstRow.kind === "work-live"
-          ? (firstRow.groupedEntries[0]?.id ?? firstRow.id)
-          : firstRow.id;
-    const boundary: ThreadHistoryAutoLoadBoundary = {
-      hasMoreHistory: historyControls?.hasMoreHistory ?? false,
-      loading: historyControls?.loading ?? false,
-      error: historyControls?.error ?? null,
-      leadingItemId,
-      gaps,
-    };
-    const next = transitionThreadHistoryAutoLoad(historyAutoLoadRef.current, {
-      type,
-      viewport,
-      boundary,
+    const nextCurrentIndex = resolveTimelineMinimapCurrentIndex({
+      scrollTop,
+      scrollBottom,
+      itemBounds,
     });
-    historyAutoLoadRef.current = next.state;
-    if (next.effect?.type === "load" && historyControls) {
-      if (next.effect.target.kind === "top") {
-        historyControls.onLoadEarlier();
-      } else {
-        void historyControls.onLoadGap?.(next.effect.target.seamItemId);
-      }
+    setMinimapCurrentIndex((current) =>
+      current === nextCurrentIndex ? current : nextCurrentIndex,
+    );
+  }, [
+    citationPositioning,
+    paintedExpandedTurnIds,
+    paintedExpandedWorkGroupIds,
+    paintedExpandedSpawnEntryIds,
+    paintedExpandedReasoningMessageIds,
+    workGroupViewState,
+    rows,
+    listIdentityKey,
+    restoringThreadPosition,
+    listRef,
+    minimapItems,
+    minimapStripMap,
+    onIsAtEndChange,
+    reportContentOverflow,
+  ]);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(handleScroll);
+    return () => cancelAnimationFrame(frame);
+  }, [handleScroll, rows.length]);
+
+  useEffect(() => {
+    if (!timelineViewportElement) {
+      return;
     }
-  };
-  const dispatchHistoryAutoLoadStable = useStableCallback(dispatchHistoryAutoLoad);
+
+    const measure = () => {
+      const viewportWidth = timelineViewportElement.getBoundingClientRect().width;
+      const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(viewportWidth);
+      setMinimapHasPersistentGutter((current) =>
+        current === nextHasPersistentGutter ? current : nextHasPersistentGutter,
+      );
+      setMinimapHitStripWidth(resolveTimelineMinimapHitStripWidth(viewportWidth));
+      reportContentOverflow();
+    };
+
+    const frame = requestAnimationFrame(measure);
+
+    const observer = new ResizeObserver(measure);
+    observer.observe(timelineViewportElement);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [timelineViewportElement, rows.length, reportContentOverflow]);
 
   const sharedState = useMemo<TimelineRowSharedState>(
     () => ({
@@ -1466,219 +1223,11 @@ const ConversationTimeline = memo(function ConversationTimeline({
       onRemoveQueuedMessage,
     ],
   );
-  const citationPositioningIdentityRef = useRef<string | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- citation positioning suppresses onIsAtEndChange during scroll, and settling emits no further scroll event
-  useLayoutEffect(() => {
-    if (citationPositioning) {
-      citationPositioningIdentityRef.current = listIdentityKey;
-      return;
-    }
-    const settledSameThread = citationPositioningIdentityRef.current === listIdentityKey;
-    citationPositioningIdentityRef.current = null;
-    if (settledSameThread) handleScrollStable();
-  }, [citationPositioning, handleScrollStable, listIdentityKey]);
-
-  const measureTimelineGutter = (viewportElement: HTMLElement) => {
-    const lane = viewportElement.querySelector<HTMLElement>("[data-timeline-root]");
-    // ChatCanvas can shift the lane off center, so measure the gutter the minimap sits in.
-    const sideGutter = lane
-      ? lane.getBoundingClientRect().left - viewportElement.getBoundingClientRect().left
-      : 0;
-    const nextHasPersistentGutter = resolveTimelineMinimapHasPersistentGutter(sideGutter);
-    setMinimapHasPersistentGutter((current) =>
-      current === nextHasPersistentGutter ? current : nextHasPersistentGutter,
-    );
-    const nextHitStrip = resolveTimelineMinimapHitStrip(sideGutter);
-    setMinimapHitStrip((current) =>
-      current.left === nextHitStrip.left && current.width === nextHitStrip.width
-        ? current
-        : nextHitStrip,
-    );
-  };
-  // Rows added, removed or rewrapped (chat width) change the content size,
-  // which moves the scroll position, the overflow, and the content lane width.
-  const handleContentSizeChanged = useStableCallback((laidOutData: unknown) => {
-    // The first laid-out content of a newly shown thread ends its settling; a
-    // frame the previous thread scheduled laid out the previous thread's rows.
-    if (laidOutData === rows) {
-      setSettlingListIdentity((current) => (current === listIdentityKey ? null : current));
-      if (historyAutoLoadRef.current.phase === "settling") {
-        cancelAutoLoadSettleFrame();
-        dispatchHistoryAutoLoad("layout-settled");
-      }
-    }
-    handleScroll();
-  });
-  const maintainScrollAtEnd =
-    citationPositioning ||
-    (restoringThreadPosition && opensAwayFromEnd) ||
-    anchoredEndSpace ||
-    !liveFollowEnabled ||
-    fullscreenAppRowId !== null
-      ? false
-      : isWorking &&
-          !syncing &&
-          !prefersReducedMotion &&
-          settlingListIdentity === null &&
-          !insetSettling
-        ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
-        : TIMELINE_MAINTAIN_SCROLL_AT_END;
-  // Legend animates every end pin of an animated list and queues resize pins behind a running
-  // smooth scroll, so narrowing the timeline or shrinking its height pushes the live end away.
-  // The scroll observer fires before Legend's item ResizeObserver, so also pin after rewrapped
-  // rows finish measuring in the same frame before paint.
-  const listViewportSizeRef = useRef<{ readonly width: number; readonly height: number } | null>(
-    null,
-  );
-  const laneWidthRef = useRef<number | null>(null);
-  const layoutResizedRef = useRef(false);
-  const layoutResizeResetFrameRef = useRef<number | null>(null);
-  const pendingResizePinRef = useRef(false);
-  const markLayoutResized = () => {
-    layoutResizedRef.current = true;
-    if (layoutResizeResetFrameRef.current !== null) {
-      cancelAnimationFrame(layoutResizeResetFrameRef.current);
-    }
-    layoutResizeResetFrameRef.current = requestAnimationFrame(() => {
-      layoutResizeResetFrameRef.current = null;
-      layoutResizedRef.current = false;
-    });
-  };
-  const pinEndOnResize = useStableCallback((previousHeight?: number) => {
-    if (maintainScrollAtEnd !== TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH) return;
-    const list = listRef.current;
-    if (!list) return;
-    const state = list.getState();
-    // Scroll requests clear isFollowingEnd while settling, so also honor the pre-resize end band.
-    if (
-      !state.isFollowingEnd &&
-      !resolveTimelineIsAtEnd({ ...state, scrollLength: previousHeight ?? state.scrollLength })
-    ) {
-      return;
-    }
-    if (pendingResizePinRef.current) return;
-    pendingResizePinRef.current = true;
-    queueMicrotask(() => {
-      pendingResizePinRef.current = false;
-      if (listRef.current !== list) return;
-      flushSync(() => void list.scrollToEnd({ animated: false }));
-    });
-  });
-  const pinEndOnViewportResize = useStableCallback(
-    (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
-      const { width, height } = event.nativeEvent.layout;
-      const previous = listViewportSizeRef.current;
-      listViewportSizeRef.current = { width, height };
-      if (previous === null || (previous.width === width && previous.height === height)) return;
-      markLayoutResized();
-      pinEndOnResize(previous.height);
-    },
-  );
-  const handleItemSizeChanged = useStableCallback(() => {
-    scheduleMinimapRefresh();
-    if (layoutResizedRef.current) pinEndOnResize();
-  });
-  // The content lane only moves or changes width with the viewport, the chat
-  // width setting or the canvas insets (which resize its row frame), never with
-  // streamed content; measuring per content frame would force a layout on every chunk.
-  const measuredLaneWidthRef = useRef<string | null>(null);
-  const observeLaneWidth = (lane: HTMLDivElement | null) => {
-    const frame = lane?.parentElement;
-    if (!lane || !frame) return;
-    return observeResize([frame, lane], () => {
-      const laneWidth = lane.clientWidth;
-      if (laneWidth > 0) {
-        const previousLaneWidth = laneWidthRef.current;
-        laneWidthRef.current = laneWidth;
-        if (previousLaneWidth !== null && previousLaneWidth !== laneWidth) {
-          markLayoutResized();
-        }
-      }
-      const widths = `${frame.clientWidth}:${laneWidth}`;
-      if (widths === measuredLaneWidthRef.current) return;
-      measuredLaneWidthRef.current = widths;
-      const viewportElement = lane.closest<HTMLElement>("[data-assistant-citation-viewport]");
-      if (viewportElement) measureTimelineGutter(viewportElement);
-    });
-  };
-  const attachTimelineViewportElement = (viewportElement: HTMLDivElement | null) => {
-    setTimelineViewportElement(viewportElement);
-    if (!viewportElement) return;
-    const stopObserving = observeResize(viewportElement, () => {
-      measureTimelineGutter(viewportElement);
-      scheduleMinimapRefresh();
-    });
-    return () => {
-      stopObserving();
-      setTimelineViewportElement(null);
-    };
-  };
-
-  // Built from props after the last hook so the compiler can memoize the row context; a map
-  // made before a hook would rebuild it, and re-render every row, on each streamed update.
-  const pendingApprovalsByRequestId = new Map(
-    pendingApprovals
-      .filter(isVisiblePendingApproval)
-      .map((approval) => [approval.requestId, approval]),
-  );
-  const sharedState: TimelineRowSharedState = {
-    pendingApprovals: pendingApprovalsByRequestId,
-    respondingRequestIds,
-    canOperateThread,
-    onRespondToApproval,
-    citationRequest: readyCitationRequest,
-    onReplyToResponse,
-    listRef,
-    timestampFormat,
-    routeThreadKey,
-    threadRef: citationThreadRef,
-    markdownCwd,
-    resolvedTheme,
-    workspaceRoot,
-    windowsHost,
-    skills,
-    runs,
-    activeThreadEnvironmentId,
-    onRevertToTurnCount,
-    onRunShellCommand,
-    findActive,
-    onImageExpand,
-    onFileOpen,
-    onUseArtifactTemplate,
-    onSendAppMessage,
-    onAppFullscreenChange,
-    onFileDownload,
-    openPullRequest,
-    onOpenToolDiff,
-    onOpenThread,
-    subagentRequests,
-    renderHtmlRender,
-    turnItemSource,
-    workflowOpening,
-    onForkFromRun,
-    onToggleTurnFold,
-    onToggleAttemptFold,
-    onToggleWorkGroup,
-    onToggleWorkEntry: (anchorKey) => preserveDisclosurePosition(anchorKey, true),
-    onCancelWorktreeSetup: onCancelWorktreeSetup ?? null,
-    retryableWorkspacePreparationRunIds,
-    onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,
-    onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
-    onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
-    workGroupViewState,
-  };
-  const compactionAwaitingRow =
-    isCompacting &&
-    !rows.some(
-      (row) =>
-        (row.kind === "context-compaction" && row.active) ||
-        (row.kind === "working" && row.compacting),
-    );
   const backgroundWorktreeSetup =
     worktreeSetup !== null &&
     worktreeSetup.phase === "running" &&
     worktreeSetupAgentStarted(worktreeSetup) &&
-    latestRun?.startedAt != null
+    latestTurn?.startedAt != null
       ? worktreeSetup
       : null;
   const activityState = useMemo<TimelineRowActivityState>(
@@ -1714,285 +1263,24 @@ const ConversationTimeline = memo(function ConversationTimeline({
       runningTurnId,
     ],
   );
-  const listHeaderLeadingContent =
-    parentThreadLink === null ? (
-      topFadeEnabled ? (
-        TIMELINE_LIST_FADE_HEADER
-      ) : (
-        TIMELINE_LIST_HEADER
-      )
-    ) : (
-      <div className="messages-timeline-row-frame">
-        <div className="chat-content-lane pt-1 sm:pt-2">
-          <TimelineSystemDivider
-            label={
-              parentThreadLink.relation?.label ??
-              (parentThreadLink.sideChat
-                ? gt({
-                    context: "divider label; the parent thread title follows as a link",
-                  })`Context from`
-                : gt({
-                    context: "divider label; the parent thread title follows as a link",
-                  })`Subagent of`)
-            }
-            detail={
-              parentThreadLink.environmentLabel === undefined
-                ? parentThreadLink.title
-                : gt`${{ title: parentThreadLink.title }} on ${{ environment: parentThreadLink.environmentLabel }}`
-            }
-            icon={parentThreadLink.sideChat ? MessagesSquareIcon : BotIcon}
-            {...(parentThreadLink.open === undefined
-              ? {}
-              : {
-                  actionLabel: parentThreadLink.relation?.actionLabel ?? gt`Open parent thread`,
-                  onAction: parentThreadLink.open,
-                })}
-          />
-        </div>
+
+  // Stable renderItem — no closure deps. Row components read shared state
+  // from TimelineRowCtx, which propagates through LegendList's memo.
+  const renderItem = useCallback(
+    ({ item }: { item: MessagesTimelineRow }) => (
+      <div className="mx-auto w-full min-w-0 max-w-3xl overflow-x-clip" data-timeline-root="true">
+        <TimelineRowContent row={item} />
       </div>
-    );
-  const listHeader = (
-    <>
-      {parentThreadLink === null ? listHeaderLeadingContent : null}
-      {historyControls ? (
-        <TimelineHistoryControl key={listIdentityKey} {...historyControls} />
-      ) : null}
-      {parentThreadLink !== null ? listHeaderLeadingContent : null}
-    </>
+    ),
+    [],
   );
 
-  const registerTimeline = canvas?.registerTimeline;
-  const shouldPreserveReadingPosition = useStableCallback(
-    () =>
-      !liveFollowEnabled &&
-      !anchoredEndSpace &&
-      !findActive &&
-      !citationPositioning &&
-      !restoringThreadPosition,
-  );
-  // Stable so the list attaches once per mount, not on every render.
-  const setTimelineList = useStableCallback((list: LegendListRef | null) => {
-    listRef.current = list;
-    const scrollNode: HTMLElement | null = list?.getScrollableNode() ?? null;
-    registerTimeline?.(scrollNode);
-    const viewport = scrollNode
-      ? attachTimelineViewport(scrollNode, (frame) => {
-          const rowId = frame.closest<HTMLElement>("[data-timeline-row-id]")?.dataset.timelineRowId;
-          if (rowId && list) {
-            list.cancelScroll();
-            list.anchorVisibleContent({ key: rowId });
-          }
-        })
-      : null;
-    viewportRef.current = viewport;
-    setAttachedViewport(viewport);
-    const stopPreservingReadingPosition = scrollNode
-      ? preserveReadingPosition(scrollNode, shouldPreserveReadingPosition)
-      : undefined;
-    const stopListeningToViewportNavigation = viewport?.subscribe((navigation) => {
-      if (
-        (navigation.source === "wheel" || navigation.source === "key") &&
-        navigation.direction === "up" &&
-        scrollNode &&
-        scrollNode.scrollTop <= 1
-      ) {
-        dispatchHistoryAutoLoadStable("intent-up");
-      }
-    });
-    const detachViewport = viewport ? onViewportAttach?.(viewport) : undefined;
-    const stopRememberingRelease = viewport?.onFollowReleased(rememberReleasedPosition);
-    let contentSizeFrame: number | null = null;
-    // LegendList lays rows out from layout effects; the next frame sees them settled.
-    let scheduledData: unknown = null;
-    const scheduleContentSizeChanged = () => {
-      if (!list) return;
-      const laidOutData = list.getState().data;
-      if (contentSizeFrame !== null) {
-        if (scheduledData === laidOutData) return;
-        cancelAnimationFrame(contentSizeFrame);
-      }
-      scheduledData = laidOutData;
-      contentSizeFrame = requestAnimationFrame(() => {
-        contentSizeFrame = null;
-        handleContentSizeChanged(laidOutData);
-      });
-    };
-    const stopListeningToContentSize = list
-      ?.getState()
-      .listen("totalSize", () => scheduleContentSizeChanged());
-    const stopListeningToHeaderSize = list?.getState().listen("headerSize", (size) => {
-      headerSizeRef.current = Number.isFinite(size) ? size : 0;
-    });
-    scheduleContentSizeChanged();
-    return () => {
-      stopListeningToContentSize?.();
-      stopListeningToHeaderSize?.();
-      stopListeningToViewportNavigation?.();
-      stopPreservingReadingPosition?.();
-      stopRememberingRelease?.();
-      cancelAutoLoadSettleFrame();
-      headerSizeRef.current = 0;
-      if (contentSizeFrame !== null) cancelAnimationFrame(contentSizeFrame);
-      detachViewport?.();
-      viewport?.dispose();
-      if (viewportRef.current === viewport) viewportRef.current = null;
-      setAttachedViewport((current) => (current === viewport ? null : current));
-      if (minimapRefreshFrameRef.current !== null) {
-        cancelAnimationFrame(minimapRefreshFrameRef.current);
-        minimapRefreshFrameRef.current = null;
-      }
-      if (layoutResizeResetFrameRef.current !== null) {
-        cancelAnimationFrame(layoutResizeResetFrameRef.current);
-        layoutResizeResetFrameRef.current = null;
-      }
-      listViewportSizeRef.current = null;
-      laneWidthRef.current = null;
-      layoutResizedRef.current = false;
-      listRef.current = null;
-      registerTimeline?.(null);
-    };
-  });
-
-  useThreadFindPositionReader({
-    threadKey: listIdentityKey,
-    navigate: navigateTimeline,
-    timelineViewportElement,
-    findFoldRunIds,
-    timelineEntries,
-    latestRun,
-    runningRunId,
-    isWorking,
-    runlessWorkActive,
-    toolCallVisibility,
-    rows,
-    contentInsetEndAdjustment,
-  });
-
-  const activeFindDeferredTurnKey =
-    activeFindMatch === null
-      ? null
-      : timelineEntries
-          .flatMap((entry) => {
-            if (entry.kind !== "work") return [];
-            const deferredWork = entry.entry.projectedItem?.item.deferredWork;
-            if (deferredWork?.deferredTurn !== true) return [];
-            if (activeFindMatch.runId !== null && entry.entry.runId !== activeFindMatch.runId) {
-              return [];
-            }
-            return [deferredWork.cursor];
-          })
-          .join("\n") || null;
-
-  useThreadFindNavigation({
-    // Find reveals its match only after the opening restore settles; both
-    // scroll the list directly, so the restore would otherwise pull it back.
-    listReady: findListReady && !restoringThreadPosition,
-    historyControls,
-    deferredTurnKey: activeFindDeferredTurnKey,
-    entries: timelineEntries,
-    container: timelineViewportElement,
-    query: normalizedFindQuery,
-    match: activeFindMatch,
-    navigationId: findNavigationId,
-    rowIndex: activeFindMatch ? rows.findIndex((row) => row.id === activeFindMatch.entryId) : -1,
-    listRef,
-    contentInsetEndAdjustment,
-  });
-
-  // LegendList moves rows one commit late; per-row providers prevent thread context leaks.
-  const onAudioPlaybackChange = (rowId: string, event: SyntheticEvent) => {
-    const audio = event.target;
-    if (!(audio instanceof HTMLAudioElement)) return;
-    setPlayingAudioRows((current) => {
-      const playing = !audio.paused && !audio.ended;
-      if (playing === current.has(audio)) return current;
-      const next = new Map(current);
-      if (playing) next.set(audio, rowId);
-      else next.delete(audio);
-      return next;
-    });
-  };
-  const onAudioUnmount = useStableCallback((audio: HTMLAudioElement) => {
-    setPlayingAudioRows((current) => {
-      if (!current.has(audio)) return current;
-      const next = new Map(current);
-      next.delete(audio);
-      return next;
-    });
-  });
-  const gapRowsKey = gapSeamsByRow.size === 0 ? "" : JSON.stringify([...gapSeamsByRow]);
-  const onLoadGap = historyControls?.onLoadGap;
-  const gapControls = (rowId: string | null) =>
-    onLoadGap
-      ? gapSeamsByRow
-          .get(rowId)
-          ?.map((seam) => (
-            <TimelineHistoryGap
-              key={seam}
-              loading={historyLoading}
-              onLoad={() => onLoadGap(seam)}
-            />
-          ))
-      : null;
-  const renderItem = ({ item }: { item: MessagesTimelineRow }) => (
-    <TimelineRowCtx value={sharedState}>
-      {gapControls(item.id)}
-      <div
-        className="messages-timeline-row-frame"
-        onPlayCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onPauseCapture={(event) => onAudioPlaybackChange(item.id, event)}
-        onEndedCapture={(event) => onAudioPlaybackChange(item.id, event)}
-      >
-        <div
-          ref={observeLaneWidth}
-          // An HTML preview can run wider than this lane, which stays the chat column's width.
-          className={cn("chat-content-lane", item.kind !== "html-render" && "overflow-x-clip")}
-          data-timeline-root="true"
-        >
-          <AudioPreviewUnmountContext value={onAudioUnmount}>
-            <TimelineRowContent row={item} />
-          </AudioPreviewUnmountContext>
-        </div>
-      </div>
-    </TimelineRowCtx>
-  );
-  const listExtraData = {
-    identity: listIdentityKey,
-    rowCount: rows.length,
-    sharedState,
-    gapRowsKey,
-    gapLoading: gapSeamsByRow.size > 0 && historyLoading,
-  };
-  const timelineListFooter = (
-    <TimelineListFooter
-      composerInset={anchoredEndSpace ? 0 : contentInsetEndAdjustment}
-      onGrow={onFooterGrow}
-      status={footerStatus}
-    >
-      {gapControls(null)}
-      {footer}
-      {unmatchedPendingApprovals.length > 0 ? (
-        <TimelineRowCtx value={sharedState}>
-          <div className="messages-timeline-row-frame">
-            <div className="chat-content-lane overflow-x-clip" data-timeline-root="true">
-              <WorkLogBlock>
-                {unmatchedPendingApprovals.map((approval) => (
-                  <TimelinePendingApprovalRow key={approval.requestId} approval={approval} />
-                ))}
-              </WorkLogBlock>
-            </div>
-          </div>
-        </TimelineRowCtx>
-      ) : null}
-    </TimelineListFooter>
-  );
-
-  const forwardMinimapWheel = (event: WheelEvent) => {
-    const scrollNode = listRef.current?.getScrollableNode();
-    if (scrollNode) forwardWheelToTimeline(event, scrollNode);
-  };
-
-  if (showsEmptyState) {
+  if (rows.length === 0 && !isWorking) {
+    if (hideEmptyPlaceholder) {
+      // Occupy the pane with the theme surface so a thread switch cannot
+      // punch a hole through to the window chrome (white in light mode).
+      return <div className="h-full min-h-0 bg-background" data-timeline-loading="true" />;
+    }
     return (
       <div className="flex h-full items-center justify-center">
         <div className="flex flex-col items-center gap-2 text-center">
@@ -2008,297 +1296,430 @@ const ConversationTimeline = memo(function ConversationTimeline({
   }
 
   return (
-    <TooltipProvider>
-      {activityAnnouncer}
-      <MarkdownFindContext value={findActive}>
-        <TimelineRowActivityCtx value={activityState}>
-          <TooltipScrollDismissArea
-            ref={attachTimelineViewportElement}
-            className="relative h-full min-h-0"
-            data-assistant-citation-viewport="true"
-            data-thread-find-key={listIdentityKey}
-            data-timeline-loading={loading ? "true" : undefined}
-            // Scopes the find ::highlight rules in index.css to a timeline that is searching.
-            data-thread-find-highlights={findActive ? "" : undefined}
-          >
-            {(onCiteAssistantText || onAskAssistantTextInSideChat || readFromHere) &&
-            citationThreadRef ? (
-              <AssistantSelectionToolbar
-                isWorking={isWorking}
-                viewport={timelineViewportElement}
-                threadRef={citationThreadRef}
-                {...(onCiteAssistantText ? { onCite: onCiteAssistantText } : {})}
-                {...(getShortcutContext ? { getShortcutContext } : {})}
-                {...(onAskAssistantTextInSideChat
-                  ? { onAskInSideChat: onAskAssistantTextInSideChat }
-                  : {})}
-                {...(readFromHere ? { readFromHere } : {})}
-              />
-            ) : null}
-            <LegendList<MessagesTimelineRow>
-              ref={setTimelineList}
-              data={rows}
-              extraData={listExtraData}
-              keyExtractor={keyExtractor}
-              getItemType={getItemType}
-              renderItem={renderItem}
-              estimatedItemSize={90}
-              initialScrollAtEnd={!findActive && citationRequest === null && !opensAwayFromEnd}
-              // Legend needs a data refresh to mount new pins without a scroll event.
-              dataVersion={`${readyCitationRequest?.key ?? listIdentityKey}:${alwaysRenderKeys.join(",")}`}
-              {...(alwaysRender ? { alwaysRender } : {})}
-              onLoad={handleListLoad}
-              {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
-              contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
-              maintainScrollAtEnd={maintainScrollAtEnd}
-              onLayout={pinEndOnViewportResize}
-              // A restore owns the scroll position until it lands. Anchoring would
-              // move it for the previous thread's header as the list swaps threads.
-              maintainVisibleContentPosition={
-                findHasSelection || citationPositioning || restoringThreadPosition
-                  ? false
-                  : maintainVisibleContentPosition
-              }
-              maintainScrollAtEndThreshold={1}
-              onScroll={handleScroll}
-              onItemSizeChanged={handleItemSizeChanged}
-              onMetricsChange={handleListMetricsChange}
-              // Keyboard scrolling only moves the focused element; F6 and clicks land here.
-              tabIndex={-1}
-              data-workspace-focus-default
-              // LegendList defaults this to true and writes inline overflowX: "auto", overriding overflow-x-hidden.
-              showsHorizontalScrollIndicator={false}
-              className={cn(
-                "messages-timeline-scroll scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none]",
-                topFadeEnabled && "topbar-scroll-fade",
-                // Scrolling to an unmeasured row lands a frame late; don't paint the rows it passes.
-                restoringThreadPosition &&
-                  anchorLastUserMessage &&
-                  restoreRowIndex >= 0 &&
-                  alignedThreadKey !== listIdentityKey &&
-                  "invisible",
-              )}
-              ListHeaderComponent={listHeader}
-              ListFooterComponent={timelineListFooter}
+    <TimelineRowCtx value={sharedState}>
+      <TimelineRowActivityCtx value={activityState}>
+        <div
+          ref={setTimelineViewportElement}
+          className="relative h-full min-h-0"
+          data-assistant-citation-viewport="true"
+        >
+          {onCiteAssistantText && citationThreadRef ? (
+            <AssistantSelectionToolbar
+              viewport={timelineViewportElement}
+              threadRef={citationThreadRef}
+              onCite={onCiteAssistantText}
             />
-            <TimelineMinimap
-              ref={minimapRef}
-              items={minimapItems}
-              hasPersistentGutter={minimapHasPersistentGutter}
-              hitStrip={minimapHitStrip}
-              stripMap={minimapStripMap}
-              onWheel={forwardMinimapWheel}
-              onSelect={(item) => {
-                navigateTimeline();
-                void listRef.current?.scrollToIndex({
-                  index: item.rowIndex,
-                  animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
-                  viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
-                });
-              }}
-            />
-          </TooltipScrollDismissArea>
-        </TimelineRowActivityCtx>
-      </MarkdownFindContext>
-    </TooltipProvider>
+          ) : null}
+          <LegendList<MessagesTimelineRow>
+            ref={listRef}
+            data={rows}
+            extraData={`${listIdentityKey}:${rows.length}`}
+            keyExtractor={keyExtractor}
+            getItemType={getItemType}
+            renderItem={renderItem}
+            estimatedItemSize={90}
+            initialScrollAtEnd={citationRequest === null && rememberedPosition?.atEnd !== false}
+            // Legend needs a data refresh to mount new pins without a scroll event.
+            dataVersion={readyCitationRequest?.key ?? listIdentityKey}
+            {...(alwaysRender ? { alwaysRender } : {})}
+            onLoad={onCitationListLoad}
+            {...(anchoredEndSpace ? { anchoredEndSpace } : {})}
+            contentInsetEndAdjustment={anchoredEndSpace ? contentInsetEndAdjustment : 0}
+            maintainScrollAtEnd={
+              citationPositioning ||
+              (restoringThreadPosition && rememberedPosition?.atEnd === false) ||
+              anchoredEndSpace ||
+              !liveFollowEnabled ||
+              disclosureToggleSettling
+                ? false
+                : isWorking && !prefersReducedMotion && settlingListIdentity === null
+                  ? TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH
+                  : TIMELINE_MAINTAIN_SCROLL_AT_END
+            }
+            maintainVisibleContentPosition={
+              citationPositioning ||
+              (restoringThreadPosition && rememberedPosition?.atEnd === false)
+                ? false
+                : maintainVisibleContentPosition
+            }
+            maintainScrollAtEndThreshold={1}
+            onScroll={handleScroll}
+            onItemSizeChanged={reportContentOverflow}
+            className={cn(
+              "scrollbar-gutter-both h-full min-h-0 overflow-x-hidden overscroll-y-contain px-3 [overflow-anchor:none] sm:px-5",
+              topFadeEnabled && "topbar-scroll-fade",
+            )}
+            ListHeaderComponent={
+              loadEarlier !== null ? (
+                <TimelineLoadEarlierHeader
+                  loading={loadEarlier.loading}
+                  onLoadEarlier={loadEarlier.onLoadEarlier}
+                  fade={topFadeEnabled}
+                />
+              ) : topFadeEnabled ? (
+                TIMELINE_LIST_FADE_HEADER
+              ) : (
+                TIMELINE_LIST_HEADER
+              )
+            }
+            ListFooterComponent={timelineListFooter}
+          />
+          <TimelineMinimap
+            items={minimapItems}
+            hasPersistentGutter={minimapHasPersistentGutter}
+            hitStripWidth={minimapHitStripWidth}
+            currentIndex={minimapCurrentIndex}
+            stripMap={minimapStripMap}
+            onSelect={(item) => {
+              onManualNavigation();
+              void listRef.current?.scrollToIndex({
+                index: item.rowIndex,
+                animated: true,
+                viewOffset: 24,
+              });
+            }}
+          />
+        </div>
+      </TimelineRowActivityCtx>
+    </TimelineRowCtx>
   );
 });
 
-// Paging comes from the history auto-load state machine; this control only shows a delayed
-// loading label and a retry after a failed page.
-function TimelineHistoryControl(props: MessagesTimelineHistoryControls) {
-  const gt = useGT();
-  const messages = useMessages();
-  const loadingLabel = useDelayedStatus(
-    props.loading ? "loading" : "idle",
-    props.loading ? gt`Loading earlier turns…` : null,
+function keyExtractor(item: MessagesTimelineRow) {
+  return item.id;
+}
+
+function getItemType(item: MessagesTimelineRow) {
+  return item.kind === "message" ? `message:${item.message.role}` : item.kind;
+}
+
+interface TimelinePositionState {
+  readonly contentLength?: number;
+  readonly scroll?: number;
+  readonly scrollLength?: number;
+  readonly positionAtIndex?: (index: number) => number | undefined;
+  readonly sizeAtIndex?: (index: number) => number | undefined;
+}
+
+function resolveTimelineRowTop(state: TimelinePositionState, rowIndex: number) {
+  const top = state.positionAtIndex?.(rowIndex);
+  return typeof top === "number" && Number.isFinite(top) ? top : null;
+}
+
+function resolveTimelineRowHeight(state: TimelinePositionState, rowIndex: number) {
+  const height = state.sizeAtIndex?.(rowIndex);
+  return typeof height === "number" && Number.isFinite(height) ? height : null;
+}
+
+function timelineMinimapEventTargetsPreview(target: EventTarget): boolean {
+  return target instanceof Element && target.closest("[data-minimap-preview]") !== null;
+}
+
+function TimelineMinimap({
+  hasPersistentGutter,
+  hitStripWidth,
+  currentIndex,
+  items,
+  stripMap,
+  onSelect,
+}: {
+  hasPersistentGutter: boolean;
+  hitStripWidth: number;
+  currentIndex: number | null;
+  items: ReadonlyArray<TimelineMinimapItem>;
+  stripMap: Map<string, HTMLSpanElement>;
+  onSelect: (item: TimelineMinimapItem) => void;
+}) {
+  const [activeIndex, setActiveIndex] = useState<number | null>(null);
+
+  const resolvedActiveIndex =
+    activeIndex !== null && activeIndex < items.length ? activeIndex : null;
+  const activeItem = useMemo(
+    () =>
+      resolveTimelineMinimapPreview(
+        resolvedActiveIndex === null ? null : (items[resolvedActiveIndex] ?? null),
+      ),
+    [items, resolvedActiveIndex],
   );
-  if (!props.hasMoreHistory && props.error === null) {
+  const activeTopPercent =
+    resolvedActiveIndex === null
+      ? 0
+      : resolveTimelineMinimapTopPercent(resolvedActiveIndex, items.length);
+  const activeTooltipTranslate =
+    resolvedActiveIndex === null
+      ? "-50%"
+      : resolvedActiveIndex === 0
+        ? "0%"
+        : resolvedActiveIndex === items.length - 1
+          ? "-100%"
+          : "-50%";
+  const resolvedCurrentIndex =
+    currentIndex !== null && currentIndex >= 0 && currentIndex < items.length ? currentIndex : null;
+  const previousItem =
+    resolvedCurrentIndex === null ? null : (items[resolvedCurrentIndex - 1] ?? null);
+  const nextItem = resolvedCurrentIndex === null ? null : (items[resolvedCurrentIndex + 1] ?? null);
+
+  const resolveActiveIndexFromPointer = useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      return resolveTimelineMinimapIndexFromPointer({
+        itemCount: items.length,
+        railTop: rect.top,
+        railHeight: rect.height,
+        pointerY: event.clientY,
+      });
+    },
+    [items.length],
+  );
+
+  const updateActiveIndexFromPointer = useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      const nextIndex = resolveActiveIndexFromPointer(event);
+      setActiveIndex(nextIndex);
+    },
+    [resolveActiveIndexFromPointer],
+  );
+
+  const moveActiveIndex = useCallback(
+    (delta: number) => {
+      setActiveIndex((current) => {
+        const base = current ?? 0;
+        return Math.max(0, Math.min(items.length - 1, base + delta));
+      });
+    },
+    [items.length],
+  );
+
+  if (items.length < TIMELINE_MINIMAP_MIN_ITEMS) {
     return null;
   }
-  return (
-    <div className="messages-timeline-row-frame">
-      <div className="chat-content-lane flex flex-col gap-1.5 pb-2">
-        {props.hasMoreHistory ? (
-          <TimelineHistoryDivider
-            disabled={props.loading}
-            aria-label={props.error !== null ? gt`Retry` : gt`Load earlier turns`}
-            onClick={() => props.onLoadEarlier()}
-          >
-            {props.error !== null ? (
-              <T>Retry</T>
-            ) : props.loading ? (
-              loadingLabel
-            ) : (
-              gt`Load earlier turns`
-            )}
-          </TimelineHistoryDivider>
-        ) : null}
-        {props.error !== null ? (
-          <p role="status" className="wrap-anywhere text-center text-muted-foreground text-xs">
-            {threadErrorText(props.error, messages)}
-          </p>
-        ) : null}
-      </div>
-    </div>
-  );
-}
-
-function TimelineHistoryGap({
-  loading = false,
-  onLoad,
-}: {
-  loading?: boolean;
-  onLoad: () => Promise<unknown>;
-}) {
-  const gt = useGT();
-  return (
-    <div className="messages-timeline-row-frame">
-      <div className="chat-content-lane pb-4">
-        <TimelineHistoryDivider
-          dashed
-          disabled={loading}
-          onClick={() => {
-            void onLoad();
-          }}
-        >
-          {loading ? gt`Loading skipped items…` : gt`Load skipped items`}
-        </TimelineHistoryDivider>
-      </div>
-    </div>
-  );
-}
-
-function TimelineHistoryDivider({
-  dashed = false,
-  children,
-  ...props
-}: {
-  readonly dashed?: boolean;
-  readonly children: ReactNode;
-  readonly disabled: boolean;
-  readonly onClick: () => void;
-  readonly "aria-label"?: string;
-}) {
-  const rule = cn(
-    "h-px flex-1",
-    dashed ? "border-border/70 border-t border-dashed" : "bg-border/70",
-  );
-  return (
-    <button
-      type="button"
-      {...props}
-      className="flex w-full cursor-pointer items-center gap-3 py-1.5 text-muted-foreground text-xs hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default"
-    >
-      <span aria-hidden="true" className={rule} />
-      <span className="shrink-0">{children}</span>
-      <span aria-hidden="true" className={rule} />
-    </button>
-  );
-}
-
-function isMessageRow(row: MessagesTimelineRow) {
-  return row.kind === "message" && row.message.role !== "system";
-}
-
-// LegendList recycles a row's container once it leaves the draw buffer, which
-// moves a native selection's ends onto other rows. Pin the selected rows.
-function useSelectedTimelineRowIds(viewport: HTMLElement | null) {
-  const [rowIds, setRowIds] = useState<ReadonlyArray<string>>([]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to document selectionchange to track which timeline rows a native selection covers
-  useEffect(() => {
-    if (!viewport) return;
-    // A thread pop-out shows the timeline in another window than the one running this code.
-    const viewportDocument = viewport.ownerDocument;
-    const update = () => {
-      const selection = viewportDocument.getSelection();
-      const range =
-        selection && !selection.isCollapsed && selection.rangeCount > 0
-          ? selection.getRangeAt(0)
-          : null;
-      const next: string[] = [];
-      if (range?.intersectsNode(viewport)) {
-        for (const row of viewport.querySelectorAll<HTMLElement>("[data-timeline-row-id]")) {
-          const rowId = row.dataset.timelineRowId;
-          if (rowId && range.intersectsNode(row)) next.push(rowId);
-        }
-      }
-      setRowIds((current) =>
-        current.length === next.length && current.every((id, i) => id === next[i]) ? current : next,
-      );
-    };
-    viewportDocument.addEventListener("selectionchange", update);
-    return () => {
-      viewportDocument.removeEventListener("selectionchange", update);
-      setRowIds([]);
-    };
-  }, [viewport]);
-  return rowIds;
-}
-
-// Rows between the selected ones are covered too, even if not mounted right now.
-function timelineRowSpanIndices(
-  rows: ReadonlyArray<MessagesTimelineRow>,
-  rowIds: ReadonlyArray<string>,
-): number[] {
-  if (rowIds.length === 0) return [];
-  const selected = new Set(rowIds);
-  const first = rows.findIndex((row) => selected.has(row.id));
-  const last = rows.findLastIndex((row) => selected.has(row.id));
-  if (first < 0) return [];
-  return Array.from({ length: last - first + 1 }, (_, i) => first + i);
-}
-
-function createTimelineKeyExtractor() {
-  return (item: MessagesTimelineRow) => item.id;
-}
-
-// LegendList estimates unmeasured rows from their type's average. Long messages of equal length
-// can differ in height by orders of magnitude, so each gets its own type to avoid nested-update loops.
-function getItemType(item: MessagesTimelineRow) {
-  if (item.kind !== "message") return item.kind;
-  const lengthBucket = Math.max(0, Math.floor(Math.log2(item.message.text.length / 1000)));
-  return lengthBucket < 2
-    ? `message:${item.message.role}:${lengthBucket}`
-    : `message:${item.message.id}`;
-}
-
-const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
-  const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
-  const isWorkLogEvent =
-    row.kind === "event" &&
-    (row.projectedItem.item.type === "subagent" ||
-      row.projectedItem.item.type === "run_interrupt_result");
-  const isWorkLogRow =
-    row.kind === "work" ||
-    row.kind === "work-live" ||
-    row.kind === "work-toggle" ||
-    row.kind === "thinking";
-  const isExpandedToolGroupHeader =
-    (row.kind === "work-toggle" || row.kind === "work-live" || row.kind === "thinking") &&
-    row.expanded === true;
 
   return (
     <div
       className={cn(
-        isWorkLogRow || isWorkLogEvent
-          ? undefined
-          : row.kind === "turn-fold" || row.kind === "working"
-            ? "pb-1.5"
-            : row.kind === "message" && row.groupedWithNext
-              ? "pb-1"
+        "group/minimap pointer-events-none absolute inset-y-0 left-0 z-40 hidden w-18 [@media(pointer:fine)]:block",
+        hasPersistentGutter
+          ? "opacity-100"
+          : "opacity-0 transition-opacity duration-150 hover:opacity-100 focus-within:opacity-100",
+      )}
+      data-testid="timeline-minimap"
+      data-persistent-gutter={hasPersistentGutter ? "true" : "false"}
+    >
+      <div className="relative h-full w-full select-none">
+        <div
+          className={cn(
+            "absolute top-1/2 left-3 -translate-y-1/2",
+            // The strip is width-capped to the side gutter so it never overlays
+            // the centered content column; with no usable gutter it goes inert.
+            hitStripWidth > 0 ? "pointer-events-auto" : "pointer-events-none",
+          )}
+          style={{
+            height: resolveTimelineMinimapHeightStyle(items.length),
+            width: resolveTimelineMinimapInteractiveWidth(hitStripWidth, activeItem !== null),
+          }}
+        >
+          <TimelineMinimapNavigationButton
+            direction="previous"
+            disabled={previousItem === null}
+            onClick={() => {
+              if (previousItem) onSelect(previousItem);
+            }}
+          />
+          <button
+            aria-label={`Jump to message: ${activeItem?.userText ?? "User message"}`}
+            className="absolute inset-y-0 left-0 w-full cursor-pointer bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70"
+            onBlur={() => setActiveIndex(null)}
+            onClick={(event) => {
+              if (timelineMinimapEventTargetsPreview(event.target)) {
+                return;
+              }
+              const nextIndex = resolveActiveIndexFromPointer(event);
+              const selectedItem = nextIndex === null ? null : (items[nextIndex] ?? null);
+              if (selectedItem) {
+                onSelect(selectedItem);
+              }
+              event.currentTarget.blur();
+            }}
+            onFocus={() => setActiveIndex((current) => current ?? resolvedCurrentIndex ?? 0)}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                moveActiveIndex(1);
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                moveActiveIndex(-1);
+              } else if (event.key === "Home") {
+                event.preventDefault();
+                setActiveIndex(0);
+              } else if (event.key === "End") {
+                event.preventDefault();
+                setActiveIndex(items.length - 1);
+              } else if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                if (activeItem) {
+                  onSelect(activeItem);
+                }
+              }
+            }}
+            onMouseLeave={() => setActiveIndex(null)}
+            onMouseMove={updateActiveIndexFromPointer}
+            onMouseDown={(event) => {
+              if (timelineMinimapEventTargetsPreview(event.target)) {
+                return;
+              }
+              event.preventDefault();
+            }}
+            type="button"
+          >
+            <div className="absolute top-0 left-3 h-full w-px bg-border/15" />
+            {items.map((item, index) => {
+              const top = `${resolveTimelineMinimapTopPercent(index, items.length)}%`;
+              const activeDistance =
+                resolvedActiveIndex === null ? null : Math.abs(index - resolvedActiveIndex);
+              return (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "pointer-events-none absolute left-0 h-0.5 -translate-y-1/2 rounded-full bg-muted-foreground/35 transition-[background-color,width] duration-150 data-[in-view=true]:bg-foreground/90",
+                    activeDistance === 0
+                      ? "w-6 bg-muted-foreground/75"
+                      : activeDistance === 1
+                        ? "w-4"
+                        : activeDistance === 2
+                          ? "w-2.5"
+                          : "w-2",
+                  )}
+                  data-in-view="false"
+                  data-minimap-strip
+                  key={item.id}
+                  ref={(node) => {
+                    if (node) {
+                      stripMap.set(item.id, node);
+                    } else {
+                      stripMap.delete(item.id);
+                    }
+                  }}
+                  style={{ top }}
+                />
+              );
+            })}
+            {activeItem ? (
+              <span
+                className="pointer-events-auto absolute left-8 w-80 cursor-text select-text"
+                data-minimap-preview
+                onMouseMove={(event) => event.stopPropagation()}
+                style={{
+                  top: `${activeTopPercent}%`,
+                  transform: `translateY(${activeTooltipTranslate})`,
+                }}
+              >
+                <span className="dropdown-glass block rounded-xl p-3 text-left text-popover-foreground shadow-xl shadow-black/25">
+                  <span className="block max-w-full overflow-hidden text-ellipsis whitespace-nowrap text-sm font-medium leading-5">
+                    {activeItem.userText ?? "User message"}
+                  </span>
+                  {activeItem.assistantText ? (
+                    <span
+                      className="mt-1 max-h-[3.75rem] overflow-hidden text-muted-foreground text-sm leading-5"
+                      style={{
+                        display: "-webkit-box",
+                        WebkitBoxOrient: "vertical",
+                        WebkitLineClamp: 3,
+                      }}
+                    >
+                      {activeItem.assistantText}
+                    </span>
+                  ) : null}
+                </span>
+              </span>
+            ) : null}
+          </button>
+          <TimelineMinimapNavigationButton
+            direction="next"
+            disabled={nextItem === null}
+            onClick={() => {
+              if (nextItem) onSelect(nextItem);
+            }}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TimelineMinimapNavigationButton({
+  direction,
+  disabled,
+  onClick,
+}: {
+  direction: "previous" | "next";
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  const previous = direction === "previous";
+  const label = previous ? "Previous turn" : "Next turn";
+  const Icon = previous ? ChevronUpIcon : ChevronDownIcon;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span
+            className={cn(
+              "absolute left-1 z-10 inline-flex -translate-x-1/2 opacity-0 pointer-events-auto transition-opacity duration-150 hover:opacity-100 focus-within:opacity-100",
+              previous ? "bottom-[calc(100%+2px)]" : "top-[calc(100%+2px)]",
+            )}
+          />
+        }
+      >
+        <Button
+          aria-label={label}
+          disabled={disabled}
+          onClick={onClick}
+          size="icon-micro"
+          type="button"
+          variant="ghost-muted"
+        >
+          <Icon className="size-4 text-foreground/90" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipPopup side={previous ? "top" : "bottom"}>{label}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// TimelineRowContent — the actual row component
+// ---------------------------------------------------------------------------
+
+type TimelineWorkEntry = Extract<MessagesTimelineRow, { kind: "work" }>["groupedEntries"][number];
+type TimelineRow = MessagesTimelineRow;
+
+const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+  const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
+  const isExpandedToolGroupHeader =
+    (row.kind === "work-toggle" && row.expanded) || (row.kind === "work-live" && row.expanded);
+
+  return (
+    <div
+      className={cn(
+        // Commentary (non-terminal assistant) rows carry no metadata row, so
+        // they sit closer to the work that follows them.
+        isExpandedToolGroup
+          ? "pb-1"
+          : isExpandedToolGroupHeader
+            ? "pb-0"
+            : row.kind === "turn-fold" || row.kind === "working"
+              ? "pb-1.5"
               : (row.kind === "message" &&
                     row.message.role === "assistant" &&
                     !row.showAssistantMeta) ||
-                  row.kind === "worktree-setup" ||
-                  row.kind === "context-compaction" ||
-                  row.kind === "event" ||
-                  row.kind === "attempt-fold" ||
-                  row.kind === "html-render" ||
-                  row.kind === "sent-message" ||
-                  row.kind === "home-widget" ||
-                  row.kind === "mcp-app" ||
-                  row.kind === "viewed-images"
+                  (row.kind === "message" && row.message.role === "reasoning") ||
+                  row.kind === "work" ||
+                  row.kind === "work-live" ||
+                  row.kind === "work-toggle" ||
+                  row.kind === "activity-group" ||
+                  row.kind === "thinking" ||
+                  row.kind === "worktree-setup"
                 ? "pb-2"
                 : "pb-4",
         (row.kind === "message" && row.message.role === "assistant") ||
@@ -2313,47 +1734,32 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       }
       data-message-role={row.kind === "message" ? row.message.role : undefined}
     >
-      {isWorkLogRow ? (
-        <WorkLogBlock
-          continues={row.continuesWorkLog}
-          layout={
-            isExpandedToolGroup
-              ? "group-content"
-              : isExpandedToolGroupHeader
-                ? "group-header"
-                : "standalone"
-          }
-        >
-          {row.kind === "work" ? (
-            <WorkGroupSection
-              anchorKey={row.id}
-              groupedEntries={row.groupedEntries}
-              isExpandedToolGroup={row.isExpandedToolGroup}
-              displayLabel={row.displayLabel}
-            />
-          ) : null}
-          {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
-          {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
-          {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
-        </WorkLogBlock>
+      {row.kind === "work" ? (
+        <WorkGroupSection
+          anchorKey={row.id}
+          groupedEntries={row.groupedEntries}
+          isExpandedToolGroup={row.isExpandedToolGroup}
+          displayLabel={row.displayLabel}
+        />
       ) : null}
-      {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
-      {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
+      {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
+      {row.kind === "activity-group" ? <ActivityGroupTimelineRow row={row} /> : null}
+      {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
+      {row.kind === "turn-fold" ? <TurnFoldTimelineRow row={row} /> : null}
       {row.kind === "context-compaction" ? <ContextCompactionTimelineRow row={row} /> : null}
-      {row.kind === "message" && row.message.role === "user" ? <UserMessageRow row={row} /> : null}
+      {row.kind === "message" && row.message.role === "user" ? <UserTimelineRow row={row} /> : null}
       {row.kind === "message" && row.message.role === "assistant" ? (
         <AssistantTimelineRow row={row} />
       ) : null}
+      {row.kind === "message" && row.message.role === "reasoning" ? (
+        <ReasoningTimelineRow row={row} />
+      ) : null}
       {row.kind === "assistant-meta" ? <AssistantMetaTimelineRow row={row} /> : null}
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
-      {row.kind === "html-render" ? <HtmlRenderTimelineRow row={row} /> : null}
-      {row.kind === "sent-message" ? <SentMessageTimelineRow row={row} /> : null}
-      {row.kind === "home-widget" ? <HomeWidgetTimelineRow /> : null}
-      {row.kind === "viewed-images" ? <ViewedImagesTimelineRow row={row} /> : null}
-      {row.kind === "mcp-app" ? <McpAppTimelineRow row={row} /> : null}
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
+      {row.kind === "thinking" ? <ThinkingTimelineRow /> : null}
       {row.kind === "worktree-setup" ? <WorktreeSetupTimelineRow row={row} /> : null}
-      {row.kind === "event" ? <V2EventTimelineRow row={row} /> : null}
+      {row.kind === "queued-message" ? <QueuedMessageTimelineRow row={row} /> : null}
     </div>
   );
 });
@@ -2366,11 +1772,13 @@ function WorktreeSetupTimelineRow({
   const ctx = use(TimelineRowCtx);
   const terminalId = row.snapshot.setupScript?.terminalId ?? null;
   const openTerminal = ctx.onOpenWorktreeSetupTerminal;
-  const onOpenTerminal = openTerminal && terminalId ? () => openTerminal(terminalId) : null;
+  const onOpenTerminal = useMemo(
+    () => (openTerminal && terminalId ? () => openTerminal(terminalId) : null),
+    [openTerminal, terminalId],
+  );
   return (
     <WorktreeSetupCard
       snapshot={row.snapshot}
-      projectRoot={ctx.workspaceRoot}
       embedded={row.embedded}
       onCancel={row.embedded ? null : ctx.onCancelWorktreeSetup}
       onWorkLocally={
@@ -2381,72 +1789,118 @@ function WorktreeSetupTimelineRow({
   );
 }
 
+/** A message waiting for the running turn: a dashed user bubble with icon actions inside it. */
+function QueuedMessageTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "queued-message" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const { queuedMessage } = row;
+  const attachmentCount = queuedMessage.images.length + queuedMessage.files.length;
+  const contextCount =
+    queuedMessage.terminalContexts.length +
+    queuedMessage.previewAnnotations.length +
+    queuedMessage.reviewComments.length;
+  const text = queuedMessage.prompt.trim();
+  const statusLabel = queuedMessage.holdUntilUserAction
+    ? "Waits for Send now"
+    : row.isNext
+      ? "Sends after the next tool call or when the turn ends"
+      : "Sends after the messages above it";
+  return (
+    <div className="flex flex-col items-end" data-queued-message-id={queuedMessage.id}>
+      <div className="max-w-[80%] rounded-2xl border border-dashed border-border p-3 text-message-foreground/80">
+        {text.length > 0 ? (
+          <UserMessageBody text={text} skills={ctx.skills} markdownCwd={ctx.markdownCwd} />
+        ) : null}
+        {attachmentCount > 0 || contextCount > 0 ? (
+          <div className={cn("text-secondary-label text-xs", text.length > 0 && "mt-1.5")}>
+            {[
+              attachmentCount > 0
+                ? `${attachmentCount} attachment${attachmentCount === 1 ? "" : "s"}`
+                : null,
+              contextCount > 0
+                ? `${contextCount} context item${contextCount === 1 ? "" : "s"}`
+                : null,
+            ]
+              .filter(Boolean)
+              .join(", ")}
+          </div>
+        ) : null}
+        <div
+          className="mt-2 flex items-center gap-4 text-secondary-label text-xs"
+          data-scroll-anchor-ignore
+        >
+          <Tooltip>
+            <TooltipTrigger
+              render={<span className="inline-flex h-6 items-center gap-1" />}
+              aria-label={`Queued. ${statusLabel}.`}
+            >
+              <ClockIcon className="size-3.5" aria-hidden />
+              Queued
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{statusLabel}</TooltipPopup>
+          </Tooltip>
+          <div className="ml-auto flex items-center gap-0.5">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-micro"
+                    variant="ghost-muted"
+                    className="size-6"
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={() => ctx.onSteerQueuedMessage(queuedMessage.id)}
+                    aria-label="Send now"
+                  />
+                }
+              >
+                <ArrowUpIcon className="size-3.5" aria-hidden />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">
+                Send now
+                {row.isNext && ctx.steerQueuedMessageShortcutLabel
+                  ? ` (${ctx.steerQueuedMessageShortcutLabel})`
+                  : null}
+              </TooltipPopup>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <Button
+                    type="button"
+                    size="icon-micro"
+                    variant="ghost-muted"
+                    className="size-6"
+                    onPointerDown={(event) => event.preventDefault()}
+                    onClick={() => ctx.onRemoveQueuedMessage(queuedMessage.id)}
+                    aria-label="Cancel and return to the composer"
+                  />
+                }
+              >
+                <XIcon className="size-3.5" aria-hidden />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">Cancel and return to the composer</TooltipPopup>
+            </Tooltip>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ContextCompactionTimelineRow({
   row,
 }: {
   row: Extract<TimelineRow, { kind: "context-compaction" }>;
 }) {
-  const gt = useGT();
-  const label =
-    row.title && row.compacted
-      ? row.tokenCounts
-        ? gt`${{ title: row.title }} ${{ before: row.tokenCounts.before }} → ${{ after: row.tokenCounts.after }} tokens`
-        : row.title
-      : row.label;
-  const Icon = row.failed ? CircleAlertIcon : Minimize2Icon;
-  const content = (
-    <>
-      {row.tokenCounts ? (
-        <>
-          {row.title ? (
-            <T>
-              <Var>{row.title}</Var> <Var>{row.tokenCounts.before}</Var>
-              <ArrowRightIcon aria-hidden="true" className="mx-1 inline size-3" />
-              <Var>{row.tokenCounts.after}</Var> tokens
-            </T>
-          ) : (
-            <T>
-              Context compacted <Var>{row.tokenCounts.before}</Var>
-              <ArrowRightIcon aria-hidden="true" className="mx-1 inline size-3" />
-              <Var>{row.tokenCounts.after}</Var> tokens
-            </T>
-          )}
-        </>
-      ) : (
-        label
-      )}
-      {row.failure ? (
-        <span className="opacity-80">
-          {" · "}
-          <span className="select-text!">{row.failure}</span>
-        </span>
-      ) : null}
-    </>
-  );
-  const renderRow = (highlighted: boolean) => (
-    <WorkLogRow
-      icon={
-        <Icon
-          aria-hidden
-          className={cn(
-            "block size-4 shrink-0 stroke-2",
-            row.failed ? "text-destructive" : highlighted ? "text-foreground" : "text-icon-muted",
-          )}
-        />
-      }
-      label={
-        <span className={cn(row.failed && "text-destructive", highlighted && "text-foreground")}>
-          {content}
-        </span>
-      }
-      wrapLabel
-    />
-  );
   return (
     <div
       role="separator"
-      aria-label={row.failure ? `${label}: ${row.failure}` : label}
-      className="py-1"
+      aria-label={row.label}
+      className="mx-auto flex w-full max-w-3xl items-center gap-3 py-1 text-muted-foreground text-xs"
     >
       <span className="h-px flex-1 bg-border/70" />
       <span className="flex shrink-0 items-center gap-1.5">
@@ -2824,11 +2278,35 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
   );
 }
 
-function useDeferredWorkLoading(
-  row: { expanded: boolean; deferredWorkItemIds?: ReadonlyArray<string> },
-  onToggle: () => void,
-) {
-  const gt = useGT();
+export function resolvePreviewAnnotationImage(input: {
+  record: Extract<KnownComposerContextRecord, { kind: "preview-annotation" }>;
+  recordsById: ReadonlyMap<string, ComposerContextRecord>;
+  userImages: ReadonlyArray<ChatImageAttachment>;
+  previewImages: ReadonlyArray<ChatImageAttachment>;
+  annotationRecordIds: ReadonlyArray<string>;
+}): ChatImageAttachment | null {
+  const screenshotRecord = input.record.screenshotContextId
+    ? asKnownContextRecord(input.recordsById.get(input.record.screenshotContextId))
+    : undefined;
+  return (
+    (screenshotRecord?.kind === "image"
+      ? input.userImages.find((image) => image.id === screenshotRecord.attachmentId)
+      : undefined) ??
+    input.previewImages.find(
+      (image) => image.name === `preview-annotation-${input.record.annotationId}.png`,
+    ) ??
+    input.previewImages[input.annotationRecordIds.indexOf(input.record.contextId)] ??
+    null
+  );
+}
+
+function RevertUserMessageButton({
+  turnCount,
+  messageId,
+}: {
+  turnCount: number;
+  messageId: MessageId;
+}) {
   const ctx = use(TimelineRowCtx);
   const activity = use(TimelineRowActivityCtx);
 
@@ -3240,10 +2718,290 @@ function ActivityGroupTimelineRow({
           ? [entry.entry]
           : [],
       ),
-    );
+    (entry) => entry,
+  );
+  const liveWork = trailingWork.findLast(workEntryIsActiveTurnActivity) ?? trailingWork.at(-1);
+  const thinking = row.active && liveWork === undefined;
+  const iconWork = row.active ? liveWork : work.at(-1);
+  const failed = iconWork !== undefined && workEntryDisplayIndicatesToolFailure(iconWork);
+  const label = row.active
+    ? liveWork
+      ? liveWorkEntryLabel(liveWork, ctx.workspaceRoot, true)
+      : "Thinking"
+    : work.length > 0
+      ? summarizeToolGroup(work)
+      : `Thought${thoughtCount > 1 ? ` (×${thoughtCount})` : ""}`;
+  const details: ReactNode[] = [];
+  if (row.expanded) {
+    for (let index = 0; index < row.entries.length; index += 1) {
+      const entry = row.entries[index]!;
+      if (entry.kind === "work") {
+        const entries = [entry.entry];
+        while (row.entries[index + 1]?.kind === "work") {
+          const next = row.entries[++index]!;
+          if (next.kind === "work") entries.push(next.entry);
+        }
+        details.push(
+          <WorkGroupSection
+            key={entry.id}
+            anchorKey={entry.id}
+            disclosureAnchorKey={row.id}
+            groupedEntries={omitSupersededLifecycleMarkers(entries, (entry) => entry)}
+            isExpandedToolGroup
+          />,
+        );
+      } else {
+        const messages = [entry.message];
+        while (row.entries[index + 1]?.kind === "message") {
+          const next = row.entries[++index]!;
+          if (next.kind === "message") messages.push(next.message);
+        }
+        details.push(
+          <ReasoningTraceBlock
+            key={entry.id}
+            anchorKey={row.id}
+            messages={messages}
+            live={row.active && index === row.entries.length - 1}
+            showHeader={work.length > 0}
+          />,
+        );
+      }
+    }
+  }
+  return (
+    <div>
+      <button
+        type="button"
+        className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        aria-label={failed ? `${label}, tool call failed` : undefined}
+        aria-expanded={row.expanded}
+        onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+      >
+        <LiveActivityRow
+          label={label}
+          iconName={iconWork ? workEntryIconName(iconWork) : "brain"}
+          toolIcon={iconWork?.toolIcon ?? iconWork?.toolSource?.icon}
+          failed={failed}
+          active={row.active}
+          shimmer={thinking}
+        />
+      </button>
+      {row.expanded ? <div className="mt-2">{details}</div> : null}
+    </div>
+  );
+}
+
+function ThinkingTimelineRow() {
+  const { isCompacting, isPreparingWorktree } = use(TimelineRowActivityCtx);
+  // Reserve the activity row during setup so the handoff keeps the same height.
+  return (
+    <div className="min-h-7">
+      {isPreparingWorktree || isCompacting ? null : (
+        <LiveActivityRow label="Thinking" iconName="brain" active shimmer />
+      )}
+    </div>
+  );
+}
+
+function remarkThoughtPreview(fallback: string) {
+  return (tree: Root) => {
+    const plainText = (node: Root | RootContent): string => {
+      if (node.type === "html" || node.type === "definition") return "";
+      if ("alt" in node) return node.alt ?? "";
+      if ("value" in node) return node.value;
+      if ("children" in node) {
+        const separator = ["root", "blockquote", "list", "listItem", "table", "tableRow"].includes(
+          node.type,
+        )
+          ? " "
+          : "";
+        return node.children.map(plainText).join(separator);
+      }
+      return node.type === "break" ? " " : "";
+    };
+    tree.children = [
+      { type: "text", value: plainText(tree).replace(/\s+/g, " ").trim() || fallback },
+    ];
   };
-  const loadOnExpand = useEffectEvent(load);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restored expanded folds load their deferred server history on mount.
+}
+
+/**
+ * Thinking inside a tool group has its own disclosure, preserved across recycling.
+ * A group whose row already reads "Thought" (no visible tool) skips the header.
+ */
+function ReasoningTraceBlock({
+  anchorKey,
+  messages,
+  live,
+  showHeader,
+}: {
+  anchorKey: string;
+  messages: ReadonlyArray<ChatMessage>;
+  live: boolean;
+  showHeader: boolean;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const { isWorking, unsettledTurnId } = use(TimelineRowActivityCtx);
+  const first = messages[0]!;
+  const expanded = !showHeader || ctx.expandedReasoningMessageIds.has(first.id);
+  const streaming =
+    live &&
+    messages.some((reasoningMessage) => reasoningMessage.streaming) &&
+    isWorking &&
+    first.turnId !== null &&
+    first.turnId === unsettledTurnId;
+  if (
+    messages.every((reasoningMessage) => reasoningMessage.text.trim().length === 0) &&
+    !streaming
+  ) {
+    return null;
+  }
+  const label = streaming ? "Thinking" : "Thought";
+  const collapsedPreview = messages.find((message) => message.text.trim().length > 0)?.text.trim();
+  const headerText = expanded ? (
+    label
+  ) : (
+    <ReactMarkdown remarkPlugins={[remarkGfm, [remarkThoughtPreview, label]]}>
+      {collapsedPreview ?? label}
+    </ReactMarkdown>
+  );
+  return (
+    <div className="flex flex-col">
+      {showHeader ? (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => ctx.onToggleReasoning(first.id, !expanded, anchorKey)}
+          className="flex min-h-6 cursor-pointer select-none items-center gap-1.5 rounded-md px-0.5 text-start text-sm leading-relaxed transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+        >
+          <span className="flex size-6 shrink-0 items-center justify-center text-icon-muted">
+            <BrainIcon aria-hidden className="block size-4 shrink-0 stroke-[1.8] opacity-70" />
+          </span>
+          <span
+            ref={streaming ? observeVisibleAnimation : undefined}
+            className="relative min-w-0 flex-1 truncate text-secondary-label"
+          >
+            {headerText}
+            {streaming ? <ActivityShimmerOverlay>{headerText}</ActivityShimmerOverlay> : null}
+          </span>
+          <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+            <ChevronRightIcon
+              className={cn(
+                "size-3 shrink-0 text-icon-muted opacity-70 transition-transform duration-200",
+                expanded && "rotate-90",
+              )}
+            />
+          </span>
+        </button>
+      ) : null}
+      {expanded ? (
+        <div className="ms-7 flex max-h-96 flex-col gap-3 overflow-auto px-0.5 py-1 select-text">
+          {messages.map((reasoningMessage) => (
+            <ChatMarkdown
+              key={reasoningMessage.id}
+              className="text-foreground"
+              text={reasoningMessage.text}
+              cwd={ctx.markdownCwd}
+              threadRef={ctx.threadRef ?? undefined}
+              isStreaming={streaming && reasoningMessage.streaming}
+              lineBreaks
+              skills={ctx.skills}
+              headingLevelOffset={MESSAGE_HEADING_LEVEL}
+              onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+              onImageExpand={ctx.onImageExpand}
+            />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * A provider's thinking trace. Collapsed by default: reasoning is context for
+ * the answer, not the answer. The open/closed flag lives on the list so it
+ * survives row recycling in the virtualizer.
+ */
+const ReasoningTimelineRow = memo(function ReasoningTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "message" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const { message } = row;
+  const expanded = ctx.expandedReasoningMessageIds.has(message.id);
+  const { onToggleReasoning } = ctx;
+  const toggle = useCallback(() => {
+    onToggleReasoning(message.id, !expanded, row.id);
+  }, [expanded, message.id, row.id, onToggleReasoning]);
+
+  if (message.text.trim().length === 0) {
+    return null;
+  }
+
+  return (
+    <div className={cn("flex flex-col", expanded && "mb-1")}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={toggle}
+        className="flex cursor-pointer select-none items-center gap-1.5 rounded-md px-0.5 py-0.5 text-start transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      >
+        <span className="flex size-6 shrink-0 items-center justify-center text-icon-muted">
+          <BrainIcon aria-hidden className="block size-4 shrink-0 stroke-[1.8] opacity-70" />
+        </span>
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="relative min-w-0 flex-1 truncate text-secondary-label text-sm leading-relaxed">
+            Thought
+          </span>
+          <span className="flex size-4 shrink-0 items-center justify-center" aria-hidden>
+            <ChevronRightIcon
+              className={cn(
+                "size-3 shrink-0 text-icon-muted opacity-70 transition-transform duration-200",
+                expanded && "rotate-90",
+              )}
+            />
+          </span>
+        </span>
+      </button>
+      {expanded ? (
+        <div className="mt-1 ms-7 flex max-h-96 flex-col gap-3 overflow-auto px-0.5 py-1 select-text">
+          <ChatMarkdown
+            className="text-foreground"
+            text={message.text}
+            cwd={ctx.markdownCwd}
+            threadRef={ctx.threadRef ?? undefined}
+            lineBreaks
+            skills={ctx.skills}
+            headingLevelOffset={MESSAGE_HEADING_LEVEL}
+            onUseArtifactTemplate={ctx.onUseArtifactTemplate}
+            onImageExpand={ctx.onImageExpand}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+function CompactingLabel() {
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <Minimize2Icon aria-hidden="true" className="size-3" />
+      Compacting…
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Self-ticking labels — update their own text nodes so elapsed-time display
+// does not create a React commit every second while a response is streaming.
+// ---------------------------------------------------------------------------
+
+/** Live elapsed time for the "Working for" label. */
+function WorkingTimer({ createdAt }: { createdAt: string }) {
+  const textRef = useRef<HTMLSpanElement>(null);
+  const initialText = formatWorkingTimerNow(createdAt);
+
   useEffect(() => {
     const updateText = () => {
       if (textRef.current) {
@@ -4994,11 +4752,173 @@ const AgentSpawnRow = memo(function AgentSpawnRow(props: {
     onToggleSpawnRow(workEntry.id, !expanded);
   };
 
-  return { loading, error, toggle };
+  return (
+    <div className="flex flex-col">
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={toggleExpanded}
+        className="flex cursor-pointer select-none rounded-md text-left transition-colors hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+      >
+        <LiveActivityRow
+          label={workflowName ? `${lead} · ${workflowName}` : lead}
+          iconName="bot"
+          active={live && props.active !== false}
+          failed={failed}
+        />
+      </button>
+      {expanded ? (
+        <div className="ms-7 mt-0.5 flex flex-col">
+          {agents.map((agent) => (
+            <AgentSpawnMemberRow key={agent.id} agent={agent} onToggleEntry={props.onToggleEntry} />
+          ))}
+          <button
+            type="button"
+            onClick={onOpenAgents}
+            className="mt-1 self-start rounded-sm px-1 text-xs text-muted-foreground hover:text-foreground"
+          >
+            Open Agents panel ›
+          </button>
+        </div>
+      ) : null}
+    </div>
+  );
+});
+
+const AGENT_MEMBER_STATUS_LABEL: Record<RuntimeSubagent["status"], string> = {
+  pending: "Working",
+  running: "Working",
+  waiting: "Working",
+  idle: "Idle",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Stopped",
+  interrupted: "Stopped",
+};
+
+function AgentSpawnMemberRow({
+  agent,
+  onToggleEntry,
+}: {
+  agent: RuntimeSubagent;
+  onToggleEntry?: ((collapsed: boolean) => void) | undefined;
+}) {
+  const [open, setOpen] = useState(false);
+  const activeStatus = isActiveSubagentStatus(agent.status);
+  const activity = activeStatus
+    ? (agent.progress ?? (agent.lastToolName ? `▸ ${agent.lastToolName}` : null))
+    : (agent.error ?? agent.result ?? agent.progress ?? null);
+  const durationMs =
+    agent.startedAt && agent.completedAt
+      ? Date.parse(agent.completedAt) - Date.parse(agent.startedAt)
+      : null;
+  const meta = [
+    durationMs !== null && durationMs >= 0 ? formatDuration(durationMs) : null,
+    agent.usage && agent.usage.totalTokens > 0
+      ? `${formatSubagentTokenCount(agent.usage.totalTokens)} tok`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  // Settled members show their metrics; anything other than success keeps
+  // the status word so the outcome remains explicit.
+  const statusLabel =
+    activeStatus || !meta
+      ? AGENT_MEMBER_STATUS_LABEL[agent.status]
+      : agent.status === "completed"
+        ? meta
+        : `${AGENT_MEMBER_STATUS_LABEL[agent.status]} · ${meta}`;
+  const role =
+    agent.role && agent.role.trim().toLowerCase() !== agent.title.trim().toLowerCase()
+      ? agent.role
+      : null;
+  const firstLine = activity?.split("\n").find((line) => line.trim().length > 0) ?? null;
+  const body = [activity?.trim() || null, formatSubagentModelLabel(agent.model, agent.effort)]
+    .filter(Boolean)
+    .join("\n\n");
+  const canExpand = body.length > 0;
+  const toggleOpen = () => {
+    onToggleEntry?.(open);
+    setOpen((value) => !value);
+  };
+
+  return (
+    <div
+      role={canExpand ? "button" : undefined}
+      tabIndex={canExpand ? 0 : undefined}
+      aria-label={canExpand ? `${agent.title}, ${statusLabel}` : undefined}
+      aria-expanded={canExpand ? open : undefined}
+      onClick={canExpand ? toggleOpen : undefined}
+      onKeyDown={
+        canExpand
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                toggleOpen();
+              }
+            }
+          : undefined
+      }
+      className={cn(
+        "flex flex-col rounded-md px-1 py-0.5 transition-colors",
+        canExpand &&
+          "cursor-pointer hover:bg-accent/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+      )}
+    >
+      <div className="flex select-none items-center gap-1.5">
+        <p className="flex min-w-0 flex-1 items-baseline gap-1.5 text-sm leading-relaxed">
+          <span
+            className={cn(
+              "min-w-0 truncate",
+              agent.status === "failed" ? failedToolIconClassName : "text-foreground/80",
+            )}
+          >
+            {agent.title}
+          </span>
+          {role ? (
+            <span className="max-w-28 shrink-0 truncate rounded-sm border border-border/60 px-1 font-mono text-[.65rem] text-muted-foreground">
+              {role}
+            </span>
+          ) : null}
+        </p>
+        <span className="shrink-0 font-mono text-[.7rem] tabular-nums text-muted-foreground">
+          {statusLabel}
+        </span>
+      </div>
+      {!open && firstLine ? (
+        <p className="truncate text-xs text-muted-foreground">{firstLine}</p>
+      ) : null}
+      {open ? (
+        <div
+          className="mt-1 cursor-default rounded-md bg-muted/40 px-3 py-2"
+          onClick={stopRowToggle}
+          onPointerDown={stopRowToggle}
+        >
+          <pre className={toolCallExpandedBodyClassName}>{body}</pre>
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
-function WorkHistorySkeleton() {
-  const gt = useGT();
+const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: {
+  workEntry: TimelineWorkEntry;
+  workspaceRoot: string | undefined;
+  isExpandedToolGroupEntry: boolean;
+  displayLabel?: string | undefined;
+  onToggleEntry?: ((collapsed: boolean) => void) | undefined;
+}) {
+  const { workEntry, workspaceRoot, isExpandedToolGroupEntry, displayLabel } = props;
+  // Before any hooks: spawn rows render their own component.
+  if (workEntry.agentSpawn) {
+    return (
+      <AgentSpawnRow
+        workEntry={workEntry}
+        active={!isExpandedToolGroupEntry}
+        onToggleEntry={props.onToggleEntry}
+      />
+    );
+  }
   return (
     <PlainWorkEntryRow
       workEntry={workEntry}
@@ -5336,70 +5256,6 @@ function QuestionAnswerHistory({
           </div>
         </div>
       ))}
-    </div>
-  );
-}
-
-function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
-  const ctx = use(TimelineRowCtx);
-  const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
-    ctx.onToggleTurnFold(row.runId),
-  );
-
-  return (
-    <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
-      <div className="relative flex items-center gap-1">
-        <WorkDisclosure
-          expanded={row.expanded}
-          loading={loading}
-          onToggle={toggle}
-          agents={row.agents}
-          label={error ? `${row.label} · ${error}` : row.label}
-        />
-        <TimelineRowTimestamp
-          createdAt={row.createdAt}
-          timestampFormat={ctx.timestampFormat}
-          className="ms-auto"
-        />
-      </div>
-      {loading ? <WorkHistorySkeleton /> : null}
-    </div>
-  );
-}
-
-function AttemptFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "attempt-fold" }> }) {
-  const ctx = use(TimelineRowCtx);
-  const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
-    ctx.onToggleAttemptFold(row.attemptId),
-  );
-  const reasonId = useId();
-  const Chevron = row.expanded ? ChevronDownIcon : ChevronRightIcon;
-
-  return (
-    <div className="border-b border-border/60 pb-1 pe-0.5">
-      <button
-        type="button"
-        aria-expanded={row.expanded}
-        data-scroll-anchor-ignore
-        data-superseded-attempt-id={row.attemptId}
-        onClick={toggle}
-        aria-busy={loading}
-        aria-label={error ? undefined : row.label}
-        aria-describedby={error ? undefined : reasonId}
-        className="flex w-full cursor-pointer select-none flex-wrap items-center gap-x-2.5 rounded-md p-1 text-start text-sm leading-relaxed text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-      >
-        <span className="flex min-w-0 items-center gap-1 wrap-anywhere">
-          {row.label}
-          {error ? ` · ${error}` : ""}
-          <Chevron className="size-3.5 shrink-0" />
-        </span>
-        {error ? null : (
-          <span id={reasonId} className="min-w-0 wrap-anywhere text-xs text-muted-foreground">
-            <T>Cut off by a steer</T>
-          </span>
-        )}
-      </button>
-      {loading ? <WorkHistorySkeleton /> : null}
     </div>
   );
 }

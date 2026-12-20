@@ -292,49 +292,8 @@ export function useThreadActionMenu(input: {
           });
           return;
         }
-        case "new-thread-on-branch": {
-          const result = await settlePromise(() =>
-            handleNewThread(scopeProjectRef(threadRef.environmentId, thread.projectId), {
-              branch: thread.branch,
-              worktreePath: thread.worktreePath,
-              envMode: thread.worktreePath ? "worktree" : "local",
-              startFromOrigin: false,
-            }),
-          );
-          if (result._tag === "Failure") {
-            failureToast(m(msg("Could not create thread")), squashAtomCommandFailure(result), m);
-          }
-          return;
-        }
-        const reportFailure = async (
-          title: string,
-          run: () => Promise<AtomCommandResult<unknown, unknown>>,
-        ) => {
-          const result = await run();
-          if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-            failureToast(title, squashAtomCommandFailure(result));
-          }
-        };
-        switch (action) {
-          case "project-settings": {
-            const project = projects.find(
-              (candidate) =>
-                candidate.environmentId === thread.environmentId &&
-                candidate.id === thread.projectId,
-            );
-            if (!project) return;
-            const projectKey =
-              logicalProjectKeyByPhysicalKey.get(derivePhysicalProjectKey(project)) ??
-              deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings);
-            void router.navigate({
-              to: "/projects/$projectKey",
-              params: { projectKey },
-            });
-            return;
-          }
-          case "new-thread-on-branch": {
-            // Explicit branch carry-over: reuse the thread's worktree when it
-            // has one, otherwise its branch on the local checkout.
+        case "new-thread-on-branch":
+          {
             const result = await settlePromise(() =>
               handleNewThread(scopeProjectRef(threadRef.environmentId, thread.projectId), {
                 branch: thread.branch,
@@ -344,122 +303,166 @@ export function useThreadActionMenu(input: {
               }),
             );
             if (result._tag === "Failure") {
-              failureToast("Could not create thread", squashAtomCommandFailure(result));
+              failureToast(m(msg("Could not create thread")), squashAtomCommandFailure(result), m);
             }
             return;
           }
-          case "settle":
-            await reportFailure("Failed to settle thread", () => settleThread(threadRef));
-            return;
-          case "unsettle":
-            await reportFailure("Failed to un-settle thread", () => unsettleThread(threadRef));
-            return;
-          case "unsnooze":
-            await reportFailure("Failed to wake thread", () => unsnoozeThread(threadRef));
-            return;
-          case "pin":
-            await reportFailure("Failed to pin thread", () => pinThread(threadRef));
-            return;
-          case "unpin": {
-            await reportFailure("Failed to unpin thread", () => confirmAndUnpinThread(threadRef));
-            return;
-          }
-          case "clone":
-            openThreadForkDialog({
-              threadRef,
-              upToMessageId: null,
-              sourceTitle: thread.title,
-              sourceBranch: thread.branch ?? null,
-            });
-            return;
-          case "rename":
-            onStartRename();
-            return;
-          case "regenerate-title":
-            if (isRegeneratingTitle) return;
-            await reportFailure("Failed to regenerate thread title", () =>
-              updateThreadMetadata({
-                environmentId: threadRef.environmentId,
-                input: { threadId: threadRef.threadId, regenerateTitle: true },
-              }),
-            );
-            return;
-          case "mark-unread":
-            markThreadUnread(scopedThreadKey(threadRef), thread.latestTurn?.completedAt);
-            return;
-          case "copy-path": {
-            const workspacePath = thread.worktreePath ?? projectCwd;
-            if (!workspacePath) {
-              toastManager.add(
-                stackedThreadToast({
-                  type: "error",
-                  title: "Path unavailable",
-                  description: "This thread does not have a workspace path to copy.",
+          const reportFailure = async (
+            title: string,
+            run: () => Promise<AtomCommandResult<unknown, unknown>>,
+          ) => {
+            const result = await run();
+            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+              failureToast(title, squashAtomCommandFailure(result));
+            }
+          };
+          switch (action) {
+            case "project-settings": {
+              const project = projects.find(
+                (candidate) =>
+                  candidate.environmentId === thread.environmentId &&
+                  candidate.id === thread.projectId,
+              );
+              if (!project) return;
+              const projectKey =
+                logicalProjectKeyByPhysicalKey.get(derivePhysicalProjectKey(project)) ??
+                deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings);
+              void router.navigate({
+                to: "/projects/$projectKey",
+                params: { projectKey },
+              });
+              return;
+            }
+            case "new-thread-on-branch": {
+              // Explicit branch carry-over: reuse the thread's worktree when it
+              // has one, otherwise its branch on the local checkout.
+              const result = await settlePromise(() =>
+                handleNewThread(scopeProjectRef(threadRef.environmentId, thread.projectId), {
+                  branch: thread.branch,
+                  worktreePath: thread.worktreePath,
+                  envMode: thread.worktreePath ? "worktree" : "local",
+                  startFromOrigin: false,
+                }),
+              );
+              if (result._tag === "Failure") {
+                failureToast("Could not create thread", squashAtomCommandFailure(result));
+              }
+              return;
+            }
+            case "settle":
+              await reportFailure("Failed to settle thread", () => settleThread(threadRef));
+              return;
+            case "unsettle":
+              await reportFailure("Failed to un-settle thread", () => unsettleThread(threadRef));
+              return;
+            case "unsnooze":
+              await reportFailure("Failed to wake thread", () => unsnoozeThread(threadRef));
+              return;
+            case "pin":
+              await reportFailure("Failed to pin thread", () => pinThread(threadRef));
+              return;
+            case "unpin": {
+              await reportFailure("Failed to unpin thread", () => confirmAndUnpinThread(threadRef));
+              return;
+            }
+            case "clone":
+              openThreadForkDialog({
+                threadRef,
+                upToMessageId: null,
+                sourceTitle: thread.title,
+                sourceBranch: thread.branch ?? null,
+              });
+              return;
+            case "rename":
+              onStartRename();
+              return;
+            case "regenerate-title":
+              if (isRegeneratingTitle) return;
+              await reportFailure("Failed to regenerate thread title", () =>
+                updateThreadMetadata({
+                  environmentId: threadRef.environmentId,
+                  input: { threadId: threadRef.threadId, regenerateTitle: true },
                 }),
               );
               return;
+            case "mark-unread":
+              markThreadUnread(scopedThreadKey(threadRef), thread.latestTurn?.completedAt);
+              return;
+            case "copy-path": {
+              const workspacePath = thread.worktreePath ?? projectCwd;
+              if (!workspacePath) {
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "error",
+                    title: "Path unavailable",
+                    description: "This thread does not have a workspace path to copy.",
+                  }),
+                );
+                return;
+              }
+              copyPathToClipboard(workspacePath, { path: workspacePath });
+              return;
             }
-            copyPathToClipboard(workspacePath, { path: workspacePath });
-            return;
+            case "copy-branch":
+              if (thread.branch) {
+                copyBranchToClipboard(thread.branch, { branch: thread.branch });
+              }
+              return;
+            case "copy-thread-id":
+              copyThreadIdToClipboard(thread.id, { threadId: thread.id });
+              return;
+            case "archive": {
+              if (confirmThreadArchive) {
+                const confirmed = await settlePromise(() =>
+                  api.dialogs.confirm(`Archive thread "${thread.title}"?`),
+                );
+                if (confirmed._tag === "Failure" || !confirmed.value) return;
+              }
+              let didArchive = false;
+              const result = await archiveThread(threadRef, {
+                onArchived: () => {
+                  didArchive = true;
+                },
+              });
+              if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+                failureToast(
+                  didArchive
+                    ? "Thread archived, but navigation failed"
+                    : "Failed to archive thread",
+                  squashAtomCommandFailure(result),
+                );
+              }
+              return;
+            }
+            case "delete": {
+              if (confirmThreadDelete) {
+                const confirmed = await settlePromise(() =>
+                  api.dialogs.confirm(
+                    [
+                      `Delete thread "${thread.title}"?`,
+                      "This permanently clears conversation history for this thread.",
+                    ].join("\n"),
+                    { variant: "destructive" },
+                  ),
+                );
+                if (confirmed._tag === "Failure" || !confirmed.value) return;
+              }
+              const deleted = await deleteThread(threadRef);
+              if (
+                deleted._tag === "Failure" &&
+                !isAtomCommandInterrupted(deleted) &&
+                // A failure with the thread already gone is worktree cleanup
+                // failing after a successful delete — deleteThread has toasted
+                // that itself, and "Failed to delete thread" would be a lie.
+                readThreadShell(threadRef) !== null
+              ) {
+                failureToast("Failed to delete thread", squashAtomCommandFailure(deleted));
+              }
+              return;
+            }
+            default:
+              return;
           }
-          case "copy-branch":
-            if (thread.branch) {
-              copyBranchToClipboard(thread.branch, { branch: thread.branch });
-            }
-            return;
-          case "copy-thread-id":
-            copyThreadIdToClipboard(thread.id, { threadId: thread.id });
-            return;
-          case "archive": {
-            if (confirmThreadArchive) {
-              const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(`Archive thread "${thread.title}"?`),
-              );
-              if (confirmed._tag === "Failure" || !confirmed.value) return;
-            }
-            let didArchive = false;
-            const result = await archiveThread(threadRef, {
-              onArchived: () => {
-                didArchive = true;
-              },
-            });
-            if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-              failureToast(
-                didArchive ? "Thread archived, but navigation failed" : "Failed to archive thread",
-                squashAtomCommandFailure(result),
-              );
-            }
-            return;
-          }
-          case "delete": {
-            if (confirmThreadDelete) {
-              const confirmed = await settlePromise(() =>
-                api.dialogs.confirm(
-                  [
-                    `Delete thread "${thread.title}"?`,
-                    "This permanently clears conversation history for this thread.",
-                  ].join("\n"),
-                  { variant: "destructive" },
-                ),
-              );
-              if (confirmed._tag === "Failure" || !confirmed.value) return;
-            }
-            const deleted = await deleteThread(threadRef);
-            if (
-              deleted._tag === "Failure" &&
-              !isAtomCommandInterrupted(deleted) &&
-              // A failure with the thread already gone is worktree cleanup
-              // failing after a successful delete — deleteThread has toasted
-              // that itself, and "Failed to delete thread" would be a lie.
-              readThreadShell(threadRef) !== null
-            ) {
-              failureToast("Failed to delete thread", squashAtomCommandFailure(deleted));
-            }
-            return;
-          }
-          default:
-            return;
-        }
         case "auto-settle:enabled":
         case "auto-settle:disabled":
           await reportFailure(m(msg("Failed to update auto-settle")), () =>

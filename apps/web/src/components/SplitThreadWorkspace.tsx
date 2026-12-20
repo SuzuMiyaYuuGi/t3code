@@ -1,15 +1,13 @@
 import { useNavigate } from "@tanstack/react-router";
-import { T, useGT } from "gt-react";
 import {
   scopedThreadKey,
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { threadKey as hiddenThreadKey } from "@t3tools/client-runtime/state/entities";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { autoAnimate } from "@formkit/auto-animate";
 import { GripVerticalIcon, PanelLeftCloseIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 
 import {
   DraftId,
@@ -18,7 +16,6 @@ import {
 } from "~/composerDraftStore";
 import { cn } from "~/lib/utils";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "~/threadRoutes";
-import { useThreadPopout, useThreadPopoutStore } from "~/threadPopoutStore";
 import { resolveThreadSyncPhase } from "~/threadSync";
 
 import {
@@ -26,10 +23,6 @@ import {
   endSplitThreadDrag,
   hasSplitThreadDrag,
   readSplitThreadDrag,
-  resolveSplitPaneDropPosition as resolveSplitPaneDropDirection,
-  splitPaneInsertionIndex,
-  subscribePointerSplitDropTarget,
-  type SplitPaneDropPosition,
 } from "../splitViewDrag";
 import {
   canStackUnderSplitPane,
@@ -38,7 +31,6 @@ import {
   resolveSplitPaneSlots,
   selectActiveSplitGroup,
   selectActiveSplitPane,
-  selectActiveSplitGroup,
   selectIsSplitViewActive,
   selectSplitPaneRefs,
   SPLIT_VIEW_MAX_COLUMNS,
@@ -47,20 +39,16 @@ import {
 } from "../splitViewStore";
 import { useRightPanelStore } from "../rightPanelStore";
 import {
-  useAllEnvironmentProjectSnapshotsReady,
   useProject,
-  useThreadProjection,
+  useThread,
   useThreadRefs,
   useThreadShell,
-  useThreadError,
   useThreadStatus,
 } from "../state/entities";
 import ChatView from "./ChatView";
-import { BackgroundThreadContext } from "./chat/backgroundThread";
-import { threadShellHasStarted } from "./ChatView.logic";
+import { threadHasStarted } from "./ChatView.logic";
 import { DiffWorkerPoolProvider } from "./DiffWorkerPoolProvider";
 import { SplitPaneDropHint } from "./SplitPaneDropHint";
-import { PoppedOutThreadState } from "./ThreadPopoutHost";
 import { Button } from "./ui/button";
 import { SidebarInset } from "./ui/sidebar";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
@@ -68,9 +56,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 interface SplitThreadWorkspaceProps {
   /** The thread represented by the browser URL before split-mode reconciliation. */
   currentRouteRef: ScopedThreadRef | null;
-  /** Active group panes minus threads the tag filter hides; see `resolveVisibleSplitPanes`. */
-  paneRefs: readonly ScopedThreadRef[];
-  background?: boolean;
 }
 
 interface DraftPane {
@@ -137,20 +122,17 @@ export function resolveSplitPaneDropPosition(
   return event.clientX < bounds.left + bounds.width / 2 ? "before" : "after";
 }
 
-/**
- * Panes the split may render, or null when the route must use the single view instead: the route
- * thread is hidden (its redirect lives there) or fewer than two panes stay visible.
- */
-export function resolveVisibleSplitPanes(input: {
-  paneRefs: readonly ScopedThreadRef[];
-  hiddenKeys: ReadonlySet<string>;
-  routeRef: ScopedThreadRef;
-}): readonly ScopedThreadRef[] | null {
-  if (input.hiddenKeys.has(hiddenThreadKey(input.routeRef))) return null;
-  const visible = input.paneRefs.filter(
-    (paneRef) => !input.hiddenKeys.has(hiddenThreadKey(paneRef)),
-  );
-  return visible.length >= 2 ? visible : null;
+export function resolveSplitRightPanelOwner(input: {
+  paneKeys: readonly string[];
+  activePaneKey: string | null;
+  currentOwnerKey: string | null;
+  openPanelKeys: ReadonlySet<string>;
+}): string | null {
+  const paneHasOpenPanel = (paneKey: string | null): paneKey is string =>
+    paneKey !== null && input.paneKeys.includes(paneKey) && input.openPanelKeys.has(paneKey);
+  if (paneHasOpenPanel(input.activePaneKey)) return input.activePaneKey;
+  if (paneHasOpenPanel(input.currentOwnerKey)) return input.currentOwnerKey;
+  return input.paneKeys.find((paneKey) => input.openPanelKeys.has(paneKey)) ?? null;
 }
 
 function routeToPane(
@@ -178,15 +160,12 @@ function SplitThreadPane(props: {
   threadRef: ScopedThreadRef;
   draftPane: DraftPane | undefined;
   active: boolean;
-  background: boolean;
   isRightPanelOwner: boolean;
-  animatePanelEntry: boolean;
   paneIndex: number;
   gridClassName: string;
   canStackUnder: boolean;
   dropTarget: SplitPaneDropTarget | null;
   canPlaceThread: (threadRef: ScopedThreadRef | null) => boolean;
-  isExistingPane: (threadRef: ScopedThreadRef | null) => boolean;
   onActivate: () => void;
   onDetach: () => void;
   onDropTargetChange: (target: SplitPaneDropTarget | null) => void;
@@ -197,17 +176,14 @@ function SplitThreadPane(props: {
   ) => void;
   headerSlot: HTMLElement | null;
   rightPanelSlot: HTMLElement | null;
-  workspaceSlot: HTMLElement | null;
 }) {
   const {
     active,
-    background,
     canPlaceThread,
-    isExistingPane,
     draftPane,
+    dropTarget,
     headerSlot,
     isRightPanelOwner,
-    animatePanelEntry,
     onActivate,
     onDetach,
     onDropTargetChange,
@@ -215,55 +191,49 @@ function SplitThreadPane(props: {
     canStackUnder,
     gridClassName,
     paneIndex,
-    slot,
-    canStackVertically,
-    canInsertColumn,
-    paneColumns,
-    gridHasTwoRows,
     rightPanelSlot,
-    workspaceSlot,
     threadRef,
   } = props;
-  const gt = useGT();
   const navigate = useNavigate();
-  const poppedOut = useThreadPopout(threadRef) !== undefined;
-  const serverThread = useThreadProjection(threadRef);
+  const serverThread = useThread(threadRef);
   const serverThreadShell = useThreadShell(threadRef);
   const serverThreadStatus = useThreadStatus(threadRef);
-  const serverThreadError = useThreadError(threadRef);
   const threadSyncPhase = resolveThreadSyncPhase({
     detailExists: serverThread !== null,
     shellExists: serverThreadShell !== null,
     status: serverThreadStatus,
-    hasError: serverThreadError !== null,
   });
-  const projectId = serverThreadShell?.projectId ?? draftPane?.projectId;
-  const projectRef = projectId ? scopeProjectRef(threadRef.environmentId, projectId) : null;
+  const projectRef = useMemo(() => {
+    const projectId = serverThread?.projectId ?? draftPane?.projectId;
+    return projectId ? scopeProjectRef(threadRef.environmentId, projectId) : null;
+  }, [draftPane?.projectId, serverThread?.projectId, threadRef.environmentId]);
   const project = useProject(projectRef);
-  const serverThreadStarted = threadShellHasStarted(serverThreadShell);
+  const serverThreadStarted = threadHasStarted(serverThread);
   const threadKey = scopedThreadKey(threadRef);
+  const isDropTarget = dropTarget?.paneKey === threadKey;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Promote a draft when its server thread starts and synchronize the route.
   useEffect(() => {
-    if (background || !draftPane || !serverThreadStarted) {
+    if (!draftPane || !serverThreadStarted) {
       return;
     }
 
+    finalizePromotedDraftThreadByRef(threadRef);
     if (active) {
       void navigate({
         to: "/$environmentId/$threadId",
         params: buildThreadRouteParams(threadRef),
         replace: true,
-      }).then(() => finalizePromotedDraftThreadByRef(threadRef));
-      return;
+      });
     }
-    finalizePromotedDraftThreadByRef(threadRef);
-  }, [active, background, draftPane, navigate, serverThreadStarted, threadRef]);
+  }, [active, draftPane, navigate, serverThreadStarted, threadRef]);
 
-  const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
-    beginSplitThreadDrag(event.dataTransfer, threadRef);
-  };
-  const handleDragEnd = () => {
+  const handleDragStart = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      beginSplitThreadDrag(event.dataTransfer, threadRef);
+    },
+    [threadRef],
+  );
+  const handleDragEnd = useCallback(() => {
     endSplitThreadDrag();
     onDropTargetChange(null);
   }, [onDropTargetChange]);
@@ -289,13 +259,15 @@ function SplitThreadPane(props: {
       const nextTarget = event.relatedTarget;
       if (nextTarget instanceof Node && event.currentTarget.contains(nextTarget)) return;
       onDropTargetChange(null);
-      return;
-    }
-    const position = resolveSplitPaneDropPosition(event, event.currentTarget, {
-      canStackVertically,
-      canInsertColumn: canInsertColumn || isExistingPane(draggedRef),
-    });
-    if (!position) {
+    },
+    [onDropTargetChange],
+  );
+  const handleDrop = useCallback(
+    (event: DragEvent<HTMLDivElement>) => {
+      if (!hasSplitThreadDrag(event.dataTransfer)) return;
+      const draggedRef = readSplitThreadDrag(event.dataTransfer);
+      event.preventDefault();
+      event.stopPropagation();
       onDropTargetChange(null);
       if (!draggedRef || !canPlaceThread(draggedRef)) return;
       const position = resolveSplitPaneDropPosition(event, event.currentTarget, canStackUnder);
@@ -304,11 +276,11 @@ function SplitThreadPane(props: {
     [canPlaceThread, canStackUnder, onDropTargetChange, onPlaceThread, paneIndex],
   );
 
-  if (!serverThreadShell && !draftPane) {
+  if (!serverThread && !draftPane) {
     return null;
   }
 
-  const threadTitle = serverThreadShell?.title ?? "New thread";
+  const threadTitle = serverThread?.title ?? "New thread";
   const projectName = project?.title ?? "Project unavailable";
   return (
     <div
@@ -318,14 +290,7 @@ function SplitThreadPane(props: {
         active && "z-10",
       )}
       data-split-thread-pane
-      data-split-thread-pane-key={threadKey}
-      data-split-thread-pane-column={slot.column}
-      data-split-thread-pane-can-stack={canStackVertically ? "true" : "false"}
       data-split-thread-pane-active={active}
-      style={{
-        gridColumn: slot.column + 1,
-        gridRow: slot.spansBothRows && gridHasTwoRows ? "1 / span 2" : slot.row + 1,
-      }}
       onDragLeave={handleDragLeave}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
@@ -340,7 +305,7 @@ function SplitThreadPane(props: {
         <GripVerticalIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground/55" />
         <span className="min-w-0 flex-1 text-left leading-tight">
           <span className="block truncate text-xs font-medium text-foreground">{threadTitle}</span>
-          <span className="mt-0.5 block truncate text-2xs text-muted-foreground/75">
+          <span className="mt-0.5 block truncate text-[11px] text-muted-foreground/75">
             {projectName}
           </span>
         </span>
@@ -348,7 +313,7 @@ function SplitThreadPane(props: {
           <TooltipTrigger
             render={
               <Button
-                aria-label={gt`Detach ${{ threadTitle }} from split view`}
+                aria-label={`Detach ${threadTitle} from split view`}
                 className="shrink-0"
                 draggable={false}
                 size="icon-xs"
@@ -363,15 +328,11 @@ function SplitThreadPane(props: {
           >
             <PanelLeftCloseIcon className="size-3.5" />
           </TooltipTrigger>
-          <TooltipPopup side="bottom">
-            <T>Detach from split view</T>
-          </TooltipPopup>
+          <TooltipPopup side="bottom">Detach from split view</TooltipPopup>
         </Tooltip>
       </div>
       <div className="flex min-h-0 min-w-0 flex-1">
-        {poppedOut ? (
-          <PoppedOutThreadState threadRef={threadRef} />
-        ) : draftPane && !serverThreadStarted ? (
+        {draftPane && !serverThreadStarted ? (
           <ChatView
             environmentId={threadRef.environmentId}
             threadId={threadRef.threadId}
@@ -380,11 +341,9 @@ function SplitThreadPane(props: {
             paneMode={{
               isActive: active,
               isRightPanelOwner,
-              animatePanelEntry,
               onActivate,
               headerSlot,
               rightPanelSlot,
-              workspaceSlot,
             }}
           />
         ) : (
@@ -396,15 +355,16 @@ function SplitThreadPane(props: {
             paneMode={{
               isActive: active,
               isRightPanelOwner,
-              animatePanelEntry,
               onActivate,
               headerSlot,
               rightPanelSlot,
-              workspaceSlot,
             }}
           />
         )}
       </div>
+      {isDropTarget ? (
+        <SplitPaneDropHint className="inset-0" position={dropTarget.position} />
+      ) : null}
     </div>
   );
 }
@@ -413,11 +373,7 @@ function SplitThreadPane(props: {
  * Hosts all split panes while keeping the app-level right chrome owned by only
  * the focused pane. The URL remains a normal single-thread URL for that pane.
  */
-export function SplitThreadWorkspace({
-  currentRouteRef,
-  paneRefs,
-  background = false,
-}: SplitThreadWorkspaceProps) {
+export function SplitThreadWorkspace({ currentRouteRef }: SplitThreadWorkspaceProps) {
   const navigate = useNavigate();
   const paneRefs = useSplitViewStore(selectSplitPaneRefs);
   const bottomPaneKeys = useSplitViewStore(
@@ -428,39 +384,19 @@ export function SplitThreadWorkspace({
     [bottomPaneKeys, paneRefs],
   );
   const activePane = useSplitViewStore(selectActiveSplitPane);
-  const popouts = useThreadPopoutStore((state) => state.popouts);
   const splitActive = useSplitViewStore(selectIsSplitViewActive);
-  const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
   const serverThreadRefs = useThreadRefs();
   const draftThreadsById = useComposerDraftStore((state) => state.draftThreadsByThreadKey);
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [rightPanelSlot, setRightPanelSlot] = useState<HTMLDivElement | null>(null);
-  const [workspaceSlot, setWorkspaceSlot] = useState<HTMLDivElement | null>(null);
+  const rightPanelStateByThreadKey = useRightPanelStore((state) => state.byThreadKey);
+  const [rightPanelOwnerThreadKey, setRightPanelOwnerThreadKey] = useState<string | null>(null);
   const [dropTarget, setDropTarget] = useState<SplitPaneDropTarget | null>(null);
-  const bottomPaneKeys = activeGroup?.bottomPaneKeys ?? [];
-  const paneSlots = resolveSplitPaneSlots(paneRefs, bottomPaneKeys);
-  const paneColumns = paneSlots.map((slot) => slot.column);
-  const canInsertColumn = new Set(paneColumns).size < SPLIT_VIEW_MAX_COLUMNS;
-  const gridHasTwoRows = paneSlots.some((slot) => slot.row === 1);
-  const dropHintSlot =
-    paneSlots[paneRefs.findIndex((paneRef) => scopedThreadKey(paneRef) === dropTarget?.paneKey)];
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to external split drag targets.
-  useEffect(
-    () =>
-      subscribePointerSplitDropTarget((target) => {
-        setDropTarget(
-          target?.kind === "split" && target.paneKey !== null && target.position !== null
-            ? { paneKey: target.paneKey, position: target.position }
-            : null,
-        );
-      }),
-    [],
-  );
   const paneGridAnimationRef = useRef<{
     node: HTMLElement;
     controller: ReturnType<typeof autoAnimate>;
   } | null>(null);
-  const attachPaneGridAutoAnimateRef = (node: HTMLElement | null) => {
+  const attachPaneGridAutoAnimateRef = useCallback((node: HTMLElement | null) => {
     if (paneGridAnimationRef.current?.node === node) {
       return;
     }
@@ -468,86 +404,70 @@ export function SplitThreadWorkspace({
     paneGridAnimationRef.current = node
       ? { node, controller: autoAnimate(node, SPLIT_PANE_ANIMATION_OPTIONS) }
       : null;
-  };
+  }, []);
 
-  const draftPaneByThreadKey = new Map<string, DraftPane>();
-  for (const [rawDraftId, draft] of Object.entries(draftThreadsById)) {
-    const threadRef = scopeThreadRef(draft.environmentId, draft.threadId);
-    draftPaneByThreadKey.set(scopedThreadKey(threadRef), {
-      draftId: DraftId.make(rawDraftId),
-      projectId: draft.projectId,
-      threadRef,
-    });
-  }
+  const draftPaneByThreadKey = useMemo(() => {
+    const entries = new Map<string, DraftPane>();
+    for (const [rawDraftId, draft] of Object.entries(draftThreadsById)) {
+      const threadRef = scopeThreadRef(draft.environmentId, draft.threadId);
+      entries.set(scopedThreadKey(threadRef), {
+        draftId: DraftId.make(rawDraftId),
+        projectId: draft.projectId,
+        threadRef,
+      });
+    }
+    return entries;
+  }, [draftThreadsById]);
 
-  const availablePaneRefsByKey = new Map<string, ScopedThreadRef>();
-  for (const threadRef of serverThreadRefs) {
-    availablePaneRefsByKey.set(scopedThreadKey(threadRef), threadRef);
-  }
-  for (const draftPane of draftPaneByThreadKey.values()) {
-    availablePaneRefsByKey.set(scopedThreadKey(draftPane.threadRef), draftPane.threadRef);
-  }
-  const availablePaneRefs = [...availablePaneRefsByKey.values()];
+  const availablePaneRefs = useMemo(() => {
+    const available = new Map<string, ScopedThreadRef>();
+    for (const threadRef of serverThreadRefs) {
+      available.set(scopedThreadKey(threadRef), threadRef);
+    }
+    for (const draftPane of draftPaneByThreadKey.values()) {
+      available.set(scopedThreadKey(draftPane.threadRef), draftPane.threadRef);
+    }
+    return [...available.values()];
+  }, [draftPaneByThreadKey, serverThreadRefs]);
 
-  const navigateToPane = (threadRef: ScopedThreadRef) => {
-    routeToPane(navigate, threadRef, draftPaneByThreadKey.get(scopedThreadKey(threadRef)));
-  };
+  const navigateToPane = useCallback(
+    (threadRef: ScopedThreadRef) => {
+      routeToPane(navigate, threadRef, draftPaneByThreadKey.get(scopedThreadKey(threadRef)));
+    },
+    [draftPaneByThreadKey, navigate],
+  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Reconcile saved split panes with loaded environments and the route.
   useEffect(() => {
-    // A partially loaded environment list cannot prove that a saved pane is gone.
-    if (background || !allProjectSnapshotsReady) return;
+    // Persisted layouts are restored before thread bootstrap completes. Waiting
+    // for at least one known thread prevents that short loading interval from
+    // erasing a valid saved layout.
+    if (availablePaneRefs.length === 0) return;
     const fallback = useSplitViewStore.getState().reconcilePanes(availablePaneRefs);
     if (fallback) {
       navigateToPane(fallback);
     }
-  }, [background, allProjectSnapshotsReady, availablePaneRefs, navigateToPane]);
+  }, [availablePaneRefs, navigateToPane]);
 
   const activePaneKey = activePane ? scopedThreadKey(activePane) : null;
-  const paneRefsInGroup = activeGroup?.paneRefs;
-  const panelPaneRefs =
-    popouts.length === 0
-      ? paneRefsInGroup
-      : paneRefsInGroup?.filter(
-          (ref) => !popouts.some((popout) => popout.key === scopedThreadKey(ref)),
-        );
-  const panelOwnerKey = popouts.some((popout) => popout.key === activePaneKey)
-    ? null
-    : activePaneKey;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Apply split visibility to the external panel store before the new layout paints.
-  useLayoutEffect(() => {
-    useRightPanelStore
-      .getState()
-      .setSplitPanelScope(activeGroup?.id ?? null, panelPaneRefs, panelOwnerKey);
-  }, [activeGroup?.id, panelPaneRefs, panelOwnerKey]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore standalone visibility when the split workspace unmounts.
-  useLayoutEffect(() => () => useRightPanelStore.getState().setSplitPanelScope(null), []);
-  const activePanel = useRightPanelStore((state) =>
-    panelOwnerKey === null ? undefined : state.byThreadKey[panelOwnerKey],
-  );
-  const rightPanelOpen = useRightPanelStore(
-    (state) =>
-      panelOwnerKey !== null &&
-      state.splitPanel?.groupId === activeGroup?.id &&
-      state.splitPanel?.open === true,
-  );
-  const rightPanelMaximized = rightPanelOpen && activePanel?.maximized === true;
-  const [panelEntry, setPanelEntry] = useState(() => ({
-    activePaneKey,
-    open: rightPanelOpen,
-    animate: true,
-  }));
-  if (panelEntry.activePaneKey !== activePaneKey || panelEntry.open !== rightPanelOpen) {
-    setPanelEntry({
-      activePaneKey,
-      open: rightPanelOpen,
-      animate: !panelEntry.open || !rightPanelOpen,
-    });
-  }
-  const currentRouteKey = currentRouteRef ? scopedThreadKey(currentRouteRef) : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep split navigation and the router in step.
   useEffect(() => {
-    if (background) return;
+    const paneKeys = paneRefs.map(scopedThreadKey);
+    const openPanelKeys = new Set(
+      paneRefs.flatMap((paneRef) => {
+        const paneKey = scopedThreadKey(paneRef);
+        return rightPanelStateByThreadKey[paneKey]?.isOpen ? [paneKey] : [];
+      }),
+    );
+    setRightPanelOwnerThreadKey((currentOwnerKey) =>
+      resolveSplitRightPanelOwner({
+        paneKeys,
+        activePaneKey,
+        currentOwnerKey,
+        openPanelKeys,
+      }),
+    );
+  }, [activePaneKey, paneRefs, rightPanelStateByThreadKey]);
+  const currentRouteKey = currentRouteRef ? scopedThreadKey(currentRouteRef) : null;
+  useEffect(() => {
     const state = useSplitViewStore.getState();
     const currentActivePane = selectActiveSplitPane(state);
     const pendingThreadKey = state.pendingNavigationThreadKey;
@@ -584,28 +504,22 @@ export function SplitThreadWorkspace({
       return;
     }
     navigateToPane(currentActivePane);
-  }, [
-    background,
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Activation must rerun routing, which reads the active pane from the store.
-    activePane,
-    activePaneKey,
-    currentRouteKey,
-    currentRouteRef,
-    navigateToPane,
-    paneRefs,
-  ]);
+  }, [activePane, activePaneKey, currentRouteKey, currentRouteRef, navigateToPane, paneRefs]);
 
-  const activatePane = (threadRef: ScopedThreadRef) => {
-    const threadKey = scopedThreadKey(threadRef);
-    if (
-      useSplitViewStore.getState().activeThreadKey === threadKey &&
-      currentRouteKey === threadKey
-    ) {
-      return;
-    }
-    useSplitViewStore.getState().activatePane(threadRef);
-    navigateToPane(threadRef);
-  };
+  const activatePane = useCallback(
+    (threadRef: ScopedThreadRef) => {
+      const threadKey = scopedThreadKey(threadRef);
+      if (
+        useSplitViewStore.getState().activeThreadKey === threadKey &&
+        currentRouteKey === threadKey
+      ) {
+        return;
+      }
+      useSplitViewStore.getState().activatePane(threadRef);
+      navigateToPane(threadRef);
+    },
+    [currentRouteKey, navigateToPane],
+  );
 
   const canPlaceThread = useCallback(
     (threadRef: ScopedThreadRef | null) => {
@@ -738,103 +652,12 @@ export function SplitThreadWorkspace({
             </div>
           </div>
           <div
-            ref={setWorkspaceSlot}
-            className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background"
-          >
-            {/* Maximizing collapses the panes like the single chat column. The header slot
-                stays interactive: it hosts the fixed titlebar restore control. */}
-            <div
-              className={cn(
-                "flex min-h-0 min-w-0 flex-col overflow-hidden",
-                rightPanelMaximized ? "w-0 flex-none" : "flex-1",
-              )}
-            >
-              <div
-                ref={setHeaderSlot}
-                className="relative z-20 min-w-0 shrink-0"
-                data-split-workspace-header
-              />
-              <div
-                ref={attachPaneGridAutoAnimateRef}
-                className={cn(
-                  "relative grid min-h-0 min-w-0 flex-1 gap-px overflow-hidden bg-border",
-                  splitThreadGridColumnClassName(paneRefs.length, paneSlots),
-                  gridHasTwoRows ? "grid-rows-2" : "grid-rows-1",
-                )}
-                data-split-thread-grid
-                data-chat-column-maximized-away={rightPanelMaximized ? "true" : "false"}
-                inert={rightPanelMaximized}
-                onDragEnd={() => {
-                  endSplitThreadDrag();
-                  setDropTarget(null);
-                }}
-                onDragOver={handleGridDragOver}
-                onDrop={handleGridDrop}
-              >
-                {paneRefs.map((threadRef, paneIndex) => {
-                  const threadKey = scopedThreadKey(threadRef);
-                  const slot = paneSlots[paneIndex];
-                  if (!slot) return null;
-                  return (
-                    <SplitThreadPane
-                      key={threadKey}
-                      threadRef={threadRef}
-                      draftPane={draftPaneByThreadKey.get(threadKey)}
-                      active={threadKey === activePaneKey}
-                      background={background}
-                      isRightPanelOwner={threadKey === activePaneKey}
-                      animatePanelEntry={panelEntry.animate}
-                      paneIndex={paneIndex}
-                      slot={slot}
-                      gridHasTwoRows={gridHasTwoRows}
-                      canStackVertically={canStackUnderSplitPane(
-                        paneRefs,
-                        bottomPaneKeys,
-                        paneIndex,
-                      )}
-                      canInsertColumn={canInsertColumn}
-                      paneColumns={paneColumns}
-                      canPlaceThread={canPlaceThread}
-                      isExistingPane={isExistingPane}
-                      onActivate={() => activatePane(threadRef)}
-                      onDetach={() => detachPane(threadRef)}
-                      onDropTargetChange={setDropTarget}
-                      onPlaceThread={placeThread}
-                      headerSlot={headerSlot}
-                      rightPanelSlot={rightPanelSlot}
-                      workspaceSlot={workspaceSlot}
-                    />
-                  );
-                })}
-                {dropTarget && dropHintSlot ? (
-                  <SplitPaneDropHint
-                    className="inset-0"
-                    position={dropTarget.position}
-                    style={{
-                      gridColumn: `${dropHintSlot.column + 1} / span 1`,
-                      gridRow:
-                        gridHasTwoRows &&
-                        (dropHintSlot.spansBothRows ||
-                          dropTarget.position === "before" ||
-                          dropTarget.position === "after")
-                          ? "1 / span 2"
-                          : dropHintSlot.row + 1,
-                    }}
-                  />
-                ) : null}
-              </div>
-            </div>
-            <div
-              ref={setRightPanelSlot}
-              className={cn(
-                "relative flex min-h-0 min-w-0",
-                rightPanelMaximized ? "flex-1" : "shrink-0",
-              )}
-              data-split-workspace-right-panel
-            />
-          </div>
-        </DiffWorkerPoolProvider>
-      </BackgroundThreadContext>
+            ref={setRightPanelSlot}
+            className="relative flex min-h-0 min-w-0 shrink-0"
+            data-split-workspace-right-panel
+          />
+        </div>
+      </DiffWorkerPoolProvider>
     </SidebarInset>
   );
 }
