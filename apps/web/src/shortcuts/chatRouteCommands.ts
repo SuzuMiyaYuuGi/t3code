@@ -1,4 +1,8 @@
-import { AuthPreviewOperateScope, type EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthPreviewOperateScope,
+  EnvironmentId,
+  type EnvironmentId as EnvironmentIdType,
+} from "@t3tools/contracts";
 import type { AnyRouter } from "@tanstack/react-router";
 import { msg, mSource, type M } from "gt-react";
 
@@ -29,7 +33,7 @@ import { isRightPanelOpen, selectActiveRightPanel, useRightPanelStore } from "..
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   buildSidebarProjectSnapshots,
-  resolveSidebarProjectScopeKeys,
+  resolveSidebarProjectScope,
   scopeSidebarProjectGroupsToEnvironment,
 } from "../sidebarProjectGrouping";
 import { readProjects, readThreadShell } from "../state/entities";
@@ -97,9 +101,21 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       useUiStateStore.getState().sidebarEnvironmentScopeId,
       [...appAtomRegistry.get(environmentPresentations.presentationsAtom).keys()],
     );
+    const scopedActiveThread =
+      activeThread !== null &&
+      environmentScopeId !== null &&
+      activeThread.environmentId !== environmentScopeId
+        ? null
+        : activeThread;
+    const scopedActiveDraftThread =
+      activeDraftThread !== null &&
+      environmentScopeId !== null &&
+      activeDraftThread.environmentId !== environmentScopeId
+        ? null
+        : activeDraftThread;
     return {
-      activeDraftThread,
-      activeThread: activeThread ?? undefined,
+      activeDraftThread: scopedActiveDraftThread,
+      activeThread: scopedActiveThread ?? undefined,
       defaultProjectRef: resolveDefaultProjectRef(
         readProjects(),
         useUiStateStore.getState().projectOrder,
@@ -123,7 +139,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       },
       m,
     );
-  const canOperatePreview = (environmentId: EnvironmentId) =>
+  const canOperatePreview = (environmentId: EnvironmentIdType) =>
     readEnvironmentScope(environmentId, AuthPreviewOperateScope);
 
   const claim = (event: KeyboardEvent) => {
@@ -150,8 +166,13 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       "chat.newLocal": startNewLocal,
       "chat.newWithoutProject": (event) => {
         const { activeThread, activeDraftThread } = readThreadContext();
+        const environmentScopeId = resolveSidebarEnvironmentScope(
+          useUiStateStore.getState().sidebarEnvironmentScopeId,
+          [...appAtomRegistry.get(environmentPresentations.presentationsAtom).keys()],
+        );
         const environmentId = scratch.scratchEnvironmentId(
           activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null,
+          environmentScopeId === null ? null : EnvironmentId.make(environmentScopeId),
         );
         if (environmentId === null) return;
         claim(event);
@@ -160,7 +181,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       "chat.new": (event) => {
         const groups = readProjectGroups();
         const settings = getClientSettings();
-        const scopeKeys = resolveSidebarProjectScopeKeys({
+        const projectScope = resolveSidebarProjectScope({
           groups,
           keys: useUiStateStore.getState().sidebarProjectScopeKeys,
           settings: selectProjectGroupingSettings(settings),
@@ -176,7 +197,9 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         );
         const { activeThread, activeDraftThread } = readThreadContext();
         const scopedGroups = pickableProjectGroups(machineGroups).filter(
-          (group) => scopeKeys.length === 0 || scopeKeys.includes(group.projectKey),
+          (group) =>
+            projectScope.projectGroups.length > 0 &&
+            projectScope.projectGroups.some((scoped) => scoped.projectKey === group.projectKey),
         );
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,

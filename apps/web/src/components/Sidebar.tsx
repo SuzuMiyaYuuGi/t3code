@@ -1375,13 +1375,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     settings: projectGroupingSettings,
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   });
-  const scopedProjectGroups = scopeSidebarProjectGroupsToEnvironment(
+  const scopedProjectGroupsForMachine = scopeSidebarProjectGroupsToEnvironment(
     chosenProjectGroups,
     environmentScopeId,
     primaryEnvironmentId,
   ).filter((group) => group.memberProjectRefs.length > 0);
-  const projectScopeKeysForMachine =
-    machineProjectKeys === null
+  const hasMachineProjectScope =
+    chosenProjectGroups.length === 0 || scopedProjectGroupsForMachine.length > 0;
+  const scopedProjectGroups = hasMachineProjectScope ? scopedProjectGroupsForMachine : [];
+  const projectScopeKeysForMachine = !hasMachineProjectScope
+    ? machineProjectKeys
+    : machineProjectKeys === null
       ? chosenScopeProjectKeys
       : chosenScopeProjectKeys === null
         ? machineProjectKeys
@@ -1436,7 +1440,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? threads.find((candidate) => threadShellKey(candidate) === key)
         : undefined,
   });
-  const projectScopeKeys = revealWidensScope ? [] : chosenProjectScopeKeys;
+  const projectScopeKeys =
+    revealWidensScope || !hasMachineProjectScope ? [] : chosenProjectScopeKeys;
   const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
   const toggleProjectScopeKey = useStableCallback((key: string) =>
     setProjectScopeKeys(
@@ -1515,7 +1520,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const draggedProject =
     draggedProjectKey === null
       ? undefined
-      : projectGroups.find((group) => group.projectKey === draggedProjectKey);
+      : machineScopedProjectGroups.find((group) => group.projectKey === draggedProjectKey);
   const dropProject = useStableCallback((target: SidebarProjectSnapshot) => {
     if (!draggedProject) return;
     const from = projectGroups.findIndex((group) => group.projectKey === draggedProject.projectKey);
@@ -1623,7 +1628,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     activeKeys,
     activeReorderableThreadKeys,
   } = useSidebarThreads({
-    projectScopeKey,
+    projectScopeKey:
+      environmentScopeId === null
+        ? projectScopeKey
+        : `${environmentScopeId}\n${projectScopeKey ?? ""}`,
     scopedProjectKeys,
     serverConfigs,
     connectedEnvironmentIds,
@@ -4334,7 +4342,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           {/* A scope can hide every active thread; say so even when its project still has settled ones. */}
           {showEmptyState ? (
             <div className="flex flex-col items-center gap-2 px-2 py-6 text-center text-xs text-muted-foreground/60">
-              {projects.length === 0 ? (
+              {machineScopedProjectGroups.length === 0 ? (
                 <>
                   <span>
                     <T>No projects yet</T>

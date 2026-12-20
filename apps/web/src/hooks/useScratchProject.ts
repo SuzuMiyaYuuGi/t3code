@@ -52,7 +52,15 @@ export function createScratchProjectActions(input: {
   };
 
   // The primary (local) environment wins; `fallback` only applies when it offers no scratch root.
-  const scratchEnvironmentId = (fallback: EnvironmentId | null): EnvironmentId | null => {
+  const scratchEnvironmentId = (
+    fallback: EnvironmentId | null,
+    preferredEnvironmentId: EnvironmentId | null = null,
+  ): EnvironmentId | null => {
+    if (preferredEnvironmentId !== null) {
+      return scratchWorkspaceRootFor(preferredEnvironmentId) !== null
+        ? preferredEnvironmentId
+        : null;
+    }
     const primary = input.primaryEnvironmentId();
     if (primary !== null && scratchWorkspaceRootFor(primary) !== null) return primary;
     if (fallback !== null && scratchWorkspaceRootFor(fallback) !== null) return fallback;

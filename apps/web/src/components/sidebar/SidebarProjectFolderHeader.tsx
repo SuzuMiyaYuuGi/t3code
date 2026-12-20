@@ -70,7 +70,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   const canDrop =
     props.onDragProject &&
     props.draggedProject &&
-    props.draggedProject !== group &&
+    props.draggedProject.projectKey !== group.projectKey &&
     folderSection(props.draggedProject) === folderSection(group);
   if (dragOver && !canDrop) setDragOver(false);
   const rowId = sidebarFolderRowId(group.projectKey);

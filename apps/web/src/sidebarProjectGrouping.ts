@@ -39,8 +39,6 @@ export type EnvironmentPresence = "local-only" | "remote-only" | "mixed";
 export interface SidebarProjectGroupMember extends Project {
   physicalProjectKey: string;
   environmentLabel: string | null;
-  isDesktopLocalEnvironment?: boolean;
-  isWslEnvironment?: boolean;
 }
 
 export interface SidebarProjectSnapshot extends Project {
@@ -106,17 +104,17 @@ export function scopeSidebarProjectGroupsToEnvironment(
       const remoteEnvironmentLabels = remoteMembers
         .flatMap((member) => (member.environmentLabel ? [member.environmentLabel] : []))
         .filter((label, index, labels) => labels.indexOf(label) === index);
-      const allRemoteMembersAreDesktopLocal =
-        remoteMembers.length > 0 &&
-        remoteMembers.every((member) => member.isDesktopLocalEnvironment === true);
-      const allRemoteMembersAreWsl =
-        remoteMembers.length > 0 &&
-        remoteMembers.every((member) => member.isWslEnvironment === true);
+      const displayName =
+        representative.isScratch ||
+        memberProjects.length === 1 ||
+        representative.hasCustomTitle === true
+          ? representative.title
+          : (representative.repositoryIdentity?.name ?? representative.title);
       return [
         {
           ...group,
           ...representative,
-          ...(memberProjectRefs[0] ? { environmentId: memberProjectRefs[0].environmentId } : {}),
+          displayName,
           memberProjectRefs,
           memberProjects,
           groupedProjectCount: memberProjects.length,
@@ -130,8 +128,8 @@ export function scopeSidebarProjectGroupsToEnvironment(
                 : remoteMembers.length > 0
                   ? "remote-only"
                   : "local-only",
-          allRemoteMembersAreDesktopLocal,
-          allRemoteMembersAreWsl,
+          allRemoteMembersAreDesktopLocal: group.allRemoteMembersAreDesktopLocal,
+          allRemoteMembersAreWsl: group.allRemoteMembersAreWsl,
           remoteEnvironmentLabels,
         },
       ];
@@ -278,10 +276,6 @@ export function buildSidebarProjectSnapshots(
         ...project,
         physicalProjectKey,
         environmentLabel: input.resolveEnvironmentLabel(project.environmentId),
-        isDesktopLocalEnvironment: (input.isDesktopLocalEnvironment ?? (() => false))(
-          project.environmentId,
-        ),
-        isWslEnvironment: (input.isWslEnvironment ?? (() => false))(project.environmentId),
       }),
     );
     const representative =

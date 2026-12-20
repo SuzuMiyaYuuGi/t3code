@@ -463,7 +463,14 @@ export function resolveDefaultProjectRef(
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
-  if (!fallbackReady) return null;
+  const lastUsedProjectIsInSelectedEnvironment =
+    environmentScopeId === null ||
+    projects.some(
+      (project) =>
+        project.environmentId === environmentScopeId &&
+        scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
+    );
+  if (!fallbackReady && lastUsedProjectIsInSelectedEnvironment) return null;
   const liveProjects = projects.filter((project) => project.archivedAt == null);
   const orderedLiveProjects = orderItemsByPreferredIds({
     items: liveProjects,
@@ -528,9 +535,22 @@ export function useHandleNewThread() {
     sidebarEnvironmentScopeId,
   );
 
+  const scopedActiveThread =
+    activeThread !== null &&
+    sidebarEnvironmentScopeId !== null &&
+    activeThread.environmentId !== sidebarEnvironmentScopeId
+      ? null
+      : activeThread;
+  const scopedActiveDraftThread =
+    activeDraftThread !== null &&
+    sidebarEnvironmentScopeId !== null &&
+    activeDraftThread.environmentId !== sidebarEnvironmentScopeId
+      ? null
+      : activeDraftThread;
+
   return {
-    activeDraftThread,
-    activeThread,
+    activeDraftThread: scopedActiveDraftThread,
+    activeThread: scopedActiveThread,
     defaultProjectRef,
     defaultProjectFallbackReady,
     handleNewThread,

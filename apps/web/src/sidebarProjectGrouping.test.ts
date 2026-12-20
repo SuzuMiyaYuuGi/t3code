@@ -7,11 +7,16 @@ import { scopeSidebarProjectGroupsToEnvironment } from "./sidebarProjectGrouping
 const local = EnvironmentId.make("local");
 const remote = EnvironmentId.make("remote");
 
-function member(id: string, environmentId: EnvironmentId, options: { pinned?: boolean } = {}) {
+function member(
+  id: string,
+  environmentId: EnvironmentId,
+  options: { archived?: boolean; hasCustomTitle?: boolean; pinned?: boolean } = {},
+) {
   return {
     id: ProjectId.make(id),
     environmentId,
     title: id,
+    ...(options.hasCustomTitle ? { hasCustomTitle: true } : {}),
     workspaceRoot: `/workspace/${id}`,
     physicalProjectKey: `${environmentId}:/workspace/${id}`,
     environmentLabel: environmentId,
@@ -20,6 +25,7 @@ function member(id: string, environmentId: EnvironmentId, options: { pinned?: bo
     createdAt: "2026-09-07T00:00:00.000Z",
     updatedAt: "2026-09-07T00:00:00.000Z",
     ...(options.pinned ? { pinnedAt: "2026-09-07T00:00:00.000Z" } : {}),
+    ...(options.archived ? { archivedAt: "2026-09-07T00:00:00.000Z" } : {}),
   } satisfies SidebarProjectGroupMember;
 }
 
@@ -69,5 +75,22 @@ describe("scopeSidebarProjectGroupsToEnvironment", () => {
     expect(
       scopeSidebarProjectGroupsToEnvironment([group([member("local-project", local)])], remote),
     ).toEqual([]);
+  });
+
+  it("does not carry a custom title or pin state from another machine", () => {
+    const localMember = member("Local title", local, { hasCustomTitle: true, pinned: true });
+    const remoteMember = member("Remote title", remote, { archived: true });
+    const [scoped] = scopeSidebarProjectGroupsToEnvironment(
+      [group([localMember, remoteMember])],
+      remote,
+      local,
+    );
+
+    expect(scoped).toMatchObject({
+      displayName: "Remote title",
+      title: "Remote title",
+      pinned: false,
+      archived: true,
+    });
   });
 });

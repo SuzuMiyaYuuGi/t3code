@@ -51,6 +51,7 @@ import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/pro
 import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScope,
+  scopeSidebarProjectGroupsToEnvironment,
 } from "../sidebarProjectGrouping";
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
@@ -528,8 +529,16 @@ export function startThreadNotifications(
       keys: useUiStateStore.getState().sidebarProjectScopeKeys,
       settings,
     });
+    const selectedGroups = scopeSidebarProjectGroupsToEnvironment(
+      scope.projectGroups,
+      environmentScopeId,
+      registry.get(primaryEnvironmentIdAtom),
+    );
     // Machine scope is enforced separately so it remains active while project snapshots load.
-    scopedProjectKeys = scope.scopedProjectKeys;
+    scopedProjectKeys =
+      scope.projectGroups.length > 0 && selectedGroups.length === 0
+        ? null
+        : scope.scopedProjectKeys;
     closeHiddenPending();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {
