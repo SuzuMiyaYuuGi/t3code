@@ -705,6 +705,26 @@ reload persistence).
 
 **Last updated:** 2026-09-23
 
+### DL040 — Multi-gigabyte chat attachments
+
+Chat uploads accept generic files up to 5 GiB each. Files above 50 MiB reach agents
+by path only. Image budgets, native model inputs and browser recording transfers
+retain their existing limits. Web uploads stop after five minutes without progress
+or two hours in total. The server estimates space for the upload, its thread copy
+and concurrent transfers before signing and when the transfer starts.
+
+**Implementation evidence:** `packages/contracts/src/orchestration.ts`,
+`apps/server/src/assets/AttachmentUpload.ts`, `apps/server/src/server.ts`, `apps/web/vite.config.ts`,
+`apps/server/src/provider/Layers/ProviderService.ts`, `apps/server/src/provider/acp/AntigravityAcpSupport.ts`,
+`packages/contracts/src/previewAutomation.ts`, `apps/mobile/src/lib/composerImages.ts`,
+and `apps/web/src/lib/attachmentUploadQueue.ts`.
+
+**Verification:** The web composer uploaded a 1 GiB audio fixture and rejected a file
+over the limit. A separate server test streamed 5 GiB into pending storage, then
+verified the thread copy's byte count and final byte.
+
+**Last updated:** 2026-12-15
+
 ## Merge History
 
 This is an append-only decision record, newest first, with one entry per upstream sync. It explains past integrations but does not by itself establish a current divergence; use the Divergence Log for that. Sync with upstream only when the user explicitly asks. Do not edit past entries.

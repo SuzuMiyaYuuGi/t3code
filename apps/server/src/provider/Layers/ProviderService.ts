@@ -19,9 +19,11 @@ import {
   ProviderRespondToUserInputInput,
   RuntimeRequestId,
   ProviderSendTurnInput,
+  type ChatAttachment,
   type ChatImageAttachment,
   type SnapShotAccessibility,
   type SnapShotAccessibilityNode,
+  PROVIDER_NATIVE_FILE_MAX_BYTES,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   ProviderSessionStartInput,
   ProviderStopSessionInput,
@@ -1651,12 +1653,14 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     }
 
     // Every attachment gets an on-disk path in the prompt so the model's tools
-    // can dereference the actual file. All attachments then go to the adapter,
-    // and each adapter decides what its provider ingests natively. Folded
+    // can dereference the actual file. Keep large files out of native model
+    // inputs. Adapters decide which smaller files they can ingest. Folded
     // clipboard text remains path-only everywhere: eagerly embedding it would
     // spend the same context the client deliberately preserved by folding it.
-    // Unresolvable ids are skipped here and surface as adapter errors when the
+    // For native inputs, unresolved ids surface as adapter errors when the
     // file is read.
+    const pathOnly = (attachment: ChatAttachment) =>
+      attachment.type === "file" && attachment.sizeBytes > PROVIDER_NATIVE_FILE_MAX_BYTES;
     let inputTextWithAttachmentContext = inputTextWithCitations;
     const appendAttachmentContext = (context: string | undefined) => {
       if (context === undefined) return true;
@@ -1685,6 +1689,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             ? `[Pasted text "${attachment.name}" is saved at: ${attachmentPath}. Inspect it as needed.]`
             : `[Attached ${attachment.type} "${attachment.name}" is saved at: ${attachmentPath}]`,
       );
+      if (pathOnly(attachment) && (!attachmentPath || !appended)) {
+        return yield* toValidationError(
+          "ProviderService.sendTurn",
+          `Cannot include the path for '${attachment.name}' in the prompt. Check the attachment or shorten the message.`,
+        );
+      }
       if (isPastedText && !appended) {
         return yield* toValidationError(
           "ProviderService.sendTurn",
@@ -1730,6 +1740,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
 
     const input = {
       ...parsed,
+      ...(parsed.attachments ? { attachments: attachments.filter((file) => !pathOnly(file)) } : {}),
       ...(inputTextWithAttachmentContext !== undefined
         ? { input: inputTextWithAttachmentContext }
         : {}),

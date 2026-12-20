@@ -1,43 +1,39 @@
-import * as AssetSigner from "./AssetSigner.ts";
-import * as DocumentText from "../provider/DocumentText.ts";
+// @effect-diagnostics nodeBuiltinImport:off
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
-import { ChatAttachmentId, PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as Path from "effect/Path";
-import * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import { vi } from "vite-plus/test";
 
-import { extractedTextPath } from "../attachmentPaths.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
+import { base64UrlEncode, signPayload } from "../auth/utils.ts";
 import * as ServerConfig from "../config.ts";
-import {
-  claimPendingAttachments,
-  releaseClaimedAttachments,
-} from "../orchestration-v2/AttachmentClaims.ts";
+import { parseThreadSegmentFromAttachmentId } from "../attachmentStore.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   deletePendingAttachment,
-  FreeDiskBytes,
   issueAttachmentUploadUrl,
   storeAttachmentUpload,
   validateAttachmentUploadToken,
 } from "./AttachmentUpload.ts";
 
-const layerTest = AssetSigner.layer.pipe(
-  Layer.provideMerge(ServerSecretStore.layer),
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, statfs: vi.fn(fs.statfs) };
+});
+
+const testLayer = ServerSecretStore.layer.pipe(
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-attachment-upload-" })),
-  Layer.provideMerge(
-    DocumentText.layer.pipe(
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    ),
-  ),
+  Layer.provideMerge(NodeServices.layer),
 );
 
 const uploadInput = {
@@ -46,86 +42,113 @@ const uploadInput = {
   sizeBytes: 6,
 } as const;
 
+const LegacyAttachmentUploadClaims = Schema.Struct({
+  version: Schema.Literal(1),
+  kind: Schema.Literal("attachment-upload"),
+  attachmentId: Schema.String,
+  name: Schema.String,
+  mimeType: Schema.String,
+  sizeBytes: Schema.Number,
+  expiresAt: Schema.Number,
+});
+const encodeLegacyAttachmentUploadClaims = Schema.encodeEffect(
+  Schema.fromJsonString(LegacyAttachmentUploadClaims),
+);
+
 describe("AttachmentUpload", () => {
-  it.effect.each([false, true])(
-    "persists and replays immutable uploads (hard links unsupported: %s)",
-    (unsupported) =>
-      Effect.gen(function* () {
-        const config = yield* ServerConfig.ServerConfig;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const store = (claims: Parameters<typeof storeAttachmentUpload>[0], bytes: Uint8Array) =>
-          storeAttachmentUpload(claims, bytes).pipe(
-            Effect.provideService(
-              FileSystem.FileSystem,
-              unsupported
-                ? {
-                    ...fileSystem,
-                    link: () =>
-                      Effect.fail(
-                        PlatformError.systemError({
-                          _tag: "Unknown",
-                          module: "FileSystem",
-                          method: "link",
-                        }),
-                      ),
-                  }
-                : fileSystem,
-            ),
-          );
-        const bytes = new TextEncoder().encode(
-          JSON.stringify({
-            cells: [{ cell_type: "markdown", source: ["# Cargo\n", "Violet crates: 19"] }],
-          }),
-        );
-        const issued = yield* issueAttachmentUploadUrl({
-          type: "file",
-          name: "cargo.ipynb",
-          mimeType: "application/x-ipynb+json",
-          sizeBytes: bytes.length,
-        });
-        const claims = yield* validateAttachmentUploadToken(
-          issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
-        );
-        if (!claims) throw new Error("Expected upload claims");
-        expect(yield* store(claims, bytes)).toEqual({ ok: true });
-        expect(yield* store(claims, bytes)).toEqual({ ok: true });
-        const filePath = path.join(config.attachmentsDir, `${issued.attachmentId}.ipynb`);
-        const sidecar = extractedTextPath(filePath);
-        expect(yield* fileSystem.readFileString(sidecar)).toContain("Violet crates: 19");
-        const replacement = new TextEncoder().encode(
-          new TextDecoder().decode(bytes).replace("Violet crates: 19", "Violet crates: 28"),
-        );
-        expect(yield* store(claims, replacement)).toMatchObject({
-          ok: false,
-          status: 409,
-        });
-        expect(yield* fileSystem.readFile(filePath)).toEqual(Buffer.from(bytes));
-        expect(yield* fileSystem.readFileString(sidecar)).toContain("Violet crates: 19");
-        const claimed = yield* claimPendingAttachments({
-          threadId: "document-thread",
-          attachments: [
-            {
-              type: "file",
-              id: ChatAttachmentId.make(issued.attachmentId),
-              name: claims.name,
-              mimeType: claims.mimeType,
-              sizeBytes: bytes.length,
-            },
-          ],
-        });
-        expect(claimed.claimedPaths).toHaveLength(2);
-        expect(yield* fileSystem.readFileString(claimed.claimedPaths[1]!)).toContain(
-          "Violet crates: 19",
-        );
-        yield* deletePendingAttachment(issued.attachmentId);
-        expect(yield* fileSystem.exists(filePath)).toBe(false);
-        expect(yield* fileSystem.exists(sidecar)).toBe(false);
-        expect(yield* fileSystem.exists(claimed.claimedPaths[1]!)).toBe(true);
-        yield* releaseClaimedAttachments(claimed.claimedPaths);
-        expect(yield* fileSystem.exists(claimed.claimedPaths[1]!)).toBe(false);
-      }).pipe(Effect.provide(layerTest)),
+  it.effect("signs the attachment metadata and validates the upload token", () =>
+    Effect.gen(function* () {
+      const issued = yield* issueAttachmentUploadUrl(uploadInput);
+      expect(parseThreadSegmentFromAttachmentId(issued.attachmentId)).toBe("pending");
+
+      const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
+      expect(yield* validateAttachmentUploadToken(token)).toMatchObject({
+        kind: "attachment-upload",
+        attachmentId: issued.attachmentId,
+        name: "screenshot.png",
+        mimeType: "image/png",
+        sizeBytes: 6,
+      });
+    }).pipe(Effect.provide(testLayer)),
   );
+
+  it.effect("checks space for both the pending upload and the thread copy before signing", () =>
+    Effect.gen(function* () {
+      const sizeBytes = 5 * 1024 ** 3;
+      const input = {
+        type: "file" as const,
+        name: "recording.m4a",
+        mimeType: "audio/mp4",
+        sizeBytes,
+      };
+      const statfs = vi.mocked(NodeFSP.statfs);
+      try {
+        const disk = { bsize: 1n, blocks: 0n, bfree: 0n, files: 0n, ffree: 0n, type: 0n };
+        statfs.mockResolvedValueOnce({ ...disk, bavail: BigInt(sizeBytes * 2 - 1) });
+        const failure = yield* issueAttachmentUploadUrl(input).pipe(Effect.flip);
+        expect(failure).toMatchObject({
+          _tag: "AttachmentUploadSpaceError",
+          requiredBytes: 2 * sizeBytes,
+        });
+        statfs.mockResolvedValueOnce({ ...disk, bavail: BigInt(sizeBytes * 2) });
+        const issued = yield* issueAttachmentUploadUrl(input);
+        const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
+        expect(yield* validateAttachmentUploadToken(token)).toMatchObject(input);
+      } finally {
+        statfs.mockReset();
+      }
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("accounts for parallel transfers and releases space on cancellation", () =>
+    Effect.gen(function* () {
+      const sizeBytes = 1024 ** 3;
+      const statfs = vi.mocked(NodeFSP.statfs);
+      statfs.mockResolvedValue({
+        bsize: 1n,
+        blocks: 0n,
+        bfree: 0n,
+        files: 0n,
+        ffree: 0n,
+        type: 0n,
+        bavail: BigInt(sizeBytes * 3),
+      });
+      try {
+        const input = {
+          type: "file" as const,
+          name: "voice.m4a",
+          mimeType: "audio/mp4",
+          sizeBytes,
+        };
+        const claimsForFile = Effect.gen(function* () {
+          const issued = yield* issueAttachmentUploadUrl(input);
+          const claims = yield* validateAttachmentUploadToken(
+            issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+          );
+          if (!claims) throw new Error("Expected valid upload claims.");
+          return claims;
+        });
+        const first = yield* claimsForFile;
+        const second = yield* claimsForFile;
+        const started = yield* Deferred.make<void>();
+        const body = Stream.fromEffect(
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        );
+        const upload = yield* storeAttachmentUpload(first, body).pipe(Effect.forkScoped);
+        yield* Deferred.await(started);
+        expect(yield* storeAttachmentUpload(second, Stream.empty)).toMatchObject({ status: 507 });
+        expect(yield* issueAttachmentUploadUrl(input).pipe(Effect.flip)).toMatchObject({
+          requiredBytes: 4 * sizeBytes,
+        });
+        yield* Fiber.interrupt(upload);
+        expect(yield* storeAttachmentUpload(second, Stream.empty)).toMatchObject({ status: 400 });
+        yield* issueAttachmentUploadUrl(input);
+      } finally {
+        statfs.mockReset();
+      }
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("rejects tampered and malformed upload tokens", () =>
     Effect.gen(function* () {
       const issued = yield* issueAttachmentUploadUrl(uploadInput);
@@ -135,14 +158,62 @@ describe("AttachmentUpload", () => {
       expect(yield* validateAttachmentUploadToken(`${payload}x.${signature}`)).toBeNull();
       expect(yield* validateAttachmentUploadToken(`${token}.extra`)).toBeNull();
       expect(yield* validateAttachmentUploadToken("garbage")).toBeNull();
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("accepts unexpired image upload tokens issued before file support", () =>
+    Effect.gen(function* () {
+      const issued = yield* issueAttachmentUploadUrl(uploadInput);
+      const secretStore = yield* ServerSecretStore.ServerSecretStore;
+      const secret = yield* secretStore.getOrCreateRandom("asset-access-signing-key", 32);
+      const encodedPayload = base64UrlEncode(
+        yield* encodeLegacyAttachmentUploadClaims({
+          version: 1,
+          kind: "attachment-upload",
+          attachmentId: issued.attachmentId,
+          name: uploadInput.name,
+          mimeType: uploadInput.mimeType,
+          sizeBytes: uploadInput.sizeBytes,
+          expiresAt: issued.expiresAt,
+        }),
+      );
+      const legacyToken = `${encodedPayload}.${signPayload(encodedPayload, secret)}`;
+
+      expect(yield* validateAttachmentUploadToken(legacyToken)).toMatchObject({
+        type: "image",
+        attachmentId: issued.attachmentId,
+      });
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("rejects expired upload tokens", () =>
+    Effect.gen(function* () {
+      const issued = yield* issueAttachmentUploadUrl(uploadInput);
+      const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
+
+      yield* TestClock.adjust("11 minutes");
+      expect(yield* validateAttachmentUploadToken(token)).toBeNull();
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("removes expired pending uploads while issuing a new upload URL", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const staleId = "pending-00000000-0000-4000-8000-0000000000cc";
+      const stalePath = NodePath.join(config.attachmentsDir, `${staleId}.png`);
+      NodeFS.writeFileSync(stalePath, Buffer.from("pixels"));
+      NodeFS.utimesSync(stalePath, 0, 0);
+
+      yield* TestClock.adjust("25 hours");
+      yield* issueAttachmentUploadUrl(uploadInput);
+
+      expect(NodeFS.existsSync(stalePath)).toBe(false);
+    }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect("stores the expected bytes without leaving temporary files", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
       const issued = yield* issueAttachmentUploadUrl(uploadInput);
       const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
       const claims = yield* validateAttachmentUploadToken(token);
@@ -156,21 +227,17 @@ describe("AttachmentUpload", () => {
       });
       expect(yield* storeAttachmentUpload(claims, new Uint8Array(6))).toEqual({ ok: true });
       expect(
-        yield* fileSystem.exists(path.join(config.attachmentsDir, `${issued.attachmentId}.png`)),
+        NodeFS.existsSync(NodePath.join(config.attachmentsDir, `${issued.attachmentId}.png`)),
       ).toBe(true);
       expect(
-        (yield* fileSystem.readDirectory(config.attachmentsDir)).filter((entry) =>
-          entry.endsWith(".part"),
-        ),
+        NodeFS.readdirSync(config.attachmentsDir).filter((entry) => entry.endsWith(".part")),
       ).toEqual([]);
-    }).pipe(Effect.provide(layerTest)),
+    }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect("streams generic files to a path with their original extension", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
       const issued = yield* issueAttachmentUploadUrl({
         type: "file",
         name: "report.PDF",
@@ -191,18 +258,17 @@ describe("AttachmentUpload", () => {
       ).toEqual({ ok: true });
       expect(issued.attachmentId).toMatch(/-pdf$/);
       expect(
-        yield* fileSystem.readFile(path.join(config.attachmentsDir, `${issued.attachmentId}.pdf`)),
+        NodeFS.readFileSync(NodePath.join(config.attachmentsDir, `${issued.attachmentId}.pdf`)),
       ).toEqual(Buffer.from([1, 2, 3, 4, 5, 6]));
 
       yield* deletePendingAttachment(issued.attachmentId);
-      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);
-    }).pipe(Effect.provide(layerTest)),
+      expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([]);
+    }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect("removes partial streamed uploads that exceed their signed size", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
-      const fileSystem = yield* FileSystem.FileSystem;
       const issued = yield* issueAttachmentUploadUrl(uploadInput);
       const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
       const claims = yield* validateAttachmentUploadToken(token);
@@ -214,82 +280,55 @@ describe("AttachmentUpload", () => {
         ok: false,
         status: 400,
       });
-      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);
-    }).pipe(Effect.provide(layerTest)),
+      expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([]);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("removes partial streamed uploads when the upload is interrupted", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const issued = yield* issueAttachmentUploadUrl(uploadInput);
+      const token = issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length);
+      const claims = yield* validateAttachmentUploadToken(token);
+      if (!claims) {
+        throw new Error("Expected valid upload claims.");
+      }
+
+      const nextChunkRequested = yield* Deferred.make<void>();
+      const body = Stream.make(new Uint8Array([1, 2, 3])).pipe(
+        Stream.concat(
+          Stream.fromEffect(
+            Deferred.succeed(nextChunkRequested, undefined).pipe(Effect.andThen(Effect.never)),
+          ),
+        ),
+      );
+      const upload = yield* storeAttachmentUpload(claims, body).pipe(Effect.forkScoped);
+
+      yield* Deferred.await(nextChunkRequested);
+      expect(
+        NodeFS.readdirSync(config.attachmentsDir).filter((entry) => entry.endsWith(".part")),
+      ).toHaveLength(1);
+
+      yield* Fiber.interrupt(upload);
+      expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([]);
+    }).pipe(Effect.provide(testLayer)),
   );
 
   it.effect("deletes pending uploads without deleting thread-owned copies", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
       const uuid = "00000000-0000-4000-8000-0000000000dd";
-      const pendingPath = path.join(config.attachmentsDir, `pending-${uuid}.png`);
-      const claimedPath = path.join(config.attachmentsDir, `thread-1-${uuid}.png`);
-      yield* fileSystem.writeFileString(pendingPath, "pixels");
-      yield* fileSystem.writeFileString(claimedPath, "pixels");
+      const pendingPath = NodePath.join(config.attachmentsDir, `pending-${uuid}.png`);
+      const claimedPath = NodePath.join(config.attachmentsDir, `thread-1-${uuid}.png`);
+      NodeFS.writeFileSync(pendingPath, Buffer.from("pixels"));
+      NodeFS.writeFileSync(claimedPath, Buffer.from("pixels"));
 
       yield* deletePendingAttachment(`pending-${uuid}`);
       yield* deletePendingAttachment(`pending-${uuid}`);
       yield* deletePendingAttachment(`thread-1-${uuid}`);
 
-      expect(yield* fileSystem.exists(pendingPath)).toBe(false);
-      expect(yield* fileSystem.exists(claimedPath)).toBe(true);
-    }).pipe(Effect.provide(layerTest)),
+      expect(NodeFS.existsSync(pendingPath)).toBe(false);
+      expect(NodeFS.existsSync(claimedPath)).toBe(true);
+    }).pipe(Effect.provide(testLayer)),
   );
-
-  it.effect("counts large uploads in progress against the free disk space", () => {
-    const sizeBytes = PROVIDER_SEND_TURN_MAX_FILE_BYTES + 1;
-    // One byte short of two uploads: each needs its size twice, on top of the 1 GiB reserve.
-    const freeDiskBytes = sizeBytes * 4 + 1024 ** 3 - 1;
-    return Effect.gen(function* () {
-      const config = yield* ServerConfig.ServerConfig;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const largeClaims = Effect.fn(function* (name: string) {
-        const issued = yield* issueAttachmentUploadUrl({
-          type: "file",
-          name,
-          mimeType: "video/mp4",
-          sizeBytes,
-        });
-        const claims = yield* validateAttachmentUploadToken(
-          issued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
-        );
-        if (!claims) {
-          throw new Error("Expected valid upload claims.");
-        }
-        return claims;
-      });
-
-      // The first upload keeps its whole claim while its bytes arrive.
-      const reading = yield* Deferred.make<void>();
-      const first = yield* storeAttachmentUpload(
-        yield* largeClaims("first.mp4"),
-        Stream.make(new Uint8Array(1)).pipe(
-          Stream.concat(
-            Stream.fromEffect(Deferred.succeed(reading, undefined)).pipe(
-              Stream.flatMap(() => Stream.never),
-            ),
-          ),
-        ),
-      ).pipe(Effect.forkChild);
-      yield* Deferred.await(reading);
-
-      const second = yield* largeClaims("second.mp4");
-      expect(
-        yield* storeAttachmentUpload(second, Stream.die("A refused upload must not be read.")),
-      ).toMatchObject({ ok: false, status: 507 });
-
-      // An interrupted upload gives its room back, so the next one is read.
-      yield* Fiber.interrupt(first);
-      expect(yield* storeAttachmentUpload(second, Stream.make(new Uint8Array(1)))).toMatchObject({
-        ok: false,
-        status: 400,
-      });
-      expect(yield* fileSystem.readDirectory(config.attachmentsDir)).toEqual([]);
-    }).pipe(
-      Effect.provideService(FreeDiskBytes, () => Effect.succeed(freeDiskBytes)),
-      Effect.provide(layerTest),
-    );
-  });
 });

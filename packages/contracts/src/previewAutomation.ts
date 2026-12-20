@@ -583,6 +583,7 @@ export const PreviewAutomationRecordingStatus = Schema.Struct({
 });
 export type PreviewAutomationRecordingStatus = typeof PreviewAutomationRecordingStatus.Type;
 
+export const PREVIEW_RECORDING_MAX_BYTES = 50 * 1024 ** 2;
 export const PREVIEW_RECORDING_STOP_TIMEOUT_MS = 120_000;
 
 export const PreviewAutomationRecordingArtifact = Schema.Struct({

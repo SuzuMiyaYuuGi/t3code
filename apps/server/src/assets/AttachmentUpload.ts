@@ -1,24 +1,23 @@
-// oxlint-disable effecttsgo/node-builtin-import -- exclusive copy and streaming hashes are filesystem boundaries missing from Effect's API.
+// @effect-diagnostics nodeBuiltinImport:off - Effect has no free-space query.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type AttachmentCreateUploadUrlInput,
   AttachmentUploadSigningKeyError,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
+  AttachmentUploadSpaceError,
+  PROVIDER_NATIVE_FILE_MAX_BYTES,
 } from "@t3tools/contracts";
-import { isSvgAttachment } from "@t3tools/shared/image";
+import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "@t3tools/shared/devProxy";
 import * as Clock from "effect/Clock";
-import * as Context from "effect/Context";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import type * as HttpServerRequest from "effect/http/HttpServerRequest";
+import type * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 
 import {
   attachmentFileExtension,
@@ -28,15 +27,21 @@ import {
   resolveAttachmentPathById,
   sweepStalePendingAttachments,
 } from "../attachmentStore.ts";
-import { attachmentStoragePaths, resolveAttachmentRelativePath } from "../attachmentPaths.ts";
-import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";
-import * as AssetSigner from "./AssetSigner.ts";
+import { resolveAttachmentRelativePath } from "../attachmentPaths.ts";
+import {
+  base64UrlDecodeUtf8,
+  base64UrlEncode,
+  signPayload,
+  timingSafeEqualBase64Url,
+} from "../auth/utils.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import { inferImageExtension } from "../imageMime.ts";
-import * as DocumentText from "../provider/DocumentText.ts";
 
-export const ATTACHMENT_UPLOAD_ROUTE_PREFIX = "/api/attachments/upload";
+export { ATTACHMENT_UPLOAD_ROUTE_PREFIX };
 
+// Asset download tokens share this key, but their signed claim kind is different.
+const SIGNING_SECRET_NAME = "asset-access-signing-key";
 const PENDING_ATTACHMENT_SWEEP_INTERVAL_MS = 15 * 60_000;
 const lastPendingSweepByDirectory = new Map<string, number>();
 
@@ -66,9 +71,42 @@ function decodeClaims(encodedPayload: string): AttachmentUploadClaims | null {
   }
 }
 
+const loadSigningSecret = Effect.gen(function* () {
+  const secretStore = yield* ServerSecretStore.ServerSecretStore;
+  return yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32);
+});
+
+// Normalizer keeps the pending file while it copies the thread attachment.
+// Check again when the body arrives since several URLs can be issued together.
+interface UploadSpace {
+  readonly directory: string;
+  remainingBytes: number;
+}
+const activeLargeUploads = new Set<UploadSpace>();
+
+const checkUploadSpace = Effect.fn("AttachmentUpload.checkSpace")(function* (
+  space: UploadSpace,
+  reserve: boolean,
+) {
+  const disk = yield* Effect.tryPromise(() =>
+    NodeFSP.statfs(space.directory, { bigint: true }),
+  ).pipe(Effect.option);
+  let requiredBytes = space.remainingBytes;
+  for (const active of activeLargeUploads) {
+    if (active.directory === space.directory) requiredBytes += active.remainingBytes;
+  }
+  if (Option.isSome(disk) && disk.value.bavail * disk.value.bsize < BigInt(requiredBytes)) {
+    return yield* new AttachmentUploadSpaceError({ requiredBytes });
+  }
+  if (reserve) activeLargeUploads.add(space);
+});
+
 export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(function* (
   input: AttachmentCreateUploadUrlInput,
 ) {
+  const secret = yield* loadSigningSecret.pipe(
+    Effect.mapError((cause) => new AttachmentUploadSigningKeyError({ cause })),
+  );
   const config = yield* ServerConfig.ServerConfig;
   const nowMs = yield* Clock.currentTimeMillis;
   const previousSweep = lastPendingSweepByDirectory.get(config.attachmentsDir);
@@ -87,12 +125,14 @@ export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(f
   }
 
   const attachmentType = input.type ?? "image";
-  const name =
-    attachmentType === "file" && isSvgAttachment(input) && !/\.svg$/i.test(input.name)
-      ? `${input.name}.svg`
-      : input.name;
+  if (attachmentType === "file" && input.sizeBytes > PROVIDER_NATIVE_FILE_MAX_BYTES) {
+    yield* checkUploadSpace(
+      { directory: config.attachmentsDir, remainingBytes: input.sizeBytes * 2 },
+      false,
+    );
+  }
   const attachmentId = createPendingAttachmentId(
-    attachmentType === "file" ? attachmentFileExtension(name) : undefined,
+    attachmentType === "file" ? attachmentFileExtension(input.name) : undefined,
   );
   const expiresAt = nowMs + ATTACHMENT_UPLOAD_URL_TTL_MS;
   const encodedPayload = base64UrlEncode(
@@ -101,20 +141,16 @@ export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(f
       kind: "attachment-upload",
       type: attachmentType,
       attachmentId,
-      name,
+      name: input.name,
       mimeType: input.mimeType,
       sizeBytes: input.sizeBytes,
       expiresAt,
     }),
   );
 
-  const signer = yield* AssetSigner.AssetSigner;
-  const signature = yield* signer
-    .sign(encodedPayload)
-    .pipe(Effect.mapError((cause) => new AttachmentUploadSigningKeyError({ cause })));
   return {
     attachmentId,
-    relativeUrl: `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/${encodedPayload}.${signature}`,
+    relativeUrl: `${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/${encodedPayload}.${signPayload(encodedPayload, secret)}`,
     expiresAt,
   };
 });
@@ -127,14 +163,13 @@ export const validateAttachmentUploadToken = Effect.fn("AttachmentUpload.validat
     return null;
   }
 
-  const signer = yield* AssetSigner.AssetSigner;
-  const verified = yield* signer.verify(encodedPayload, signature).pipe(
+  const secret = yield* loadSigningSecret.pipe(
     Effect.tapError((cause) =>
       Effect.logError("Failed to load the attachment upload signing key.", { cause }),
     ),
-    Effect.orElseSucceed(() => false),
+    Effect.orElseSucceed(() => null),
   );
-  if (!verified) {
+  if (!secret || !timingSafeEqualBase64Url(signature, signPayload(encodedPayload, secret))) {
     return null;
   }
 
@@ -144,54 +179,6 @@ export const validateAttachmentUploadToken = Effect.fn("AttachmentUpload.validat
   }
   return claims;
 });
-
-const LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES = 1024 * 1024 * 1024;
-
-export const FreeDiskBytes = Context.Reference<(directory: string) => Effect.Effect<number>>(
-  "t3/assets/AttachmentUpload/FreeDiskBytes",
-  {
-    defaultValue: () => (directory) =>
-      Effect.promise(() =>
-        NodeFSP.statfs(directory).then(
-          (disk) => disk.bavail * disk.bsize,
-          // A file system that does not report free space must not block uploads.
-          () => Number.POSITIVE_INFINITY,
-        ),
-      ),
-  },
-);
-
-/** Disk room held for the large uploads in progress, by attachments directory. */
-const largeUploadClaimedBytes = new Map<string, number>();
-
-/**
- * Holds disk room for a large upload until the scope closes, or gives false when there is none.
- * A send copies the upload into its thread, so a file needs its size twice, plus a reserve.
- * The free space is sampled before the check, so each upload in progress keeps its whole claim.
- * The check and the claim are one synchronous step, so two requests cannot take the same room.
- */
-const reserveLargeUploadSpace = (directory: string, sizeBytes: number) => {
-  const claimBytes = sizeBytes * 2;
-  const claimedBytes = () => largeUploadClaimedBytes.get(directory) ?? 0;
-  return Effect.acquireRelease(
-    Effect.gen(function* () {
-      const readFreeDiskBytes = yield* FreeDiskBytes;
-      const claimedAtSample = claimedBytes();
-      const freeBytes = yield* readFreeDiskBytes(directory);
-      // An upload that ended during the sample may not show in it, so its claim still counts.
-      const claimed = Math.max(claimedAtSample, claimedBytes());
-      if (freeBytes < LARGE_UPLOAD_FREE_SPACE_RESERVE_BYTES + claimed + claimBytes) {
-        return false;
-      }
-      largeUploadClaimedBytes.set(directory, claimedBytes() + claimBytes);
-      return true;
-    }),
-    (reserved) =>
-      Effect.sync(() => {
-        if (reserved) largeUploadClaimedBytes.set(directory, claimedBytes() - claimBytes);
-      }),
-  );
-};
 
 export type StoreAttachmentUploadResult =
   | { readonly ok: true }
@@ -219,11 +206,9 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
     attachmentsDir: config.attachmentsDir,
     relativePath,
   });
-  const random = yield* SecureRandom.SecureRandom;
-  const partId = yield* random.uuidV4();
   const partPath = resolveAttachmentRelativePath({
     attachmentsDir: config.attachmentsDir,
-    relativePath: `${relativePath}.${partId}.part`,
+    relativePath: `${relativePath}.${NodeCrypto.randomUUID()}.part`,
   });
   if (!finalPath || !partPath) {
     return { ok: false, status: 500, detail: "Failed to resolve attachment path." };
@@ -231,26 +216,29 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
 
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const space =
+    claims.type === "file" && claims.sizeBytes > PROVIDER_NATIVE_FILE_MAX_BYTES
+      ? { directory: config.attachmentsDir, remainingBytes: claims.sizeBytes * 2 }
+      : undefined;
   let receivedBytes = 0;
   const bodyStream = body instanceof Uint8Array ? Stream.make(body) : body;
   return yield* Effect.gen(function* () {
-    const directory = path.dirname(finalPath);
-    // Made first, so a new attachments directory still gets its free space checked.
-    yield* fileSystem.makeDirectory(directory, { recursive: true });
-    if (
-      claims.sizeBytes > PROVIDER_SEND_TURN_MAX_FILE_BYTES &&
-      !(yield* reserveLargeUploadSpace(directory, claims.sizeBytes))
-    ) {
-      return {
-        ok: false,
-        status: 507,
-        detail: "Not enough disk space for this file.",
-      } satisfies StoreAttachmentUploadResult;
+    yield* fileSystem.makeDirectory(path.dirname(finalPath), { recursive: true });
+    if (space) {
+      const checked = yield* checkUploadSpace(space, true).pipe(Effect.result);
+      if (checked._tag === "Failure") {
+        return {
+          ok: false,
+          status: 507,
+          detail: checked.failure.message,
+        } satisfies StoreAttachmentUploadResult;
+      }
     }
     yield* Stream.run(
       bodyStream.pipe(
         Stream.takeWhile((chunk) => {
           receivedBytes += chunk.byteLength;
+          if (space) space.remainingBytes -= chunk.byteLength;
           return receivedBytes <= claims.sizeBytes;
         }),
       ),
@@ -263,55 +251,9 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
         detail: `Body was ${receivedBytes} bytes, expected ${claims.sizeBytes}.`,
       } satisfies StoreAttachmentUploadResult;
     }
-    // Publishing without replacement keeps an upload and its cached text immutable.
-    const published = yield* fileSystem.link(partPath, finalPath).pipe(
-      Effect.as(true),
-      Effect.catch((error) => {
-        if (error.reason._tag === "AlreadyExists") return Effect.succeed(false);
-        return Effect.tryPromise({
-          try: () => NodeFSP.copyFile(partPath, finalPath, NodeFSP.constants.COPYFILE_EXCL),
-          catch: (cause) =>
-            PlatformError.systemError({
-              _tag:
-                cause instanceof Error && "code" in cause && cause.code === "EEXIST"
-                  ? "AlreadyExists"
-                  : "Unknown",
-              module: "FileSystem",
-              method: "copyFile",
-              pathOrDescriptor: finalPath,
-              cause,
-            }),
-        }).pipe(
-          Effect.as(true),
-          Effect.catchIf(
-            (error) => error.reason._tag === "AlreadyExists",
-            () => Effect.succeed(false),
-          ),
-        );
-      }),
-    );
-    if (!published) {
-      if (Number((yield* fileSystem.stat(finalPath)).size) !== receivedBytes) {
-        return { ok: false, status: 409, detail: "Attachment already uploaded." };
-      }
-      const hashes = yield* Effect.forEach([partPath, finalPath], (file) =>
-        fileSystem.stream(file).pipe(
-          Stream.runFold(
-            () => NodeCrypto.createHash("sha256"),
-            (hash, chunk) => hash.update(chunk),
-          ),
-          Effect.map((hash) => hash.digest("hex")),
-        ),
-      );
-      if (hashes[0] !== hashes[1]) {
-        return { ok: false, status: 409, detail: "Attachment already uploaded." };
-      }
-    }
-    const documents = yield* DocumentText.DocumentText;
-    yield* documents.ensure(finalPath);
+    yield* fileSystem.rename(partPath, finalPath);
     return { ok: true } satisfies StoreAttachmentUploadResult;
   }).pipe(
-    Effect.scoped,
     Effect.catch((cause) =>
       Effect.logError("Failed to persist attachment upload.", {
         attachmentId: claims.attachmentId,
@@ -325,7 +267,12 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
       ),
     ),
     Effect.ensuring(
-      fileSystem.remove(partPath, { force: true }).pipe(Effect.orElseSucceed(() => undefined)),
+      Effect.gen(function* () {
+        if (space) activeLargeUploads.delete(space);
+        yield* fileSystem
+          .remove(partPath, { force: true })
+          .pipe(Effect.orElseSucceed(() => undefined));
+      }),
     ),
   );
 });
@@ -347,9 +294,5 @@ export const deletePendingAttachment = Effect.fn("AttachmentUpload.deletePending
   }
 
   const fileSystem = yield* FileSystem.FileSystem;
-  yield* Effect.forEach(
-    attachmentStoragePaths(attachmentPath),
-    (path) => fileSystem.remove(path, { force: true }).pipe(Effect.ignore),
-    { discard: true },
-  );
+  yield* fileSystem.remove(attachmentPath, { force: true }).pipe(Effect.orElseSucceed(() => {}));
 });

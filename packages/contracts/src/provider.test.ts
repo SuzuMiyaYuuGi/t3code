@@ -185,7 +185,7 @@ describe("ProviderSendTurnInput", () => {
         id: "video",
         name: "video.mp4",
         mimeType: "video/mp4",
-        sizeBytes: 50 * 1024 * 1024,
+        sizeBytes: 5 * 1024 ** 3,
       };
       expect(
         decodeProviderSendTurnInput({

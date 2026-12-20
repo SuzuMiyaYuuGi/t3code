@@ -109,6 +109,8 @@ export const AssetCreateUrlResult = Schema.Struct({
 });
 export type AssetCreateUrlResult = typeof AssetCreateUrlResult.Type;
 
+// The URL must be valid when the request starts. A large transfer can outlive it.
+export const ATTACHMENT_UPLOAD_TIMEOUT_MS = 2 * 60 * 60_000;
 export const ATTACHMENT_UPLOAD_URL_TTL_MS = 10 * 60_000;
 
 const ImageAttachmentCreateUploadUrlInput = Schema.Struct({
@@ -158,6 +160,19 @@ export const AttachmentDeleteInput = Schema.Struct({
   attachmentId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
 });
 export type AttachmentDeleteInput = typeof AttachmentDeleteInput.Type;
+
+export class AttachmentUploadSpaceError extends Schema.TaggedError<AttachmentUploadSpaceError>()(
+  "AttachmentUploadSpaceError",
+  { requiredBytes: NonNegativeInt },
+) {
+  override get message(): string {
+    const size =
+      this.requiredBytes >= 1024 ** 3
+        ? `${Math.ceil((this.requiredBytes * 10) / 1024 ** 3) / 10} GB`
+        : `${Math.ceil(this.requiredBytes / 1024 ** 2)} MB`;
+    return `Not enough disk space on the server. Allow ${size} for the upload and its thread copy.`;
+  }
+}
 
 export class AttachmentUploadSigningKeyError extends Schema.TaggedError<AttachmentUploadSigningKeyError>()(
   "AttachmentUploadSigningKeyError",
