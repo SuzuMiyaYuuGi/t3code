@@ -1426,6 +1426,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : routeUtilityPathname === null
         ? null
         : `page:${routeUtilityPathname}`);
+  const routeOutsideMachineScope =
+    environmentScopeId !== null &&
+    routeThreadRef !== null &&
+    routeThreadRef.environmentId !== environmentScopeId;
 
   // History, the palette and links can open a thread the scope hides or the list
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
@@ -1433,7 +1437,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // already lists the row; the active row's ref callback scrolls to it.
   const { widensScope: revealWidensScope } = resolveSidebarRouteReveal({
     reveal: routeReveal,
-    routeKey: routeRevealKey,
+    routeKey: routeOutsideMachineScope ? null : routeRevealKey,
     routeKeyInPlace,
     isSearching: isSearchingThreads,
     scopedProjectKeys: projectScopeKeysForMachine,
@@ -4194,19 +4198,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onEnvironmentChange={(next) => {
                     clearSelection();
                     setEnvironmentScopeId(next);
-                    const nextMachineProjectGroups =
-                      next === null
-                        ? projectGroups
-                        : projectGroups.filter((group) =>
-                            group.memberProjectRefs.some((ref) => ref.environmentId === next),
-                          );
-                    const nextProjectScopeKeys = resolveSidebarProjectScope({
-                      groups: nextMachineProjectGroups,
-                      keys: persistedProjectScopeKeys,
-                      settings: projectGroupingSettings,
-                      canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
-                    }).projectScopeKeys;
-                    setPersistedProjectScopeKeys(nextProjectScopeKeys);
                     scrollSidebarToTop(sidebarContentRef.current);
                   }}
                 />

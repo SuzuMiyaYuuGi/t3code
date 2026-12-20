@@ -24,16 +24,22 @@ When two or more environments are saved, the web sidebar exposes a persisted mac
 It narrows the thread and project views, keeps search within that machine, and becomes the default
 target for context-free new threads. Removing the selected environment or leaving only one
 environment safely falls back to all machines. The selector composes with the existing project
-scope instead of replacing it.
+scope instead of replacing it. Command Palette thread and message results, project actions, and
+thread notifications use the same machine filter. Opening a route on another machine leaves the
+selected machine and project scope unchanged, so that route is intentionally absent from the
+scoped sidebar until the machine selector changes.
 
 **Implementation evidence:** `apps/web/src/components/sidebar/SidebarEnvironmentScope.tsx`,
 `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`,
 `apps/web/src/components/CommandPalette.tsx`, `apps/web/src/hooks/useHandleNewThread.ts`,
-`apps/web/src/sidebarEnvironmentScope.ts`, and `apps/web/src/uiStateStore.ts` with their focused
-tests.
+`apps/web/src/sidebarEnvironmentScope.ts`, `apps/web/src/components/ThreadNotificationCoordinator.tsx`,
+`apps/web/src/uiStateStore.ts`, and the vendored `apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`
+with their focused tests.
 
-**Recorded validation:** focused web format, lint, type checks, and 62 unit tests pass. The web
-bundle and Linux AppImage `0.1.16` were built. The AppImage was built for this host with
+**Recorded validation:** focused web format, lint, type checks, and 66 unit tests pass across
+`Sidebar.logic.test.ts`, `useHandleNewThread.test.ts`, and `uiStateStore.test.ts`. The web
+bundle builds from the vendored Words archive without a `node_modules` patch. Linux AppImage
+`0.1.16` was built from the current commit. The AppImage was built for this host with
 `T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true` and a temporary glibc ceiling of `2.42` because the
 NixOS host has no glibc `2.39` toolchain. It is installed at `/home/yuugi/.local/bin/t3code-fork`
 and must not be treated as a portable Linux release. The live `~/.t3/userdata` was backed up to
@@ -1234,10 +1240,10 @@ This is an append-only decision record, newest first, with one entry per upstrea
 
 The previous `44b24d8f77` restore commit was retired from the release path because it reintroduced
 deleted V1 orchestration files and removed newer V2 migrations. The working tree now starts from
-Type-Delta `34866a9ff3`, which is also the second parent of the rejected merge, and carries the
-surviving fork split-drag behavior in `apps/web/src/components/Sidebar.pointer.ts`. The pointer
-sensor keeps its native pointer capture and cancels cleanly when search unmounts the drag context,
-while split destinations continue to receive the release position.
+Type-Delta `34866a9ff3`, which is also the second parent of the rejected merge, and retains
+Type-Delta's current pointer sensor in `apps/web/src/components/Sidebar.pointer.ts`. The sensor
+keeps native pointer capture and cancels cleanly when search unmounts the drag context, while split
+destinations continue to receive the release position.
 
 **Implementation evidence:** `apps/web/src/components/Sidebar.pointer.ts`,
 `apps/web/src/components/sidebar/SidebarEnvironmentScope.tsx`,
@@ -1251,8 +1257,9 @@ Type-Delta `origin/main` base. `11e2f164d6` is superseded by the current V2 orch
 provider implementations. `4473259836`, `cad1560188`, `17e92ef97d`, `da673c2ccc`,
 `915605a8ae`, and `a7692bab73` are covered by current upstream composer, timeline-rewind, and
 thread relationship behavior. The unique machine-selection behavior from `6cd3f3adcd` was
-ported as DL088. `d4a3150f34` and `316bccbf2f` were not copied because their old drag-start path
-was broken in Electron. The current pointer sensor from Type-Delta is authoritative. `606c28c9cb`
+ported as DL088. `d4a3150f34` and `316bccbf2f` were not copied because their old native drag-start handoff is
+superseded by the current pointer sensor and would conflict with its coordinate-based release
+path. The current pointer sensor from Type-Delta is authoritative. `606c28c9cb`
 is superseded by the current V2 composer and projection paths. No fork-only behavior is silently
 dropped without a recorded disposition.
 

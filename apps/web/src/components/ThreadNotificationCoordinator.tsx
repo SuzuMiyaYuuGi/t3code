@@ -55,6 +55,7 @@ import {
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
+import { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
 
 interface NotificationState extends ThreadNotificationObservation {
   readonly raw: OrchestrationV2ThreadShell;
@@ -514,8 +515,28 @@ export function startThreadNotifications(
       },
       mSource,
     );
+    const environmentScopeId = resolveSidebarEnvironmentScope(
+      useUiStateStore.getState().sidebarEnvironmentScopeId,
+      registry.get(environmentSummaries.environmentIdsAtom),
+    );
+    const machineScopedGroups =
+      environmentScopeId === null
+        ? groups
+        : groups
+            .filter((group) =>
+              group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
+            )
+            .map((group) => ({
+              ...group,
+              memberProjectRefs: group.memberProjectRefs.filter(
+                (ref) => ref.environmentId === environmentScopeId,
+              ),
+              memberProjects: group.memberProjects.filter(
+                (project) => project.environmentId === environmentScopeId,
+              ),
+            }));
     const scope = resolveSidebarProjectScope({
-      groups,
+      groups: machineScopedGroups,
       keys: useUiStateStore.getState().sidebarProjectScopeKeys,
       settings,
     });
@@ -523,7 +544,11 @@ export function startThreadNotifications(
     closeHiddenPending();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {
-    if (state.sidebarProjectScopeKeys !== previous.sidebarProjectScopeKeys) syncProjectScope();
+    if (
+      state.sidebarProjectScopeKeys !== previous.sidebarProjectScopeKeys ||
+      state.sidebarEnvironmentScopeId !== previous.sidebarEnvironmentScopeId
+    )
+      syncProjectScope();
   });
   const unsubscribeProjects = [
     registry.subscribe(environmentProjects.projectsAtom, syncProjectScope),

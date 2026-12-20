@@ -221,8 +221,14 @@ export function useCommandPaletteThreadItems(input: {
   readonly activeThread: PaletteActiveThread | null;
   readonly threadSearchQuery: string;
   readonly hasInteractedWithResults?: boolean;
+  readonly environmentScopeId?: string | null;
 }) {
-  const { activeThread, threadSearchQuery, hasInteractedWithResults = false } = input;
+  const {
+    activeThread,
+    threadSearchQuery,
+    hasInteractedWithResults = false,
+    environmentScopeId = null,
+  } = input;
   const messages = useMessages();
   const navigate = useNavigate();
   const messageSearch = useConnectedThreadSearch(threadSearchQuery);
@@ -264,7 +270,9 @@ export function useCommandPaletteThreadItems(input: {
       params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
     });
   });
-  const threadItems = useThreadActionItems({ activeThread, runThread });
+  const threadItems = useThreadActionItems({ activeThread, runThread }).filter(
+    (item) => environmentScopeId === null || item.threadRef?.environmentId === environmentScopeId,
+  );
 
   const itemByValue = new Map(threadItems.map((item) => [item.value, item]));
   const itemForMatch = (match: EnvironmentThreadSearchMatch) =>

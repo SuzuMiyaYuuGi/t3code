@@ -1842,4 +1842,9 @@ export function threadGroupDestinations(input: {
   }));
 }
 
-export { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
+export {
+  pickScopedAddProjectEnvironmentId,
+  pickScopedDefaultProject,
+  resolveSidebarEnvironmentScope,
+  resolveSidebarScopedProjectKeys,
+} from "../sidebarEnvironmentScope";

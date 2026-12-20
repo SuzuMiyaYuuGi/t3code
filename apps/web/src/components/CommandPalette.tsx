@@ -307,6 +307,7 @@ import {
 import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
 import { resolveSidebarEnvironmentScope } from "./Sidebar.logic";
 import { useUiStateStore } from "../uiStateStore";
+import { pickScopedAddProjectEnvironmentId } from "../sidebarEnvironmentScope";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
@@ -872,14 +873,10 @@ function OpenCommandPaletteDialog(props: {
 
     return options;
   })();
-  const defaultAddProjectEnvironmentId =
-    addProjectEnvironmentOptions.find(
-      (option) => option.isConnected && option.environmentId === environmentScopeId,
-    )?.environmentId ??
-    addProjectEnvironmentOptions
-      .filter((option) => option.isConnected)
-      .toSorted(compareAddProjectEnvironmentBaseOrder)[0]?.environmentId ??
-    null;
+  const defaultAddProjectEnvironmentId = pickScopedAddProjectEnvironmentId(
+    addProjectEnvironmentOptions.toSorted(compareAddProjectEnvironmentBaseOrder),
+    environmentScopeId,
+  );
   const wslAddProjectEnvironmentOption =
     addProjectEnvironmentOptions
       .filter((option) => {
@@ -1208,6 +1205,7 @@ function OpenCommandPaletteDialog(props: {
     threadSearchQuery,
     hasInteractedWithResults:
       threadSearchQuery.length > 0 && interactedSearchQuery === threadSearchQuery,
+    environmentScopeId,
   });
   // Recent means used recently: written in or opened, whichever is later. The
   // open thread would always lead that list, so it is left out.
@@ -2155,7 +2153,7 @@ function OpenCommandPaletteDialog(props: {
   // Every group, so an archived project's thread still opens its own settings.
   const currentProjectGroup =
     (contextualProjectRef
-      ? projectGroups.find((group) =>
+      ? machineScopedProjectGroups.find((group) =>
           group.memberProjectRefs.some(
             (ref) =>
               ref.environmentId === contextualProjectRef.environmentId &&
@@ -2178,7 +2176,7 @@ function OpenCommandPaletteDialog(props: {
       run: async () => toggleProjectGroupPin(currentProjectGroup),
     });
   }
-  const contextualProjectGroup = currentProjectGroup ?? projectGroups[0] ?? null;
+  const contextualProjectGroup = currentProjectGroup ?? machineScopedProjectGroups[0] ?? null;
   if (contextualProjectGroup) {
     actionItems.push({
       kind: "action",

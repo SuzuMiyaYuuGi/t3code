@@ -35,7 +35,10 @@ import {
   groupSidebarThreadsByProject,
   threadGroupDestinations,
   withoutRemovedCheckout,
+  pickScopedAddProjectEnvironmentId,
+  pickScopedDefaultProject,
   resolveSidebarEnvironmentScope,
+  resolveSidebarScopedProjectKeys,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -61,6 +64,46 @@ describe("resolveSidebarEnvironmentScope", () => {
     expect(resolveSidebarEnvironmentScope("missing", ["first", "second"])).toBeNull();
     expect(resolveSidebarEnvironmentScope("first", ["first"])).toBeNull();
     expect(resolveSidebarEnvironmentScope(null, ["first", "second"])).toBeNull();
+  });
+});
+
+describe("machine-scoped project helpers", () => {
+  const projectRefs = [
+    { environmentId: "pc", projectId: "a" },
+    { environmentId: "pc", projectId: "b" },
+    { environmentId: "nixos", projectId: "c" },
+  ];
+
+  it("intersects a saved project scope with the selected machine", () => {
+    expect([
+      ...(resolveSidebarScopedProjectKeys({
+        environmentId: "nixos",
+        projectRefs,
+        projectScopeRefs: [projectRefs[0]!, projectRefs[2]!],
+      }) ?? []),
+    ]).toEqual(["nixos:c"]);
+  });
+
+  it("returns all ordered projects when no machine is selected", () => {
+    expect(
+      pickScopedDefaultProject([{ environmentId: "pc" }, { environmentId: "nixos" }], null),
+    ).toEqual({ environmentId: "pc" });
+  });
+
+  it("never falls back to another machine", () => {
+    expect(pickScopedDefaultProject([{ environmentId: "pc" }], "office")).toBeNull();
+  });
+
+  it("prefers the selected connected machine for add-project", () => {
+    expect(
+      pickScopedAddProjectEnvironmentId(
+        [
+          { environmentId: "pc", isConnected: true },
+          { environmentId: "nixos", isConnected: true },
+        ],
+        "nixos",
+      ),
+    ).toBe("nixos");
   });
 });
 

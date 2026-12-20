@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import type { EnvironmentId, ProjectId, RuntimeMode } from "@t3tools/contracts";
+import { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
 
 const testState = vi.hoisted(() => {
   type ProjectFile = { readonly defaultThreadEnvMode?: "local" | "worktree" } | null;
@@ -421,7 +422,14 @@ describe("default project selection", () => {
       updatedAt: "2026-11-09T00:00:00.000Z",
     };
     expect(
-      resolveDefaultProjectRef([project], [], "missing:project", true, undefined, null),
+      resolveDefaultProjectRef(
+        [project],
+        [],
+        "missing:project",
+        true,
+        undefined,
+        resolveSidebarEnvironmentScope("missing", ["first"]),
+      ),
     ).toEqual({ environmentId: "first", projectId: "project" });
   });
 });

@@ -21,6 +21,7 @@ import {
 } from "../composerDraftStore";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+import { pickScopedDefaultProject } from "../sidebarEnvironmentScope";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
@@ -463,12 +464,8 @@ export function resolveDefaultProjectRef(
   );
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
   if (!fallbackReady) return null;
-  const liveProjects = projects.filter(
-    (project) =>
-      project.archivedAt == null &&
-      (environmentScopeId === null || project.environmentId === environmentScopeId),
-  );
-  const [firstProject] = orderItemsByPreferredIds({
+  const liveProjects = projects.filter((project) => project.archivedAt == null);
+  const orderedLiveProjects = orderItemsByPreferredIds({
     items: liveProjects,
     preferredIds: projectOrder,
     getId: getProjectOrderKey,
@@ -477,9 +474,14 @@ export function resolveDefaultProjectRef(
       legacyProjectCwdPreferenceKey(project.workspaceRoot),
     ],
   });
+  const firstProject = pickScopedDefaultProject(orderedLiveProjects, environmentScopeId);
   if (!firstProject) return null;
+  const scopedLiveProjects =
+    environmentScopeId === null
+      ? liveProjects
+      : liveProjects.filter((project) => project.environmentId === environmentScopeId);
   const defaultProject = groupingSettings
-    ? resolveGroupDefaultProject(firstProject, liveProjects, groupingSettings)
+    ? resolveGroupDefaultProject(firstProject, scopedLiveProjects, groupingSettings)
     : firstProject;
   return scopeProjectRef(defaultProject.environmentId, defaultProject.id);
 }
