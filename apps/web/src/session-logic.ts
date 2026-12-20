@@ -1,3 +1,6 @@
+import type { ThreadStructure, ThreadStructureRuntime } from "@t3tools/client-runtime/state/shell";
+import { mSource, msg, plural, part } from "gt-react";
+import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import {
   requestKindFromRequestType,
   type PendingApproval,
@@ -31,13 +34,48 @@ import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-lo
 import {
   isToolLifecycleItemType,
   type AssetResource,
-  type OrchestrationLatestTurn,
-  type OrchestrationThreadActivity,
-  type OrchestrationProposedPlanId,
-  type ToolLifecycleItemType,
+  type OrchestrationV2Checkpoint,
+  type OrchestrationV2ExecutionNode,
+  type OrchestrationV2PlanArtifact,
+  type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2RunAttempt,
+  type OrchestrationV2TurnItem,
+  type RunId,
+  type ToolActivitySurface,
+  type ToolActivityIcon,
+  type ToolActivitySource,
   type ThreadId,
-  type TurnId,
+  type TurnItemId,
+  type OrchestrationV2RunStatus,
 } from "@t3tools/contracts";
+import { extractToolActivityPresentation } from "@t3tools/client-runtime/work-log/tool-presentation";
+import { classifyToolActivity, collectToolFilePaths } from "@t3tools/shared/toolActivity";
+import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivityCopy";
+import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
+import type { McpAppReference } from "@t3tools/shared/mcpApp";
+import {
+  homeWidgetIdFromToolItem,
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
+import {
+  contextCompactionLabel,
+  workEntryIndicatesToolFailure,
+} from "@t3tools/client-runtime/work-log/presentation";
+import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
+import type { ThreadHistoryGapSeam } from "@t3tools/client-runtime/state/threads";
+import type {
+  ThreadPendingApproval,
+  ThreadPendingUserInput,
+} from "@t3tools/client-runtime/state/thread-requests";
+import type { ThreadRunSummary, ThreadRuntimeSummary } from "@t3tools/client-runtime/state/shell";
+import { threadRuntimeHasInterruptibleRun } from "@t3tools/client-runtime/state/thread-execution";
+import {
+  turnItemIsWithdrawnReply,
+  turnItemIsWorkspacePreparation,
+} from "@t3tools/client-runtime/state/turn-item-presentation";
 
 import {
   isImageAttachment,
@@ -45,12 +83,14 @@ import {
   type ChatMessage,
   type ProposedPlan,
   type SessionPhase,
-  type Thread,
-  type ThreadSession,
   type TurnDiffSummary,
 } from "./types";
+import type { MessageResolver } from "./i18n/messages";
+import * as DateTime from "effect/DateTime";
+import * as Equal from "effect/Equal";
+import { shallow } from "zustand/vanilla/shallow";
 
-export type { PendingApproval, PendingUserInput } from "@t3tools/client-runtime/pending-requests";
+export { workEntryDisplayIndicatesToolFailure } from "@t3tools/client-runtime/work-log/presentation";
 
 // Keep the historical web selectors while sharing the request reducer with
 // mobile and desktop. Both selectors intentionally return fresh arrays so
@@ -121,255 +161,186 @@ export interface WorkLogEntry {
   };
 }
 
-const workLogCollapseKey = Symbol();
+export type PendingApproval = ThreadPendingApproval;
+export type PendingUserInput = ThreadPendingUserInput;
 
-interface DerivedWorkLogEntry extends WorkLogEntry {
-  sourceActivityKind: OrchestrationThreadActivity["kind"];
-  [workLogCollapseKey]?: string;
-  toolCallId?: string;
-  isWorkflowCoordinator?: boolean;
-  /** Shell/monitor/plan tasks: ordinary work-log rows, never spawn CTAs. */
-  isBackgroundTask?: boolean;
+/** Compact subagent metadata used by the composer context menu. */
+export interface SubagentRunSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly prompt: string;
+  readonly model?: string;
+  readonly reasoningEffort?: string;
+  readonly status: "inProgress" | "completed" | "failed" | "stopped";
+  readonly createdAt: string;
+  readonly updatedAt: string;
 }
 
-const derivedWorkLogEntryByActivity = new WeakMap<
-  OrchestrationThreadActivity,
-  DerivedWorkLogEntry
->();
+export type TimelineAttempt = Pick<
+  OrchestrationV2RunAttempt,
+  "id" | "runId" | "attemptOrdinal" | "rootNodeId" | "status" | "completedAt"
+>;
 
-export interface ActivePlanState {
-  createdAt: string;
-  turnId: TurnId | null;
-  explanation?: string | null;
-  steps: Array<{
-    durationMs?: number;
-    step: string;
-    status: "pending" | "inProgress" | "completed";
-  }>;
-}
-
-export interface LatestProposedPlanState {
-  id: OrchestrationProposedPlanId;
-  createdAt: string;
-  updatedAt: string;
-  turnId: TurnId | null;
-  planMarkdown: string;
-  implementedAt: string | null;
-  implementationThreadId: ThreadId | null;
-}
-
-export type TimelineEntry =
+export type TimelineEntry = (
   | {
-      id: string;
-      kind: "message";
-      createdAt: string;
-      message: ChatMessage;
+      readonly id: string;
+      readonly kind: "message";
+      readonly createdAt: string;
+      readonly message: ChatMessage;
+      readonly projectedItem?: OrchestrationV2ProjectedTurnItem;
     }
   | {
-      id: string;
-      kind: "proposed-plan";
-      createdAt: string;
-      proposedPlan: ProposedPlan;
+      readonly id: string;
+      readonly kind: "proposed-plan";
+      readonly createdAt: string;
+      readonly proposedPlan: ProposedPlan;
     }
   | {
-      id: string;
-      kind: "work";
-      createdAt: string;
-      entry: WorkLogEntry;
-    };
+      readonly id: string;
+      readonly kind: "html-render";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly htmlRender: HtmlRenderReference;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "home-widget";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly widgetId: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "sent-message";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly text: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "mcp-app";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly sourceThreadId: ThreadId;
+      readonly itemId: TurnItemId;
+      readonly revision: string;
+      readonly mcpApp: McpAppReference;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "work";
+      readonly createdAt: string;
+      readonly entry: WorkLogEntry;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "event";
+      readonly createdAt: string;
+      readonly projectedItem: OrchestrationV2ProjectedTurnItem;
+    }
+) & {
+  readonly attempt?: TimelineAttempt;
+  readonly historyOrdinal?: number;
+};
 
-export interface TimelineEntriesProjection {
-  readonly messages: ReadonlyArray<ChatMessage>;
-  readonly proposedPlans: ReadonlyArray<ProposedPlan>;
-  readonly workEntries: ReadonlyArray<WorkLogEntry>;
-  readonly entries: TimelineEntry[];
-}
-
-/** Severe failures keep the red treatment ordinary tool failures lost: runtime
- *  errors and orchestration `*.failed` activities (provider.turn.start.failed,
- *  checkpoint.capture.failed, ...) mean the turn or a core side effect broke,
- *  not that a command exited nonzero. */
-export function workEntrySignalsSevereFailure(entry: WorkLogEntry): boolean {
+export function workLogEntryIsToolLike(entry: WorkLogEntry): boolean {
   return (
-    entry.sourceActivityKind === "runtime.error" ||
-    entry.sourceActivityKind?.endsWith(".failed") === true
+    entry.tone === "tool" ||
+    entry.tone === "thinking" ||
+    entry.tone === "error" ||
+    entry.command !== undefined ||
+    entry.requestKind !== undefined
   );
 }
 
-/** Tool-like row with neither clear success nor failure (empty, incomplete, in progress, etc.). */
-export function workEntryIndicatesToolNeutralStatus(entry: WorkLogEntry): boolean {
-  // Spawn CTA rows are never neutral-hidden: mid-run they derive from
-  // task.progress (tone "thinking") and the neutral filter was swallowing
-  // them exactly while the fleet ran — the one moment they matter most.
-  if (entry.agentSpawn !== undefined) {
-    return false;
-  }
-  if (!workLogEntryIsToolLike(entry)) {
-    return false;
-  }
-  if (workEntryIndicatesToolFailure(entry)) {
-    return false;
-  }
-  if (workEntryIndicatesToolSuccess(entry)) {
-    return false;
-  }
-  return true;
+export function workEntrySignalsSevereFailure(entry: WorkLogEntry): boolean {
+  return entry.itemType === "error";
 }
 
-type LatestTurnTiming = Pick<OrchestrationLatestTurn, "turnId" | "startedAt" | "completedAt">;
-type SessionActivityState = Pick<NonNullable<Thread["session"]>, "status" | "activeTurnId">;
+export function workEntryIndicatesToolSuccess(entry: WorkLogEntry): boolean {
+  if (
+    !workLogEntryIsToolLike(entry) ||
+    workEntryIndicatesToolFailure(entry) ||
+    (entry.tone === "thinking" && entry.itemType !== "reasoning")
+  ) {
+    return false;
+  }
+  const status = entry.toolLifecycleStatus;
+  return (
+    status !== "failed" &&
+    status !== "declined" &&
+    status !== "inProgress" &&
+    status !== "stopped" &&
+    status !== "idle"
+  );
+}
 
-export function isLatestTurnSettled(
-  latestTurn: LatestTurnTiming | null,
-  session: SessionActivityState | null,
+export function workEntryIndicatesToolNeutralStatus(entry: WorkLogEntry): boolean {
+  return (
+    workLogEntryIsToolLike(entry) &&
+    !workEntryIndicatesToolFailure(entry) &&
+    !workEntryIndicatesToolSuccess(entry)
+  );
+}
+
+export function isLatestRunSettled(
+  latestRun: Pick<ThreadRunSummary, "runId" | "startedAt" | "completedAt" | "status"> | null,
+  runtime: Pick<ThreadRuntimeSummary, "status" | "activeRunId"> | null,
 ): boolean {
-  if (!latestTurn?.startedAt) return false;
-  if (!latestTurn.completedAt) return false;
-  if (!session) return true;
-  if (session.status === "running") return false;
-  return true;
+  if (latestRun === null) return false;
+  if (
+    latestRun.status === "preparing" ||
+    latestRun.status === "queued" ||
+    latestRun.status === "starting" ||
+    latestRun.status === "running" ||
+    latestRun.status === "waiting"
+  )
+    return false;
+  return runtime?.activeRunId !== latestRun.runId;
 }
 
 export function deriveActiveWorkStartedAt(
-  latestTurn: LatestTurnTiming | null,
-  session: SessionActivityState | null,
+  latestRun: Pick<
+    ThreadRunSummary,
+    "runId" | "startedAt" | "requestedAt" | "completedAt" | "status"
+  > | null,
+  runtime: Pick<ThreadRuntimeSummary, "status" | "activeRunId" | "activityStartedAt"> | null,
   sendStartedAt: string | null,
-  latestUserMessageAt: string | null = null,
 ): string | null {
-  const runningTurnId = session?.status === "running" ? session.activeTurnId : null;
-  if (runningTurnId !== null) {
-    if (latestTurn?.turnId === runningTurnId) {
-      return latestTurn.startedAt ?? sendStartedAt ?? latestUserMessageAt;
-    }
-    return sendStartedAt ?? latestUserMessageAt;
-  }
-  if (!isLatestTurnSettled(latestTurn, session)) {
-    return latestTurn?.startedAt ?? sendStartedAt;
-  }
-  return sendStartedAt;
+  const startedAt = resolveThreadWorkingStartedAt({ latestRun, runtime });
+  return startedAt ?? (runtime?.activeRunId == null ? sendStartedAt : null);
 }
 
-function planStateFromActivity(activity: OrchestrationThreadActivity): ActivePlanState | null {
-  const payload =
-    activity.payload && typeof activity.payload === "object"
-      ? (activity.payload as Record<string, unknown>)
-      : null;
-  const rawPlan = payload?.plan;
-  if (!Array.isArray(rawPlan)) {
-    return null;
-  }
-  const steps: Array<{
-    step: string;
-    status: "pending" | "inProgress" | "completed";
-  }> = [];
-  for (const entry of rawPlan) {
-    if (!entry || typeof entry !== "object") {
-      continue;
-    }
-    const record = entry as Record<string, unknown>;
-    if (typeof record.step !== "string") {
-      continue;
-    }
-    const status =
-      record.status === "completed" || record.status === "inProgress" ? record.status : "pending";
-    steps.push({
-      step: record.step,
-      status,
-    });
-  }
-  if (steps.length === 0) {
-    return null;
-  }
-  return {
-    createdAt: activity.createdAt,
-    turnId: activity.turnId,
-    ...(payload && "explanation" in payload
-      ? { explanation: payload.explanation as string | null }
-      : {}),
-    steps,
-  };
+export function derivePendingApprovals(
+  approvals: ReadonlyArray<ThreadPendingApproval>,
+): ThreadPendingApproval[] {
+  return [...approvals].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
 }
 
-function addPlanStepDurations(
-  plan: ActivePlanState,
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-): ActivePlanState {
-  const timings = new Map<string, { completedAt?: number; startedAt?: number }>();
-  let planStartedAt: number | undefined;
-
-  const keyedSteps = (steps: ActivePlanState["steps"]) => {
-    const occurrences = new Map<string, number>();
-    return steps.map((step) => {
-      const occurrence = occurrences.get(step.step) ?? 0;
-      occurrences.set(step.step, occurrence + 1);
-      return { key: `${step.step}:${occurrence}`, step };
-    });
-  };
-
-  for (const activity of activities) {
-    const snapshot = planStateFromActivity(activity);
-    const activityAt = Date.parse(activity.createdAt);
-    if (!snapshot || Number.isNaN(activityAt)) continue;
-    planStartedAt ??= activityAt;
-
-    for (const { key, step } of keyedSteps(snapshot.steps)) {
-      const timing = timings.get(key) ?? {};
-      if (step.status === "inProgress" && timing.startedAt === undefined) {
-        timing.startedAt = activityAt;
-      }
-      if (step.status === "completed" && timing.completedAt === undefined) {
-        timing.completedAt = activityAt;
-      }
-      timings.set(key, timing);
-    }
-  }
-
-  const durationByKey = new Map<string, number>();
-  let previousCompletedAt = planStartedAt;
-  for (const [key, timing] of [...timings.entries()].toSorted(
-    (left, right) => (left[1].completedAt ?? Infinity) - (right[1].completedAt ?? Infinity),
-  )) {
-    const completedAt = timing.completedAt;
-    const startedAt = timing.startedAt ?? previousCompletedAt;
-    if (completedAt === undefined) continue;
-    if (startedAt !== undefined && completedAt > startedAt) {
-      durationByKey.set(key, completedAt - startedAt);
-    }
-    previousCompletedAt = completedAt;
-  }
-
-  return {
-    ...plan,
-    steps: keyedSteps(plan.steps).map(({ key, step }) => {
-      if (step.status !== "completed") return step;
-      const durationMs = durationByKey.get(key);
-      return durationMs === undefined ? step : { ...step, durationMs };
-    }),
-  };
+export function derivePendingUserInputs(
+  inputs: ReadonlyArray<ThreadPendingUserInput>,
+): ThreadPendingUserInput[] {
+  return [...inputs].toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
 }
 
-export function deriveActivePlanState(
-  activities: ReadonlyArray<OrchestrationThreadActivity>,
-  latestTurnId: TurnId | undefined,
-): ActivePlanState | null {
-  const allPlanActivities = activities
-    .filter((activity) => activity.kind === "turn.plan.updated")
-    .sort(compareActivitiesByOrder);
-  // Prefer plan from the current turn; fall back to the most recent plan from any turn
-  // so that TodoWrite tasks persist across follow-up messages.
-  const latest = Option.firstSomeOf([
-    ...(latestTurnId
-      ? Arr.findLast(allPlanActivities, (activity) => activity.turnId === latestTurnId)
-      : Option.none()),
-    Arr.last(allPlanActivities),
-  ]).pipe(Option.getOrNull);
-  if (!latest) {
-    return null;
-  }
-  const plan = planStateFromActivity(latest);
-  if (!plan) return null;
-  const matchingActivities = allPlanActivities.filter(
-    (activity) => activity.turnId === latest.turnId,
+export type TaskListPlan = Extract<OrchestrationV2PlanArtifact, { readonly kind: "todo_list" }>;
+
+const TASK_LIST_LIVE_RUN_STATUSES = new Set<OrchestrationV2RunStatus>([
+  "preparing",
+  "queued",
+  "starting",
+  "running",
+  "waiting",
+]);
+
+// Snapshots do not load plans in run order, so the run ordinal decides which list is newest.
+// The server never closes a todo list when its run ends, so a step of an ended run that was
+// still running is shown as not started. A later turn can update a list an earlier run wrote;
+// lists from older servers do not name that run, so they count as live while any run is.
+export function findLatestTaskList(projection: ThreadStructure | null): TaskListPlan | null {
+  if (projection === null) return null;
+  const runOrdinals = new Map<RunId | null, number>(
+    projection.runs.map((run) => [run.id, run.ordinal]),
   );
   const latestClearIndex = matchingActivities.findLastIndex(
     (activity) => planStateFromActivity(activity) === null,
@@ -501,13 +472,10 @@ export function deriveWorkLogEntries(
   );
   for (const activity of ordered) {
     if (
-      (activity.kind === "task.started" ||
-        activity.kind === "task.progress" ||
-        activity.kind === "task.completed") &&
-      isAgentTaskStartedActivity(activity)
+      latest === null ||
+      (runOrdinals.get(plan.runId) ?? -1) >= (runOrdinals.get(latest.runId) ?? -1)
     ) {
-      const toolUseId = asTrimmedString(asRecord(activity.payload)?.toolUseId);
-      if (toolUseId) agentLaunchToolIds.add(toolUseId);
+      latest = plan;
     }
   }
   const entries: DerivedWorkLogEntry[] = [];
@@ -579,75 +547,117 @@ export function isSubagentToolActivity(activity: OrchestrationThreadActivity): b
  *  text carries nothing a user can act on, so it does not render. */
 function isNoContentRuntimeWarning(activity: OrchestrationThreadActivity): boolean {
   return (
-    activity.kind === "runtime.warning" &&
-    activity.summary.endsWith("(no displayable text content)")
+    entry.kind === "event" && PERSISTENT_RESOURCE_V2_ITEM_TYPES.has(entry.projectedItem.item.type)
   );
 }
 
-function isPlanBoundaryToolActivity(activity: OrchestrationThreadActivity): boolean {
-  if (activity.kind !== "tool.updated" && activity.kind !== "tool.completed") {
-    return false;
-  }
-
-  const payload =
-    activity.payload && typeof activity.payload === "object"
-      ? (activity.payload as Record<string, unknown>)
-      : null;
-  return typeof payload?.detail === "string" && payload.detail.startsWith("ExitPlanMode:");
+function projectedItemCreatedAt(row: OrchestrationV2ProjectedTurnItem): string {
+  return DateTime.formatIso(row.item.startedAt ?? row.item.updatedAt);
 }
 
-const decodeQuestionAttachmentAnswer = Schema.decodeUnknownOption(UserInputAttachmentAnswerPayload);
-
-function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWorkLogEntry {
-  const cachedEntry = derivedWorkLogEntryByActivity.get(activity);
-  if (cachedEntry) {
-    return cachedEntry;
+function projectedWorkEntryStatus(
+  item: OrchestrationV2TurnItem,
+): NonNullable<WorkLogEntry["toolLifecycleStatus"]> {
+  switch (item.status) {
+    case "pending":
+    case "running":
+    case "waiting":
+      return "inProgress";
+    case "completed":
+      return "completed";
+    case "idle":
+      return "idle";
+    case "failed":
+      return "failed";
+    case "cancelled":
+    case "interrupted":
+      return item.toolNonExecutionKind === "declined" ? "declined" : "stopped";
   }
-  const payload =
-    activity.payload && typeof activity.payload === "object"
-      ? (activity.payload as Record<string, unknown>)
-      : null;
-  const commandPreview = extractToolCommand(payload);
-  const changedFiles = extractChangedFiles(payload);
-  const title = extractToolTitle(payload);
-  const toolPresentation = extractToolActivityPresentation(payload);
-  const isTaskActivity =
-    activity.kind === "task.started" ||
-    activity.kind === "task.progress" ||
-    activity.kind === "task.completed";
-  const taskSummary =
-    isTaskActivity && typeof payload?.summary === "string" && payload.summary.length > 0
-      ? payload.summary
-      : null;
-  const taskDetailAsLabel =
-    isTaskActivity &&
-    !taskSummary &&
-    typeof payload?.detail === "string" &&
-    payload.detail.length > 0
-      ? payload.detail
-      : null;
-  const taskLabel = taskSummary || taskDetailAsLabel;
-  const detail = isTaskActivity
-    ? !taskDetailAsLabel &&
-      payload &&
-      typeof payload.detail === "string" &&
-      payload.detail.length > 0
-      ? stripTrailingExitCode(payload.detail).output
-      : null
-    : extractToolDetail(payload, title ?? activity.summary);
-  const toolCallId = isTaskActivity ? null : extractToolCallId(payload);
-  const entry: DerivedWorkLogEntry = {
-    id: activity.id,
-    createdAt: activity.createdAt,
-    turnId: activity.turnId,
-    label: taskLabel || activity.summary,
-    tone:
-      activity.kind === "task.progress"
-        ? "thinking"
-        : activity.tone === "approval"
-          ? "info"
-          : activity.tone,
-    sourceActivityKind: activity.kind,
+}
+
+function projectedWorkEntryTone(item: OrchestrationV2TurnItem): WorkLogEntry["tone"] {
+  if (item.type === "error") return "info";
+  if (item.type === "reasoning") return "thinking";
+  switch (item.type) {
+    case "command_execution":
+    case "file_change":
+    case "file_search":
+    case "web_search":
+    case "dynamic_tool":
+    case "subagent":
+    case "thread_created":
+    case "user_input_request":
+    case "approval_request":
+      return "tool";
+    default:
+      return "info";
+  }
+}
+
+function providerErrorPresentation(
+  item: Extract<OrchestrationV2TurnItem, { readonly type: "error" }>,
+  resolve: MessageResolver = mSource,
+  locale?: string,
+): { readonly label: string; readonly detail: string } {
+  if (item.retry === undefined) {
+    return {
+      label:
+        item.failure.class === "usage_limit"
+          ? resolve(msg("Usage limit reached"))
+          : item.title?.trim() || resolve(msg("Provider error")),
+      detail: item.failure.message,
+    };
+  }
+  const progress =
+    item.retry.maxAttempts === null
+      ? `${item.retry.attempt}`
+      : `${item.retry.attempt}/${item.retry.maxAttempts}`;
+  const counts = { progress, attempt: item.retry.attempt };
+  const label =
+    item.status === "running"
+      ? resolve(msg`Retrying provider (${{ progress }})`)
+      : item.status === "completed"
+        ? resolve(
+            msg`${plural(
+              { attempt: counts.attempt },
+              {
+                one: part`Provider recovered (${{ progress: counts.progress }} retries)`,
+                other: part`Provider recovered (${{ progress: counts.progress }} retries)`,
+              },
+            )}`,
+          )
+        : item.status === "failed"
+          ? item.failure.class === "usage_limit"
+            ? resolve(
+                msg`${plural(
+                  { attempt: counts.attempt },
+                  {
+                    one: part`Usage limit reached after ${{ progress: counts.progress }} retries`,
+                    other: part`Usage limit reached after ${{ progress: counts.progress }} retries`,
+                  },
+                )}`,
+              )
+            : resolve(
+                msg`${plural(
+                  { attempt: counts.attempt },
+                  {
+                    one: part`Provider error after ${{ progress: counts.progress }} retries`,
+                    other: part`Provider error after ${{ progress: counts.progress }} retries`,
+                  },
+                )}`,
+              )
+          : resolve(msg`Provider retry stopped (${{ progress }})`);
+  const retryDelay =
+    item.status === "running" && item.retry.retryDelayMs !== null && item.retry.retryDelayMs > 0
+      ? item.retry.retryDelayMs < 1_000
+        ? ` ${resolve(msg`Retrying in ${{ delay: item.retry.retryDelayMs }}ms.`)}`
+        : ` ${resolve(
+            msg`Retrying in ${{ delay: new Intl.NumberFormat(locale ?? "en-US", { maximumFractionDigits: 1, useGrouping: false }).format(item.retry.retryDelayMs / 1_000) }}s.`,
+          )}`
+      : "";
+  return {
+    label,
+    detail: `${item.failure.message}${retryDelay}`,
   };
   if (activity.kind === "user-input.answer-submitted") {
     const answer = decodeQuestionAttachmentAnswer(payload);
@@ -757,136 +767,322 @@ function toDerivedWorkLogEntry(activity: OrchestrationThreadActivity): DerivedWo
   return entry;
 }
 
-/**
- * Spawn-group key for a subagent lifecycle row. Workflow members and their
- * coordinator share the coordinator's group; direct spawns batch per turn.
- * One CTA row per group (A1 design): "Kicked off N subagents".
- */
-function agentSpawnGroupKey(entry: DerivedWorkLogEntry): string {
-  const taskId = entry.taskId ?? "";
-  const workflowSlot = taskId.indexOf(":wf:");
-  if (workflowSlot !== -1) {
-    return `wf:${taskId.slice(0, workflowSlot)}`;
+function projectedWorkEntry(
+  row: OrchestrationV2ProjectedTurnItem,
+  resolve: MessageResolver,
+  locale?: string,
+): WorkLogEntry {
+  const { item } = row;
+  const title = item.title?.trim() || null;
+  const common = {
+    id: item.id,
+    createdAt: projectedItemCreatedAt(row),
+    runId: item.runId,
+    tone: projectedWorkEntryTone(item),
+    itemType: item.type,
+    toolLifecycleStatus: projectedWorkEntryStatus(item),
+    structuredPayload: item,
+    projectedItem: row,
+    ...extractToolActivityPresentation(item),
+  } as const;
+
+  switch (item.type) {
+    case "thread_created":
+      return {
+        ...common,
+        label: resolve(msg("Created thread")),
+      };
+    case "compaction":
+      return {
+        ...common,
+        label: contextCompactionLabel(item, resolve, locale),
+        sourceActivityKind: "context-compaction",
+        ...(item.summary ? { detail: item.summary } : {}),
+      };
+    case "reasoning":
+      return {
+        ...common,
+        label: title ?? resolve(msg({ context: "status of an agent reasoning" })`Thinking`),
+        ...(item.text ? { detail: item.text } : {}),
+      };
+    case "command_execution":
+      return {
+        ...common,
+        label: title ?? resolve(msg("Ran command")),
+        command: item.input,
+        rawCommand: item.input,
+        toolTitle: title ?? resolve(msg({ context: "noun, a shell command tool" })`Command`),
+        toolData: item,
+      };
+    case "file_change": {
+      return {
+        ...common,
+        label:
+          title ??
+          (item.changes !== undefined && item.changes.length > 1
+            ? resolve(
+                msg`${plural(
+                  { count: item.changes.length },
+                  {
+                    one: part`Changed ${{ count: item.changes.length }} file`,
+                    other: part`Changed ${{ count: item.changes.length }} files`,
+                  },
+                )}`,
+              )
+            : resolve(msg`Changed ${{ fileName: item.fileName }}`)),
+        changedFiles: item.changes?.length
+          ? item.changes.map((change) => change.path)
+          : [item.fileName],
+        toolTitle: title ?? resolve(msg({ context: "noun, a tool title" })`File change`),
+        toolData: item,
+      };
+    }
+    case "file_search":
+      return {
+        ...common,
+        label: title ?? formatSearchToolLabel(item, resolve) ?? resolve(msg("Searched files")),
+        ...(item.pattern ? { detail: item.pattern } : {}),
+        toolTitle: title ?? resolve(msg({ context: "noun, a tool title" })`File search`),
+        toolData: item,
+      };
+    case "web_search":
+      return {
+        ...common,
+        label: title ?? resolve(msg("Searched the web")),
+        ...(item.patterns?.length ? { detail: item.patterns.join(", ") } : {}),
+        toolTitle: title ?? resolve(msg({ context: "noun, a tool title" })`Web search`),
+        toolData: item,
+      };
+    case "checkpoint":
+      return {
+        ...common,
+        label: title ?? resolve(msg("Checkpoint captured")),
+        changedFiles: item.files.map((file) => file.path),
+        toolData: item,
+      };
+    case "system_notice":
+      return {
+        ...common,
+        label: item.message,
+        ...(item.level === "info" ? {} : { sourceActivityKind: "runtime.warning" }),
+      };
+    case "error": {
+      const presentation = providerErrorPresentation(item, resolve, locale);
+      return {
+        ...common,
+        ...presentation,
+        ...(item.failure.class === "usage_limit" && item.status !== "completed"
+          ? { sourceActivityKind: "runtime.warning" }
+          : item.retry === undefined
+            ? { sourceActivityKind: "runtime.error" }
+            : {}),
+        toolData: item,
+      };
+    }
+    case "dynamic_tool": {
+      const classified = classifyToolActivity({
+        itemType: "dynamic_tool_call",
+        data: { toolName: item.toolName ?? undefined, input: item.input },
+      });
+      const [readPath] = collectToolFilePaths({ input: item.input });
+      return {
+        ...common,
+        label:
+          title ??
+          (classified === "read"
+            ? formatReadToolLabel(readPath ?? "", 0, resolve)
+            : classified === "search"
+              ? (formatSearchToolLabel({ input: item.input }, resolve) ??
+                item.toolName ??
+                resolve(msg({ context: "noun" })`Tool call`))
+              : (item.toolName ?? resolve(msg({ context: "noun" })`Tool call`))),
+        toolTitle: title ?? item.toolName ?? resolve(msg({ context: "noun, a tool title" })`Tool`),
+        toolData: { input: item.input, output: item.output },
+      };
+    }
+    case "todo_list": {
+      // Each todo update is a quiet row where the agent wrote it; it opens to every step.
+      const done = item.steps.filter((step) => step.status === "completed").length;
+      const current =
+        item.steps.find((step) => step.status === "running") ??
+        item.steps.find((step) => step.status === "pending");
+      return {
+        ...common,
+        label: current
+          ? resolve(
+              msg`Tasks ${{ done }}/${{ total: item.steps.length }} · ${{ current: current.text }}`,
+            )
+          : resolve(msg`Tasks ${{ done }}/${{ total: item.steps.length }}`),
+      };
+    }
+    case "approval_request":
+      return {
+        ...common,
+        label: title ?? resolve(msg("Approval requested")),
+        detail: item.prompt ?? item.requestKind,
+        toolData: item,
+      };
+    case "user_input_request":
+      return {
+        ...common,
+        label:
+          title ??
+          (item.questionAnswer
+            ? resolve(msg("Answered questions"))
+            : resolve(msg("Input requested"))),
+        ...(item.questionAnswer ? { questionAnswer: item.questionAnswer } : {}),
+        toolData: item,
+      };
+    default:
+      return {
+        ...common,
+        label: title ?? item.type.replaceAll("_", " "),
+        toolData: item,
+      };
   }
-  if (entry.agentSpawn?.workflowId) {
-    return `wf:${entry.agentSpawn.workflowId}`;
-  }
-  if (entry.isWorkflowCoordinator) {
-    return `wf:${taskId}`;
-  }
-  // No turn id means no batch signal at all: fall back to one group per
-  // task. Unrelated turn-less spawns (separate fleets whose rows lost their
-  // turn) must not collapse into one immortal "direct:no-turn" CTA
-  // accumulating every agent the thread ever ran (review finding). Adapters
-  // stamp spawn turns (Codex spawnTurnId; Claude rows ride real turns), so
-  // this path is defensive.
-  return entry.turnId ? `direct:${entry.turnId}` : `direct:task:${taskId}`;
 }
 
-function toolLifecycleCollapseMapKey(entry: DerivedWorkLogEntry): string | undefined {
-  if (
-    entry.sourceActivityKind !== "tool.updated" &&
-    entry.sourceActivityKind !== "tool.completed"
-  ) {
+/** Preserve visibleTurnItems' committed order; interleave client messages by timestamp. */
+export interface TimelineEntriesInput {
+  readonly visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
+  readonly optimisticMessages: ReadonlyArray<ChatMessage>;
+  readonly anchoredMessages?: ReadonlyArray<ChatMessage>;
+  readonly attachmentUrlById?: ReadonlyMap<string, string>;
+  readonly attempts?: ReadonlyArray<OrchestrationV2RunAttempt>;
+  readonly nodes?: ReadonlyArray<OrchestrationV2ExecutionNode>;
+  readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
+  readonly resolve?: MessageResolver;
+  readonly locale?: string;
+}
+
+export interface TimelineEntriesProjection {
+  readonly input: TimelineEntriesInput;
+  readonly entries: TimelineEntry[];
+}
+
+export function deriveTimelineEntriesFromVisibleTurnItems(
+  input: TimelineEntriesInput,
+): TimelineEntry[] {
+  const committedMessageIds = new Set<string>();
+  const entries: TimelineEntry[] = [];
+  const attemptByRootNodeId = new Map(
+    (input.attempts ?? []).map((attempt) => [attempt.rootNodeId, attempt] as const),
+  );
+  const nodeById = new Map((input.nodes ?? []).map((node) => [node.id, node] as const));
+  const planById = new Map((input.plans ?? []).map((plan) => [plan.id, plan] as const));
+
+  const resolveAttempt = (item: OrchestrationV2TurnItem): TimelineAttempt | undefined => {
+    if (item.nodeId === null || item.runId === null) return undefined;
+    let nodeId: OrchestrationV2ExecutionNode["id"] | null = item.nodeId;
+    const visited = new Set<OrchestrationV2ExecutionNode["id"]>();
+    while (nodeId !== null && !visited.has(nodeId)) {
+      visited.add(nodeId);
+      const directAttempt = attemptByRootNodeId.get(nodeId);
+      if (directAttempt?.runId === item.runId) return directAttempt;
+      const node = nodeById.get(nodeId);
+      if (node === undefined) return undefined;
+      const rootAttempt = attemptByRootNodeId.get(node.rootNodeId);
+      if (rootAttempt?.runId === item.runId) return rootAttempt;
+      nodeId = node.parentNodeId;
+    }
     return undefined;
-  }
-  return entry.toolCallId ? `tool:${entry.turnId ?? "no-turn"}:${entry.toolCallId}` : undefined;
-}
+  };
 
-function collapseDerivedWorkLogEntries(
-  entries: ReadonlyArray<DerivedWorkLogEntry>,
-): DerivedWorkLogEntry[] {
-  const collapsed: DerivedWorkLogEntry[] = [];
-  // Subagent rows collapse by spawn group, not adjacency: a workflow run (or
-  // a turn's batch of direct spawns) is ONE narrative event in the chat — a
-  // spawn row in the timeline — no matter how many agents it
-  // contains or how their progress rows interleave (quiet-timeline
-  // guarantee).
-  const spawnRowIndex = new Map<string, number>();
-  // Batch membership is decided once, at the FIRST row seen for a taskId.
-  // Claude background subagents settle between turns, so their completion
-  // rows carry fresh synthetic turn ids (or none) — keying each row by its
-  // own turn splintered one batch into a stream of "Kicked off N subagents"
-  // rows (live-test finding, thread 7ac7ef05).
-  const groupKeyByTaskId = new Map<string, string>();
-  const toolLifecycleRowIndex = new Map<string, number>();
-  for (const entry of entries) {
-    const isTaskRow =
-      entry.taskId !== undefined &&
-      !entry.isBackgroundTask &&
-      (entry.sourceActivityKind === "task.started" ||
-        entry.sourceActivityKind === "task.progress" ||
-        entry.sourceActivityKind === "task.completed");
-    if (isTaskRow && entry.taskId !== undefined) {
-      const rememberedKey = groupKeyByTaskId.get(entry.taskId);
-      const groupKey = rememberedKey ?? agentSpawnGroupKey(entry);
-      if (rememberedKey === undefined) {
-        groupKeyByTaskId.set(entry.taskId, groupKey);
-      }
-      const workflowId = groupKey.startsWith("wf:") ? groupKey.slice(3) : null;
-      const existingIndex = spawnRowIndex.get(groupKey);
-      if (existingIndex !== undefined) {
-        const existing = collapsed[existingIndex]!;
-        const agentTaskIds = existing.agentSpawn?.agentTaskIds.includes(entry.taskId)
-          ? existing.agentSpawn.agentTaskIds
-          : [...(existing.agentSpawn?.agentTaskIds ?? []), entry.taskId];
-        collapsed[existingIndex] = {
-          ...mergeDerivedWorkLogEntries(existing, entry),
-          // The CTA row keeps the group's ANCHOR identity, not the last
-          // agent's: id/createdAt/turnId stay pinned to the spawn point so
-          // the row renders where the run launched instead of drifting to
-          // the newest progress tick (mid-run it drifted below the whole
-          // conversation, reading as "no visualization"), and the stable id
-          // keeps React state/virtualization sane.
-          id: existing.id,
-          createdAt: existing.createdAt,
-          turnId: existing.turnId ?? null,
-          ...(existing.taskId !== undefined ? { taskId: existing.taskId } : {}),
-          label: existing.label,
-          agentSpawn: { workflowId, agentTaskIds },
-        };
-        continue;
-      }
-      spawnRowIndex.set(groupKey, collapsed.length);
-      collapsed.push({
-        ...entry,
-        agentSpawn: { workflowId, agentTaskIds: [entry.taskId] },
+  // An answer that started a later run stays a normal message at that run's position.
+  const foldedAnswerRunIdByMessageId = new Map<string, OrchestrationV2TurnItem["runId"]>(
+    input.visibleTurnItems.flatMap(({ item }) =>
+      item.type === "user_input_request" && item.questionAnswer
+        ? [[`async-answer:${item.questionAnswer.requestId}`, item.runId] as const]
+        : [],
+    ),
+  );
+  for (const row of input.visibleTurnItems) {
+    const { item } = row;
+    if (turnItemIsWorkspacePreparation(item) && !item.deferredWork) continue;
+    if (item.type === "checkpoint") continue;
+    if (turnItemIsWithdrawnReply(item)) continue;
+    if (
+      item.type === "user_message" &&
+      item.inputIntent === "queued_turn" &&
+      item.status === "pending"
+    )
+      continue;
+    if (
+      item.type === "user_message" &&
+      foldedAnswerRunIdByMessageId.get(item.messageId) === item.runId
+    )
+      continue;
+    const createdAt = projectedItemCreatedAt(row);
+    const attempt = resolveAttempt(item);
+    const attemptMetadata = attempt === undefined ? {} : { attempt };
+    if (item.type === "notification") {
+      entries.push({
+        id: item.id,
+        kind: "work",
+        createdAt,
+        entry: {
+          id: item.id,
+          createdAt,
+          runId: item.runId,
+          label: item.summary,
+          tone: "info",
+          itemType: item.type,
+          structuredPayload: item,
+          projectedItem: row,
+        },
+        ...attemptMetadata,
       });
       continue;
     }
-    const lifecycleKey = toolLifecycleCollapseMapKey(entry);
-    if (lifecycleKey !== undefined) {
-      const matchingLifecycleIndex = toolLifecycleRowIndex.get(lifecycleKey);
-      const matchingEntry =
-        matchingLifecycleIndex === undefined ? undefined : collapsed[matchingLifecycleIndex];
-      if (
-        matchingLifecycleIndex !== undefined &&
-        matchingEntry &&
-        shouldCollapseToolLifecycleEntries(matchingEntry, entry)
-      ) {
-        collapsed[matchingLifecycleIndex] = mergeDerivedWorkLogEntries(matchingEntry, entry);
-        continue;
-      }
-      toolLifecycleRowIndex.delete(lifecycleKey);
-    }
-    const previous = collapsed.at(-1);
-    if (previous && shouldCollapseToolLifecycleEntries(previous, entry)) {
-      const previousIndex = collapsed.length - 1;
-      const previousKey = toolLifecycleCollapseMapKey(previous);
-      if (previousKey !== undefined) toolLifecycleRowIndex.delete(previousKey);
-      const merged = mergeDerivedWorkLogEntries(previous, entry);
-      collapsed[previousIndex] = merged;
-      const mergedKey = toolLifecycleCollapseMapKey(merged);
-      if (mergedKey !== undefined) toolLifecycleRowIndex.set(mergedKey, previousIndex);
+    if (item.type === "user_message" || item.type === "assistant_message") {
+      const message: ChatMessage = {
+        id: item.messageId,
+        role: item.type === "user_message" ? "user" : "assistant",
+        text: item.text,
+        ...(item.type === "assistant_message" && item.suggestion !== undefined
+          ? { suggestion: item.suggestion }
+          : {}),
+        ...(item.type === "user_message" && item.context ? { context: item.context } : {}),
+        ...((item.attachments?.length ?? 0) > 0
+          ? {
+              attachments: (item.attachments ?? []).map((attachment) => {
+                const previewUrl = input.attachmentUrlById?.get(attachment.id);
+                return previewUrl ? { ...attachment, previewUrl } : attachment;
+              }),
+            }
+          : {}),
+        ...(item.type === "assistant_message" && item.mediaSizes
+          ? { mediaSizes: item.mediaSizes }
+          : {}),
+        runId: item.runId,
+        streaming: item.type === "assistant_message" && item.streaming,
+        ...(item.type === "user_message"
+          ? {
+              createdBy: item.createdBy,
+              creationSource: item.creationSource,
+              ...(item.senderThreadId !== undefined ? { senderThreadId: item.senderThreadId } : {}),
+              ...(item.linkedSender !== undefined ? { linkedSender: item.linkedSender } : {}),
+              ...(item.idleCompaction !== undefined ? { idleCompaction: item.idleCompaction } : {}),
+              ...(item.scheduledTaskId !== undefined
+                ? { scheduledTaskId: item.scheduledTaskId }
+                : {}),
+            }
+          : {}),
+        createdAt,
+        updatedAt: DateTime.formatIso(item.updatedAt),
+        ...(item.type === "user_message" ? { inputIntent: item.inputIntent } : {}),
+      };
+      committedMessageIds.add(message.id);
+      entries.push({
+        id: message.id,
+        kind: "message",
+        createdAt,
+        message,
+        projectedItem: row,
+        ...attemptMetadata,
+      });
       continue;
     }
-    collapsed.push(entry);
-    if (lifecycleKey !== undefined) {
-      toolLifecycleRowIndex.set(lifecycleKey, collapsed.length - 1);
-    }
-  }
-  return collapsed;
-}
 
 function shouldCollapseToolLifecycleEntries(
   previous: DerivedWorkLogEntry,
@@ -1432,409 +1628,135 @@ function extractToolCommand(payload: Record<string, unknown> | null): {
     if (!command) {
       continue;
     }
-    return {
-      command,
-      rawCommand: toRawToolCommand(candidate, command),
-    };
-  }
 
-  return {
-    command: null,
-    rawCommand: null,
-  };
-}
-
-function extractToolTitle(payload: Record<string, unknown> | null): string | null {
-  return asTrimmedString(payload?.title);
-}
-
-function extractToolCallId(payload: Record<string, unknown> | null): string | null {
-  const data = asRecord(payload?.data);
-  return asTrimmedString(payload?.toolCallId) ?? asTrimmedString(data?.toolCallId);
-}
-
-function normalizeInlinePreview(value: string): string {
-  return value.replace(/\s+/g, " ").trim();
-}
-
-function truncateInlinePreview(value: string, maxLength = 84): string {
-  if (value.length <= maxLength) {
-    return value;
-  }
-  return `${value.slice(0, maxLength - 1).trimEnd()}…`;
-}
-
-function normalizePreviewForComparison(value: string | null | undefined): string | null {
-  const normalized = asTrimmedString(value);
-  if (!normalized) {
-    return null;
-  }
-  return normalizeCompactToolLabel(normalizeInlinePreview(normalized)).toLowerCase();
-}
-
-function summarizeToolTextOutput(value: string): string | null {
-  const lines: Array<string> = [];
-  for (const rawLine of value.split(/\r?\n/u)) {
-    const line = normalizeInlinePreview(rawLine);
-    if (line.length > 0) {
-      lines.push(line);
-    }
-  }
-  const firstLine = lines.find((line) => line !== "```");
-  if (firstLine) {
-    return truncateInlinePreview(firstLine);
-  }
-  if (lines.length > 1) {
-    return `${lines.length.toLocaleString()} lines`;
-  }
-  return null;
-}
-
-function summarizeToolRawOutput(payload: Record<string, unknown> | null): string | null {
-  const data = asRecord(payload?.data);
-  const rawOutput = asRecord(data?.rawOutput);
-  if (!rawOutput) {
-    return null;
-  }
-
-  const totalFiles = asNumber(rawOutput.totalFiles);
-  if (totalFiles !== null) {
-    const suffix = rawOutput.truncated === true ? "+" : "";
-    return `${totalFiles.toLocaleString()} file${totalFiles === 1 ? "" : "s"}${suffix}`;
-  }
-
-  const content = asTrimmedString(rawOutput.content);
-  if (content) {
-    return summarizeToolTextOutput(content);
-  }
-
-  const stdout = asTrimmedString(rawOutput.stdout);
-  if (stdout) {
-    return summarizeToolTextOutput(stdout);
-  }
-
-  return null;
-}
-
-function extractToolOutput(payload: Record<string, unknown> | null): string | null {
-  const output = extractCommandOutputText(payload?.data);
-  return output ? stripTrailingExitCode(output).output : null;
-}
-
-function isCommandToolDetail(payload: Record<string, unknown> | null, heading: string): boolean {
-  const data = asRecord(payload?.data);
-  const kind = asTrimmedString(data?.kind)?.toLowerCase();
-  const title = asTrimmedString(payload?.title ?? heading)?.toLowerCase();
-  return (
-    extractWorkLogItemType(payload) === "command_execution" ||
-    kind === "execute" ||
-    title === "terminal" ||
-    title === "ran command"
-  );
-}
-
-function extractToolDetail(
-  payload: Record<string, unknown> | null,
-  heading: string,
-): string | null {
-  const rawDetail = asTrimmedString(payload?.detail);
-  const detail = rawDetail ? stripTrailingExitCode(rawDetail).output : null;
-  const normalizedHeading = normalizePreviewForComparison(heading);
-  const normalizedDetail = normalizePreviewForComparison(detail);
-  const commandTool = isCommandToolDetail(payload, heading);
-  const commandPreview = commandTool
-    ? extractToolCommand(payload)
-    : { command: null, rawCommand: null };
-  const command = commandPreview.command;
-
-  if (commandTool && command) {
-    const output = extractToolOutput(payload);
-    if (output) return output;
-  }
-
-  const data = asRecord(payload?.data);
-  const repeatsCommand =
-    detail !== null &&
-    commandDetailRepeatsCommand({
-      detail,
-      command,
-      rawCommand: commandPreview.rawCommand,
-      toolName: data?.toolName,
-      data,
-    });
-
-  if (detail && normalizedHeading !== normalizedDetail && (!commandTool || !repeatsCommand)) {
-    return detail;
-  }
-
-  if (commandTool) {
-    return null;
-  }
-
-  const rawOutputSummary = summarizeToolRawOutput(payload);
-  if (rawOutputSummary) {
-    const normalizedRawOutputSummary = normalizePreviewForComparison(rawOutputSummary);
-    if (normalizedRawOutputSummary !== normalizedHeading) {
-      return rawOutputSummary;
-    }
-  }
-
-  return null;
-}
-
-function stripTrailingExitCode(value: string): {
-  output: string | null;
-  exitCode?: number | undefined;
-} {
-  const trimmed = value.trim();
-  const match = /^(?<output>[\s\S]*?)(?:\s*<exited with exit code (?<code>\d+)>)\s*$/i.exec(
-    trimmed,
-  );
-  if (!match?.groups) {
-    return {
-      output: trimmed.length > 0 ? trimmed : null,
-    };
-  }
-  const exitCode = Number.parseInt(match.groups.code ?? "", 10);
-  const normalizedOutput = match.groups.output?.trim() ?? "";
-  return {
-    output: normalizedOutput.length > 0 ? normalizedOutput : null,
-    ...(Number.isInteger(exitCode) ? { exitCode } : {}),
-  };
-}
-
-function extractWorkLogItemType(
-  payload: Record<string, unknown> | null,
-): WorkLogEntry["itemType"] | undefined {
-  if (typeof payload?.itemType === "string" && isToolLifecycleItemType(payload.itemType)) {
-    return payload.itemType;
-  }
-  return undefined;
-}
-
-function extractWorkLogRequestKind(
-  payload: Record<string, unknown> | null,
-): WorkLogEntry["requestKind"] | undefined {
-  if (
-    payload?.requestKind === "command" ||
-    payload?.requestKind === "file-read" ||
-    payload?.requestKind === "file-change" ||
-    payload?.requestKind === "permission"
-  ) {
-    return payload.requestKind;
-  }
-  return requestKindFromRequestType(payload?.requestType) ?? undefined;
-}
-
-function pushChangedFile(target: string[], seen: Set<string>, value: unknown) {
-  const normalized = asTrimmedString(value);
-  if (!normalized || seen.has(normalized)) {
-    return;
-  }
-  seen.add(normalized);
-  target.push(normalized);
-}
-
-function collectChangedFiles(value: unknown, target: string[], seen: Set<string>, depth: number) {
-  if (depth > 4 || target.length >= 12) {
-    return;
-  }
-  if (Array.isArray(value)) {
-    for (const entry of value) {
-      collectChangedFiles(entry, target, seen, depth + 1);
-      if (target.length >= 12) {
-        return;
-      }
-    }
-    return;
-  }
-
-  const record = asRecord(value);
-  if (!record) {
-    return;
-  }
-
-  pushChangedFile(target, seen, record.path);
-  pushChangedFile(target, seen, record.filePath);
-  pushChangedFile(target, seen, record.relativePath);
-  pushChangedFile(target, seen, record.filename);
-  pushChangedFile(target, seen, record.newPath);
-  pushChangedFile(target, seen, record.oldPath);
-
-  for (const nestedKey of [
-    "item",
-    "result",
-    "input",
-    "data",
-    "changes",
-    "files",
-    "edits",
-    "patch",
-    "patches",
-    "operations",
-  ]) {
-    if (!(nestedKey in record)) {
+    const htmlRender =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? htmlRenderFromToolItem(item)
+        : undefined;
+    if (htmlRender !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "html-render",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        htmlRender,
+        ...attemptMetadata,
+      });
       continue;
     }
-    collectChangedFiles(record[nestedKey], target, seen, depth + 1);
-    if (target.length >= 12) {
-      return;
+
+    const homeWidgetId =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? homeWidgetIdFromToolItem(item)
+        : undefined;
+    if (homeWidgetId !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "home-widget",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        widgetId: homeWidgetId,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    const sentMessage =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? sentMessageFromToolItem(item)
+        : undefined;
+    if (sentMessage !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "sent-message",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        text: sentMessage,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    if (STANDALONE_V2_ITEM_TYPES.has(item.type)) {
+      entries.push({
+        id: item.id,
+        kind: "event",
+        createdAt,
+        projectedItem: row,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    entries.push({
+      id: item.id,
+      kind: "work",
+      createdAt,
+      entry: projectedWorkEntry(row, input.resolve ?? mSource, input.locale),
+      ...attemptMetadata,
+    });
+
+    const mcpApp = item.type === "dynamic_tool" ? mcpAppFromToolItem(item) : undefined;
+    if (mcpApp !== undefined) {
+      entries.push({
+        id: `mcp-app:${item.id}`,
+        kind: "mcp-app",
+        createdAt,
+        historyOrdinal: item.ordinal,
+        runId: item.runId,
+        sourceThreadId: row.sourceThreadId,
+        itemId: row.sourceItemId,
+        revision: turnItemDetailRevision(item),
+        mcpApp,
+        ...attemptMetadata,
+      });
     }
   }
-}
 
-function extractChangedFiles(payload: Record<string, unknown> | null): string[] {
-  const changedFiles: string[] = [];
-  const seen = new Set<string>();
-  collectChangedFiles(asRecord(payload?.data), changedFiles, seen, 0);
-  return changedFiles;
-}
-
-function compareActivitiesByOrder(
-  left: OrchestrationThreadActivity,
-  right: OrchestrationThreadActivity,
-): number {
-  if (left.sequence !== undefined && right.sequence !== undefined) {
-    if (left.sequence !== right.sequence) {
-      return left.sequence - right.sequence;
-    }
-  } else if (left.sequence !== undefined) {
-    return 1;
-  } else if (right.sequence !== undefined) {
-    return -1;
-  }
-
-  const createdAtComparison = left.createdAt.localeCompare(right.createdAt);
-  if (createdAtComparison !== 0) {
-    return createdAtComparison;
-  }
-
-  const lifecycleRankComparison =
-    compareActivityLifecycleRank(left.kind) - compareActivityLifecycleRank(right.kind);
-  if (lifecycleRankComparison !== 0) {
-    return lifecycleRankComparison;
-  }
-
-  return left.id.localeCompare(right.id);
-}
-
-function compareActivityLifecycleRank(kind: string): number {
-  if (kind.endsWith(".started") || kind === "tool.started") {
-    return 0;
-  }
-  if (kind.endsWith(".progress") || kind.endsWith(".updated")) {
-    return 1;
-  }
-  if (kind.endsWith(".completed") || kind.endsWith(".resolved")) {
-    return 2;
-  }
-  return 1;
-}
-
-function timelineEntryFromMessage(message: ChatMessage): TimelineEntry {
-  return {
-    id: message.id,
-    kind: "message",
-    createdAt: message.createdAt,
-    message,
-  };
-}
-
-function timelineEntryFromProposedPlan(proposedPlan: ProposedPlan): TimelineEntry {
-  return {
-    id: proposedPlan.id,
-    kind: "proposed-plan",
-    createdAt: proposedPlan.createdAt,
-    proposedPlan,
-  };
-}
-
-function timelineEntryFromWork(workEntry: WorkLogEntry): TimelineEntry {
-  return {
-    id: workEntry.id,
-    kind: "work",
-    createdAt: workEntry.createdAt,
-    entry: workEntry,
-  };
-}
-
-function compareTimelineEntriesByCreatedAt(left: TimelineEntry, right: TimelineEntry): number {
-  return left.createdAt.localeCompare(right.createdAt);
-}
-
-function timelineEntrySourceOrder(entry: TimelineEntry): number {
-  switch (entry.kind) {
-    case "message":
-      return 0;
-    case "proposed-plan":
-      return 1;
-    case "work":
-      return 2;
-  }
-}
-
-function shouldTakePreviousTimelineEntry(previous: TimelineEntry, suffix: TimelineEntry): boolean {
-  const createdAtComparison = compareTimelineEntriesByCreatedAt(previous, suffix);
-  if (createdAtComparison !== 0) return createdAtComparison < 0;
-  // The original full derivation sorts a source-ordered array with a stable
-  // comparator. On a tie, messages precede plans, plans precede work, and an
-  // older item in the same source array precedes a newly appended item.
-  return timelineEntrySourceOrder(previous) <= timelineEntrySourceOrder(suffix);
-}
-
-function hasExactArrayPrefix<T>(previous: ReadonlyArray<T>, next: ReadonlyArray<T>): boolean {
-  if (previous === next) return true;
-  if (next.length < previous.length) return false;
-  for (let index = 0; index < previous.length; index += 1) {
-    if (previous[index] !== next[index]) return false;
-  }
-  return true;
-}
-
-function mergeTimelineEntrySuffix(
-  previous: ReadonlyArray<TimelineEntry>,
-  suffix: ReadonlyArray<TimelineEntry>,
-): TimelineEntry[] {
-  if (suffix.length === 0) return [...previous];
-  const previousLast = previous.at(-1);
-  let suffixIsOrdered = true;
-  for (let index = 1; index < suffix.length; index += 1) {
-    if (compareTimelineEntriesByCreatedAt(suffix[index - 1]!, suffix[index]!) > 0) {
-      suffixIsOrdered = false;
-      break;
+  const retainedMessageIds = new Set([
+    ...committedMessageIds,
+    ...foldedAnswerRunIdByMessageId.keys(),
+  ]);
+  for (const message of input.anchoredMessages ?? []) {
+    if (retainedMessageIds.has(message.id)) continue;
+    retainedMessageIds.add(message.id);
+    const entry: TimelineEntry = {
+      id: message.id,
+      kind: "message",
+      createdAt: message.createdAt,
+      message,
+    };
+    const insertionIndex = entries.findIndex(
+      (candidate) => candidate.createdAt > message.createdAt,
+    );
+    if (insertionIndex === -1) {
+      entries.push(entry);
+    } else {
+      entries.splice(insertionIndex, 0, entry);
     }
   }
-  if (
-    suffixIsOrdered &&
-    (previousLast === undefined || shouldTakePreviousTimelineEntry(previousLast, suffix[0]!))
-  ) {
-    return [...previous, ...suffix];
-  }
 
-  const merged: TimelineEntry[] = [];
-  let previousIndex = 0;
-  let suffixIndex = 0;
-  while (previousIndex < previous.length || suffixIndex < suffix.length) {
-    const previousEntry = previous[previousIndex];
-    const suffixEntry = suffix[suffixIndex];
-    if (
-      previousEntry !== undefined &&
-      (suffixEntry === undefined || shouldTakePreviousTimelineEntry(previousEntry, suffixEntry))
-    ) {
-      merged.push(previousEntry);
-      previousIndex += 1;
-    } else if (suffixEntry !== undefined) {
-      merged.push(suffixEntry);
-      suffixIndex += 1;
+  for (const message of input.optimisticMessages) {
+    if (message.inputIntent !== "queued_turn" && !retainedMessageIds.has(message.id)) {
+      retainedMessageIds.add(message.id);
+      entries.push({
+        id: message.id,
+        kind: "message",
+        createdAt: message.createdAt,
+        message,
+      });
     }
   }
-  return merged;
+
+  return entries;
 }
 
 type AttachmentResource = Extract<AssetResource, { readonly _tag: "attachment" }>;
 const EMPTY_IMAGE_RESOURCES = Object.freeze<ReadonlyArray<AttachmentResource>>([]);
 
-/** A mounted row requests its stored images. Local previews keep their existing URLs. */
 export function selectMessageImageResources(
   attachments: ChatMessage["attachments"],
 ): ReadonlyArray<AttachmentResource> {
@@ -1850,10 +1772,9 @@ export function selectMessageImageResources(
     : Array.from(attachmentIds, (attachmentId) => ({ _tag: "attachment", attachmentId }));
 }
 
-/** Handoffs need server URLs even while their message rows are unmounted. */
 export function selectHandoffImageResources(
-  messages: ReadonlyArray<ChatMessage> | undefined,
-  handoffs: Readonly<Record<string, ReadonlyArray<string>>>,
+  messages: ReadonlyArray<Pick<ChatMessage, "id" | "role" | "attachments">> | undefined,
+  handoffs: Readonly<Record<string, ReadonlyArray<string | null>>>,
 ): ReadonlyArray<AttachmentResource> {
   if (Object.keys(handoffs).length === 0) return EMPTY_IMAGE_RESOURCES;
   const attachmentIds = new Set<string>();
@@ -1868,7 +1789,6 @@ export function selectHandoffImageResources(
     : Array.from(attachmentIds, (attachmentId) => ({ _tag: "attachment", attachmentId }));
 }
 
-/** Own one mapper per preview stage. Immutable messages retain unchanged preview objects. */
 export function createMessageAttachmentPreviewProjector() {
   const attachmentsBySource = new WeakMap<
     ReadonlyArray<ChatAttachment>,
@@ -1916,13 +1836,10 @@ export function createMessageAttachmentPreviewProjector() {
   };
 }
 
-const streamsText = (role: ChatMessage["role"]) => role === "assistant" || role === "reasoning";
-
-/** Text and update time do not change a streaming message's timeline structure. */
 export function isStreamingMessageTextUpdate(previous: ChatMessage, next: ChatMessage): boolean {
   if (
-    !streamsText(previous.role) ||
-    previous.role !== next.role ||
+    previous.role !== "assistant" ||
+    next.role !== "assistant" ||
     !previous.streaming ||
     !next.streaming
   ) {
@@ -1933,120 +1850,306 @@ export function isStreamingMessageTextUpdate(previous: ChatMessage, next: ChatMe
   return shallow(previousMetadata, nextMetadata);
 }
 
-function replaceStreamingTimelineMessages(
-  messages: ReadonlyArray<ChatMessage>,
-  previous: TimelineEntriesProjection,
-): TimelineEntry[] | null {
-  if (messages.length !== previous.messages.length) return null;
-  const replacements = new Map<ChatMessage, ChatMessage>();
-  for (const [index, message] of messages.entries()) {
-    const previousMessage = previous.messages[index]!;
-    if (message === previousMessage) continue;
-    if (!isStreamingMessageTextUpdate(previousMessage, message)) return null;
-    replacements.set(previousMessage, message);
+function streamedTextMetadata(item: OrchestrationV2TurnItem) {
+  if (item.type === "proposed_plan" && item.streaming) {
+    const { markdown: _markdown, updatedAt: _updatedAt, ...metadata } = item;
+    return metadata;
   }
-  if (replacements.size === 0) return previous.entries;
-  return previous.entries.map((entry) => {
-    const replacement = entry.kind === "message" ? replacements.get(entry.message) : undefined;
-    return replacement ? timelineEntryFromMessage(replacement) : entry;
+  if ((item.type === "assistant_message" || item.type === "reasoning") && item.streaming) {
+    const { text: _text, updatedAt: _updatedAt, ...metadata } = item;
+    return metadata;
+  }
+  return null;
+}
+
+export function isStreamingTurnItemTextUpdate(
+  previous: OrchestrationV2ProjectedTurnItem,
+  next: OrchestrationV2ProjectedTurnItem,
+): boolean {
+  const { item: previousItem, ...previousSource } = previous;
+  const { item: nextItem, ...nextSource } = next;
+  const previousMetadata = streamedTextMetadata(previousItem);
+  const nextMetadata = streamedTextMetadata(nextItem);
+  if (
+    previousMetadata === null ||
+    nextMetadata === null ||
+    !shallow(previousSource, nextSource) ||
+    projectedItemCreatedAt(previous) !== projectedItemCreatedAt(next)
+  ) {
+    return false;
+  }
+  // Wire decoding recreates timestamps and attachments; compare only the changed item's metadata.
+  return Equal.equals(previousMetadata, nextMetadata);
+}
+
+/**
+ * A changed tool or work item maps to exactly one entry with the item's id.
+ * Messages and question answers take part in cross-entry dedupe, and anchored
+ * messages are placed by createdAt, so those changes rebuild.
+ */
+function canRederiveInPlace(
+  input: TimelineEntriesInput,
+  previousItem: OrchestrationV2ProjectedTurnItem,
+  item: OrchestrationV2ProjectedTurnItem,
+): boolean {
+  return (
+    item.item.id === previousItem.item.id &&
+    item.item.type === previousItem.item.type &&
+    item.item.type !== "user_message" &&
+    item.item.type !== "assistant_message" &&
+    item.item.type !== "user_input_request" &&
+    // An app call projects two entries; in-place reuse replaces one.
+    (previousItem.item.type !== "dynamic_tool" ||
+      mcpAppFromToolItem(previousItem.item) === undefined) &&
+    ((input.anchoredMessages?.length ?? 0) === 0 ||
+      projectedItemCreatedAt(item) === projectedItemCreatedAt(previousItem))
+  );
+}
+
+/** Entries read only each plan's status; streaming plans rebuild artifacts with every delta. */
+function samePlanStatuses(
+  next: TimelineEntriesInput["plans"],
+  previous: TimelineEntriesInput["plans"],
+): boolean {
+  if (next === previous) return true;
+  if (next === undefined || previous === undefined || next.length !== previous.length) return false;
+  return next.every((plan, index) => {
+    const before = previous[index]!;
+    return plan.id === before.id && plan.kind === before.kind && plan.status === before.status;
   });
 }
 
-/** Reuse ordered entries across immutable stream updates. Other changes keep the full sort. */
-export function deriveTimelineEntriesWithState(
-  messages: ReadonlyArray<ChatMessage>,
-  proposedPlans: ReadonlyArray<ProposedPlan>,
-  workEntries: ReadonlyArray<WorkLogEntry>,
+function reuseTimelineEntries(
+  input: TimelineEntriesInput,
+  previous: TimelineEntriesProjection,
+): TimelineEntry[] | null {
+  const before = previous.input;
+  if (
+    input.visibleTurnItems.length < before.visibleTurnItems.length ||
+    !shallow(input.optimisticMessages, before.optimisticMessages) ||
+    !shallow(input.anchoredMessages, before.anchoredMessages) ||
+    !shallow(input.attachmentUrlById, before.attachmentUrlById) ||
+    !shallow(input.attempts, before.attempts) ||
+    !shallow(input.nodes, before.nodes) ||
+    !samePlanStatuses(input.plans, before.plans) ||
+    input.resolve !== before.resolve
+  ) {
+    return null;
+  }
+  const appended = input.visibleTurnItems.length > before.visibleTurnItems.length;
+  // Keep full projection until committed items interleave and deduplicate anchored/optimistic messages.
+  if (
+    appended &&
+    (input.optimisticMessages.length > 0 || (input.anchoredMessages?.length ?? 0) > 0)
+  ) {
+    return null;
+  }
+  // Answer rows can replace a message already present in the retained prefix.
+  if (
+    appended &&
+    input.visibleTurnItems
+      .slice(before.visibleTurnItems.length)
+      .some(
+        ({ item }) =>
+          (item.type === "user_input_request" && item.questionAnswer !== undefined) ||
+          (item.type === "user_message" && item.messageId.startsWith("async-answer:")),
+      )
+  )
+    return null;
+  const replacements = new Map<
+    OrchestrationV2ProjectedTurnItem,
+    OrchestrationV2ProjectedTurnItem
+  >();
+  const changedItems: OrchestrationV2ProjectedTurnItem[] = [];
+  for (let index = 0; index < before.visibleTurnItems.length; index += 1) {
+    const previousItem = before.visibleTurnItems[index]!;
+    const item = input.visibleTurnItems[index]!;
+    if (item === previousItem) continue;
+    // Reasoning and plan text re-derive below; only assistant text patches the message.
+    if (
+      item.item.type === "assistant_message" &&
+      isStreamingTurnItemTextUpdate(previousItem, item)
+    ) {
+      replacements.set(previousItem, item);
+      continue;
+    }
+    if (!canRederiveInPlace(input, previousItem, item)) return null;
+    changedItems.push(item);
+  }
+  // One batch keeps the attempt/node/plan lookups to a single build.
+  const rederived =
+    changedItems.length === 0
+      ? []
+      : deriveTimelineEntriesFromVisibleTurnItems({
+          ...input,
+          visibleTurnItems: changedItems,
+          optimisticMessages: [],
+          anchoredMessages: [],
+        });
+  if (
+    rederived.length !== changedItems.length ||
+    rederived.some((entry, index) => entry.id !== changedItems[index]!.item.id)
+  ) {
+    return null;
+  }
+  const rederivedEntries = new Map(rederived.map((entry) => [entry.id, entry]));
+  if (replacements.size === 0 && rederivedEntries.size === 0 && !appended) {
+    return previous.entries;
+  }
+  let rederivedCount = 0;
+  const entries = previous.entries.map((entry): TimelineEntry => {
+    const rederivedEntry = rederivedEntries.get(entry.id);
+    if (rederivedEntry !== undefined) {
+      rederivedCount += 1;
+      return rederivedEntry;
+    }
+    const row =
+      entry.kind === "message" && entry.projectedItem !== undefined
+        ? replacements.get(entry.projectedItem)
+        : undefined;
+    if (entry.kind !== "message" || row?.item.type !== "assistant_message") return entry;
+    return {
+      ...entry,
+      projectedItem: row,
+      message: {
+        ...entry.message,
+        text: row.item.text,
+        updatedAt: DateTime.formatIso(row.item.updatedAt),
+      },
+    };
+  });
+  if (rederivedCount !== rederivedEntries.size) return null;
+  if (appended) {
+    entries.push(
+      ...deriveTimelineEntriesFromVisibleTurnItems({
+        ...input,
+        visibleTurnItems: input.visibleTurnItems.slice(before.visibleTurnItems.length),
+      }),
+    );
+  }
+  return entries;
+}
+
+export function deriveTimelineEntriesFromVisibleTurnItemsWithState(
+  input: TimelineEntriesInput,
   previous: TimelineEntriesProjection | null = null,
 ): TimelineEntriesProjection {
-  if (
-    previous !== null &&
-    previous.proposedPlans.length === proposedPlans.length &&
-    previous.workEntries.length === workEntries.length &&
-    hasExactArrayPrefix(previous.proposedPlans, proposedPlans) &&
-    hasExactArrayPrefix(previous.workEntries, workEntries)
-  ) {
-    const entries = replaceStreamingTimelineMessages(messages, previous);
-    if (entries !== null) return { messages, proposedPlans, workEntries, entries };
+  const reused = previous === null ? null : reuseTimelineEntries(input, previous);
+  if (reused !== null) return { input, entries: reused };
+  const entries = deriveTimelineEntriesFromVisibleTurnItems(input);
+  if (previous === null || !shallow(input.attachmentUrlById, previous.input.attachmentUrlById)) {
+    return { input, entries };
   }
-  const foldedAnswerMessageIds = new Set(
-    workEntries.flatMap((entry) =>
-      entry.questionAnswer ? [`async-answer:${entry.questionAnswer.requestId}`] : [],
+  const previousMessages = new Map(
+    previous.entries.flatMap((entry) =>
+      entry.kind === "message" ? [[entry.id, entry] as const] : [],
     ),
   );
-  const showMessage = (message: ChatMessage) =>
-    message.role !== "user" || !foldedAnswerMessageIds.has(message.id);
-  const canAppend =
-    previous !== null &&
-    !previous.entries.some((entry) => entry.kind === "message" && !showMessage(entry.message)) &&
-    hasExactArrayPrefix(previous.messages, messages) &&
-    hasExactArrayPrefix(previous.proposedPlans, proposedPlans) &&
-    hasExactArrayPrefix(previous.workEntries, workEntries);
-
-  if (canAppend) {
-    const messageRows = messages
-      .slice(previous.messages.length)
-      .filter(showMessage)
-      .map(timelineEntryFromMessage);
-    const proposedPlanRows = proposedPlans
-      .slice(previous.proposedPlans.length)
-      .map(timelineEntryFromProposedPlan);
-    const workRows = workEntries.slice(previous.workEntries.length).map(timelineEntryFromWork);
-    const suffix = [...messageRows, ...proposedPlanRows, ...workRows].toSorted(
-      compareTimelineEntriesByCreatedAt,
-    );
-    return {
-      messages,
-      proposedPlans,
-      workEntries,
-      entries: mergeTimelineEntrySuffix(previous.entries, suffix),
-    };
-  }
-
-  const messageRows = messages.filter(showMessage).map(timelineEntryFromMessage);
-  const proposedPlanRows = proposedPlans.map(timelineEntryFromProposedPlan);
-  const workRows = workEntries.map(timelineEntryFromWork);
   return {
-    messages,
-    proposedPlans,
-    workEntries,
-    entries: [...messageRows, ...proposedPlanRows, ...workRows].toSorted(
-      compareTimelineEntriesByCreatedAt,
-    ),
+    input,
+    entries: entries.map((entry) => {
+      if (entry.kind !== "message" || entry.projectedItem === undefined) return entry;
+      const before = previousMessages.get(entry.id);
+      if (before?.projectedItem !== entry.projectedItem) return entry;
+      return before.attempt === entry.attempt ? before : { ...entry, message: before.message };
+    }),
   };
 }
 
-export function deriveTimelineEntries(
-  messages: ReadonlyArray<ChatMessage>,
-  proposedPlans: ReadonlyArray<ProposedPlan>,
-  workEntries: ReadonlyArray<WorkLogEntry>,
-): TimelineEntry[] {
-  return deriveTimelineEntriesWithState(messages, proposedPlans, workEntries).entries;
-}
-
-export function inferCheckpointTurnCountByTurnId(
-  summaries: ReadonlyArray<TurnDiffSummary>,
-): Record<TurnId, number> {
-  const sorted = [...summaries].toSorted((a, b) => a.completedAt.localeCompare(b.completedAt));
-  const result: Record<TurnId, number> = {};
-  for (let index = 0; index < sorted.length; index += 1) {
-    const summary = sorted[index];
-    if (!summary) continue;
-    result[summary.turnId] = index + 1;
+// Run ordinals keep increasing after a rewind; only visible local runs define predecessors.
+export function deriveRevertTurnCountByUserMessageId(input: {
+  readonly timelineEntries: ReadonlyArray<TimelineEntry>;
+  readonly checkpoints: ReadonlyArray<ThreadCheckpointSummary>;
+  readonly historyGaps?: ReadonlyArray<ThreadHistoryGapSeam> | undefined;
+  readonly threadStartCheckpointAvailable: boolean;
+  readonly availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
+  readonly unsettledRunId?: RunId | null;
+}): Map<ChatMessage["id"], number> {
+  const turnCountByRunId =
+    input.availableRevertTurnCounts ??
+    new Map(
+      input.checkpoints
+        .filter(isRewindableCheckpoint)
+        .map((checkpoint) => [checkpoint.runId, checkpoint.checkpointTurnCount]),
+    );
+  const targetByRunId = new Map<RunId, number | undefined>();
+  const byUserMessageId = new Map<ChatMessage["id"], number>();
+  const historyGaps = input.historyGaps ?? [];
+  let nextGap = 0;
+  let previousRunId: RunId | null = null;
+  for (const entry of input.timelineEntries) {
+    // Inherited history belongs to the source thread, not our checkpoint scope.
+    if (entry.kind !== "message" && entry.kind !== "work") continue;
+    const projectedItem =
+      entry.kind === "message" ? entry.projectedItem : entry.entry.projectedItem;
+    if (projectedItem?.visibility === "inherited") continue;
+    const ordinal = projectedItem?.item.ordinal;
+    if (
+      ordinal !== undefined &&
+      nextGap < historyGaps.length &&
+      ordinal >= historyGaps[nextGap]!.ordinal
+    ) {
+      while (nextGap < historyGaps.length && ordinal >= historyGaps[nextGap]!.ordinal) nextGap += 1;
+      previousRunId = null;
+      targetByRunId.clear();
+    }
+    const runId =
+      entry.kind === "message"
+        ? entry.message.runId
+        : entry.entry.itemType === "notification"
+          ? entry.entry.runId
+          : null;
+    if (runId == null) continue;
+    if (!targetByRunId.has(runId)) {
+      targetByRunId.set(
+        runId,
+        previousRunId === null
+          ? nextGap === 0 &&
+            input.threadStartCheckpointAvailable &&
+            (input.availableRevertTurnCounts?.has(null) ?? true)
+            ? 0
+            : undefined
+          : turnCountByRunId.get(previousRunId),
+      );
+      previousRunId = runId;
+    }
+    if (entry.kind !== "message") continue;
+    const { message } = entry;
+    if (message.role !== "user" || message.runId === input.unsettledRunId) continue;
+    if (message.inputIntent !== "turn_start" && message.inputIntent !== "queued_turn") continue;
+    const target = targetByRunId.get(runId);
+    if (target !== undefined) byUserMessageId.set(message.id, target);
   }
-  return result;
+  return byUserMessageId;
 }
 
-export function derivePhase(session: ThreadSession | null): SessionPhase {
+// A missing or failed snapshot (no git, a side chat, a capture error) still pins a
+// conversation position; only restoring files needs a ready one.
+function isRewindableCheckpoint(checkpoint: Pick<OrchestrationV2Checkpoint, "status">) {
+  return checkpoint.status !== "stale";
+}
+
+export function derivePhase(runtime: ThreadStructureRuntime | null): SessionPhase {
+  if (runtime === null) return "disconnected";
   if (
-    !session ||
-    session.status === "stopped" ||
-    session.status === "interrupted" ||
-    session.status === "error"
-  ) {
-    return "disconnected";
-  }
-  if (session.status === "starting") return "connecting";
-  if (session.status === "running") return "running";
+    runtime.status === "preparing" ||
+    runtime.status === "starting" ||
+    runtime.status === "queued"
+  )
+    return "connecting";
+  if (runtime.status === "running" || runtime.status === "waiting") return "running";
   return "ready";
 }
+
+/** Preparing and starting runs can be interrupted; Stop need not wait for running. */
+export function deriveCanInterruptRunningThread(
+  hasActiveThread: boolean,
+  runtime: ThreadStructureRuntime | null,
+): boolean {
+  return (
+    hasActiveThread &&
+    (derivePhase(runtime) === "running" || threadRuntimeHasInterruptibleRun(runtime))
+  );
+}
+
+export type { TurnDiffSummary };

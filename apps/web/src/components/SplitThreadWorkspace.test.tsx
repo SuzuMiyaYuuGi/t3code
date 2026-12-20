@@ -92,25 +92,54 @@ describe("splitThreadWorkspace drop placement", () => {
     expect(resolveSplitPaneDropPosition({ clientX: 260, clientY: 10 }, element)).toBe("after");
   });
 
-  it("keeps an open right panel visible when a pane without one becomes active", () => {
+  it("offers top and bottom drops in the outer quarters of a one-row pane", () => {
+    const element = {
+      getBoundingClientRect: () =>
+        ({ left: 100, top: 100, width: 240, height: 200 }) as ReturnType<
+          HTMLElement["getBoundingClientRect"]
+        >,
+    };
+
     expect(
-      resolveSplitRightPanelOwner({
-        paneKeys: ["thread-a", "thread-b"],
-        activePaneKey: "thread-b",
-        currentOwnerKey: "thread-a",
-        openPanelKeys: new Set(["thread-a"]),
+      resolveSplitPaneDropPosition({ clientX: 180, clientY: 120 }, element, {
+        canStackVertically: true,
       }),
-    ).toBe("thread-a");
+    ).toBe("above");
+    expect(
+      resolveSplitPaneDropPosition({ clientX: 180, clientY: 280 }, element, {
+        canStackVertically: true,
+      }),
+    ).toBe("below");
+    expect(
+      resolveSplitPaneDropPosition({ clientX: 180, clientY: 200 }, element, {
+        canStackVertically: true,
+      }),
+    ).toBe("before");
+    expect(
+      resolveSplitPaneDropPosition({ clientX: 180, clientY: 200 }, element, {
+        canStackVertically: true,
+        canInsertColumn: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveSplitPaneDropPosition({ clientX: 180, clientY: 120 }, element, {
+        canStackVertically: true,
+        canInsertColumn: false,
+      }),
+    ).toBe("above");
   });
 
-  it("hands the right panel to the active pane when that pane has one open", () => {
-    expect(
-      resolveSplitRightPanelOwner({
-        paneKeys: ["thread-a", "thread-b"],
-        activePaneKey: "thread-b",
-        currentOwnerKey: "thread-a",
-        openPanelKeys: new Set(["thread-a", "thread-b"]),
-      }),
-    ).toBe("thread-b");
+  it("never renders a thread the tag filter hides", () => {
+    const ref = (id: string) => scopeThreadRef(EnvironmentId.make("env"), ThreadId.make(id));
+    const [a, b, c] = [ref("a"), ref("b"), ref("c")];
+    const visible = (hidden: readonly (typeof a)[], routeRef = a) =>
+      resolveVisibleSplitPanes({
+        paneRefs: [a, b, c],
+        hiddenKeys: new Set(hidden.map(threadKey)),
+        routeRef,
+      });
+    expect(visible([b])).toEqual([a, c]);
+    expect(visible([b, c])).toBeNull();
+    expect(visible([c], c)).toBeNull();
   });
 });

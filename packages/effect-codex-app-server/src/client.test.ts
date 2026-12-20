@@ -1,15 +1,86 @@
+import * as Deferred from "effect/Deferred";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Path from "effect/Path";
 import * as Effect from "effect/Effect";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as FileSystem from "effect/FileSystem";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as References from "effect/References";
 import * as Scope from "effect/Scope";
-import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, it } from "@effect/vitest";
+import { assert, expect, it } from "@effect/vitest";
 
 import * as CodexClient from "./client.ts";
+import { makeInMemoryStdio } from "./_internal/stdio.ts";
+
+it.effect("reports termination to both the caller and awaitTermination", () =>
+  Effect.gen(function* () {
+    const { stdio, input } = yield* makeInMemoryStdio();
+    const calls = yield* Ref.make(0);
+    const notified = yield* Deferred.make<void>();
+    const client = yield* CodexClient.make(stdio, {
+      onTermination: () =>
+        Ref.update(calls, (count) => count + 1).pipe(
+          Effect.andThen(Deferred.succeed(notified, undefined)),
+          Effect.asVoid,
+        ),
+    });
+    yield* Queue.end(input);
+    const error = yield* client.awaitTermination.pipe(Effect.flip);
+    assert.isDefined(error);
+    yield* Deferred.await(notified);
+    assert.equal(yield* Ref.get(calls), 1);
+  }),
+);
+
+it.effect("forces an app-server that ignores EOF only after three seconds", () =>
+  Effect.gen(function* () {
+    const inputClosed = yield* Deferred.make<void>();
+    const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+    let running = true;
+    let kills = 0;
+    const handle = ChildProcessSpawner.makeHandle({
+      pid: ChildProcessSpawner.ProcessId(123),
+      stdin: Sink.fromEffect(Deferred.succeed(inputClosed, undefined).pipe(Effect.asVoid)),
+      stdout: Stream.empty,
+      stderr: Stream.empty,
+      all: Stream.empty,
+      exitCode: Deferred.await(exited),
+      exitStatus: Effect.map(Deferred.await(exited), (code) => ({
+        _tag: "Exited" as const,
+        code,
+      })),
+      isRunning: Effect.sync(() => running),
+      kill: (options) =>
+        Effect.gen(function* () {
+          assert.equal(options?.killSignal, "SIGKILL");
+          kills += 1;
+          running = false;
+          yield* Deferred.succeed(exited, ChildProcessSpawner.ExitCode(1));
+        }),
+      getInputFd: () => Sink.drain,
+      getOutputFd: () => Stream.empty,
+      unref: Effect.succeed(Effect.void),
+    });
+    const shutdown = yield* CodexClient.shutdownChildProcess(handle).pipe(Effect.forkChild);
+    yield* Deferred.await(inputClosed);
+    yield* TestClock.adjust("2999 millis");
+    assert.equal(kills, 0);
+    yield* TestClock.adjust("1 millis");
+    yield* Fiber.join(shutdown);
+    assert.equal(kills, 1);
+  }),
+);
+import * as CodexError from "./errors.ts";
+import * as CodexReplay from "./replay.ts";
 
 const mockPeerPath = Effect.map(Effect.service(Path.Path), (path) =>
   path.join(import.meta.dirname, "../test/fixtures/codex-app-server-mock-peer.ts"),
@@ -29,14 +100,55 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
       return yield* spawner.spawn(command);
     });
 
+  it.effect("lets the child finish stdin cleanup before closing its process scope", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "codex-stdin-shutdown-" });
+      const marker = path.join(root, "closed");
+      const scope = yield* Scope.make("sequential");
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const handle = yield* spawner
+        .spawn(
+          ChildProcess.make(process.execPath, [
+            "-e",
+            `
+          const fs = require("node:fs");
+          const readline = require("node:readline");
+          const input = readline.createInterface({ input: process.stdin });
+          input.on("line", line => {
+            const request = JSON.parse(line);
+            process.stdout.write(JSON.stringify({ id: request.id, result: {} }) + "\\n");
+          });
+          input.on("close", () => {
+            process.stderr.write("x".repeat(512 * 1024), () => {
+              fs.writeFileSync(process.argv[1], "closed");
+              process.exit(0);
+            });
+          });
+        `,
+            marker,
+          ]),
+        )
+        .pipe(Effect.provideService(Scope.Scope, scope));
+      const context = yield* Layer.buildWithScope(CodexClient.layerChildProcess(handle), scope);
+      yield* Effect.gen(function* () {
+        const client = yield* CodexClient.CodexAppServerClient;
+        yield* client.raw.request("initialize", {});
+      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
+      assert.equal(yield* fs.readFileString(marker), "closed");
+      assert.equal(yield* handle.exitCode, 0);
+    }),
+  );
+
   it.effect("initializes, handles typed server requests, and reads account and skills data", () =>
     Effect.gen(function* () {
       const userInputRequests = yield* Ref.make<Array<unknown>>([]);
       const messageDeltas = yield* Ref.make<Array<unknown>>([]);
       const handle = yield* makeHandle();
       const scope = yield* Scope.make();
-      const clientLayer = CodexClient.layerChildProcess(handle);
-      const context = yield* Layer.buildWithScope(clientLayer, scope);
+      const layerClient = CodexClient.layerChildProcess(handle);
+      const context = yield* Layer.buildWithScope(layerClient, scope);
 
       const result = yield* Effect.gen(function* () {
         const client = yield* CodexClient.CodexAppServerClient;
@@ -95,6 +207,7 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
       assert.equal(result.skills.data[0]?.skills.length, 0);
       assert.deepEqual(yield* Ref.get(userInputRequests), [
         {
+          isBlocking: true,
           itemId: "item-approval-1",
           threadId: "thread-1",
           turnId: "turn-1",
@@ -129,8 +242,8 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
         CODEX_APP_SERVER_TEST_STDERR_BYTES: String(512 * 1024),
       });
       const scope = yield* Scope.make();
-      const clientLayer = CodexClient.layerChildProcess(handle);
-      const context = yield* Layer.buildWithScope(clientLayer, scope);
+      const layerClient = CodexClient.layerChildProcess(handle);
+      const context = yield* Layer.buildWithScope(layerClient, scope);
 
       const initialized = yield* Effect.gen(function* () {
         const client = yield* CodexClient.CodexAppServerClient;
@@ -154,4 +267,185 @@ it.layer(NodeServices.layer)("effect-codex-app-server client", (it) => {
       assert.equal(initialized.userAgent, "mock-codex-app-server");
     }),
   );
+
+  it.effect("warns once about a notification that fails to decode and keeps dispatching", () =>
+    Effect.gen(function* () {
+      const secret = "codex-notification-secret-sentinel";
+      const { stdio, input } = yield* makeInMemoryStdio();
+      const warnings: Array<unknown> = [];
+      const client = yield* CodexClient.make(stdio).pipe(
+        Effect.provide(
+          Logger.layer([
+            Logger.make(({ logLevel, fiber }) => {
+              if (logLevel === "Warn")
+                warnings.push(fiber.getRef(References.CurrentLogAnnotations));
+            }),
+          ]),
+        ),
+      );
+      const delivered = yield* Deferred.make<unknown>();
+      yield* client.handleServerNotification("item/agentMessage/delta", (payload) =>
+        Deferred.succeed(delivered, payload).pipe(Effect.asVoid),
+      );
+
+      const send = (params: unknown) =>
+        Queue.offer(
+          input,
+          new TextEncoder().encode(
+            `${JSON.stringify({ method: "item/agentMessage/delta", params })}\n`,
+          ),
+        );
+      const malformed = { itemId: "item-1", threadId: "thread-1", turnId: secret };
+      yield* send(malformed);
+      yield* send(malformed);
+      yield* send({ delta: "ok", itemId: "item-1", threadId: "thread-1", turnId: "turn-1" });
+
+      assert.deepEqual(yield* Deferred.await(delivered), {
+        delta: "ok",
+        itemId: "item-1",
+        threadId: "thread-1",
+        turnId: "turn-1",
+      });
+      assert.lengthOf(warnings, 1);
+      expect(warnings[0]).toMatchObject({
+        operation: "decode-notification-payload",
+        method: "item/agentMessage/delta",
+        issueKinds: expect.arrayContaining(["MissingKey"]),
+      });
+      assert.notInclude(JSON.stringify(warnings), secret);
+    }),
+  );
+
+  it.effect("a dying notification handler leaves no request waiting on a live app-server", () =>
+    Effect.gen(function* () {
+      const handle = yield* makeHandle();
+      const client = yield* Layer.build(CodexClient.layerChildProcess(handle)).pipe(
+        Effect.flatMap((context) =>
+          Effect.service(CodexClient.CodexAppServerClient).pipe(Effect.provide(context)),
+        ),
+      );
+      // A Codex error type must still surface as a transport failure, not as Codex's answer.
+      const handlerFailure = CodexError.CodexAppServerRequestError.internalError("Injected");
+      yield* client.handleServerNotification("error", () =>
+        Effect.fail(handlerFailure).pipe(Effect.orDie),
+      );
+      const termination = yield* client.awaitTermination.pipe(Effect.flip, Effect.forkScoped);
+
+      // The peer answers right after this notification and stays alive, so only the reader's
+      // own termination can settle the request.
+      const failure = yield* client.raw
+        .request("mock/notifyThenRespond", {
+          notification: {
+            method: "error",
+            params: {
+              error: {
+                message: "Fatal error: application network permission was revoked",
+                codexErrorInfo: "other",
+                additionalDetails: null,
+              },
+              willRetry: false,
+              threadId: "thread-1",
+              turnId: "turn-1",
+            },
+          },
+        })
+        .pipe(
+          Effect.match({
+            onFailure: (error) => error,
+            onSuccess: () => assert.fail("Expected the dead reader to fail the request"),
+          }),
+        );
+
+      assert.instanceOf(failure, CodexError.CodexAppServerTransportError);
+      assert.equal(failure.operation, "read-input-stream");
+      assert.strictEqual(failure.cause, handlerFailure);
+      assert.strictEqual(yield* Fiber.join(termination), failure);
+      assert.strictEqual(
+        yield* client.raw.request("thread/read", {}).pipe(
+          Effect.match({
+            onFailure: (error) => error,
+            onSuccess: () => assert.fail("Expected the retired transport to reject requests"),
+          }),
+        ),
+        failure,
+      );
+      // Retiring the transport closes the app-server's stdin, so it does not live on unread.
+      assert.equal(yield* handle.exitCode, 0);
+    }),
+  );
 });
+
+it.effect.each(["user", "agent", undefined] as const)(
+  "checks a recorded user trigger against an outgoing trigger of %s",
+  (turnTrigger) => {
+    const params = { threadId: "thread", input: [] };
+    return Effect.gen(function* () {
+      const client = yield* CodexClient.CodexAppServerClient;
+      const request = client.request("turn/start", {
+        ...params,
+        ...(turnTrigger === undefined ? {} : { turnTrigger }),
+      });
+      if (turnTrigger === "user") {
+        assert.equal((yield* request).turn.id, "turn");
+        return;
+      }
+      const error = yield* Effect.flip(request);
+      assert.instanceOf(error, CodexError.CodexAppServerTransportError);
+      assert.instanceOf(error.cause, CodexReplay.CodexAppServerReplayFrameMismatchError);
+    }).pipe(
+      Effect.provide(
+        CodexReplay.layerReplay({
+          provider: "codex",
+          protocol: "codex.app-server",
+          version: "test",
+          scenario: "recorded-turn-trigger",
+          entries: [
+            {
+              type: "expect_outbound",
+              frame: { id: 1, method: "turn/start", params: { ...params, turnTrigger: "user" } },
+            },
+            {
+              type: "emit_inbound",
+              frame: { id: 1, result: { turn: { id: "turn", items: [], status: "completed" } } },
+            },
+          ],
+        }),
+      ),
+    );
+  },
+);
+
+it.live("reports the stderr error when the process exits before initialize", () =>
+  Effect.gen(function* () {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const handle = yield* spawner.spawn(
+      ChildProcess.make(process.execPath, [
+        "-e",
+        'throw new Error("Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex: npm install -g @openai/codex@latest")',
+      ]),
+    );
+    const scope = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(CodexClient.layerChildProcess(handle), scope);
+
+    const error = yield* Effect.gen(function* () {
+      const client = yield* CodexClient.CodexAppServerClient;
+      return yield* client.request("initialize", {
+        clientInfo: {
+          name: "effect-codex-app-server-test",
+          title: "Effect Codex App Server Test",
+          version: "0.0.0",
+        },
+        capabilities: {
+          experimentalApi: true,
+          optOutNotificationMethods: null,
+        },
+      });
+    }).pipe(Effect.flip, Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
+
+    assert.instanceOf(error, CodexError.CodexAppServerProcessExitedError);
+    assert.equal(
+      error.message,
+      "Codex App Server process exited with code 1: Error: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex: npm install -g @openai/codex@latest",
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

@@ -1,10 +1,7 @@
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-} from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import { providerModelKey } from "../../modelOrdering";
+import { filterModelPickerModels, type ModelPickerItem } from "./ModelPickerContent";
 
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
@@ -207,168 +204,42 @@ describe("resolveModelPickerSelectedModel", () => {
       { slug: "gemini-pro", name: "Gemini Pro", aliases: [ANTIGRAVITY_DEFAULT_MODEL] },
     ];
 
+describe("model picker group search", () => {
+  it("keeps matching names within the selected instance", () => {
     expect(
-      resolveModelPickerSelectedModel({
-        driverKind,
-        model: ANTIGRAVITY_DEFAULT_MODEL,
-        options: previousOptions,
-      })?.slug,
-    ).toBe("gemini-fast");
-    expect(
-      resolveModelPickerSelectedModel({
-        driverKind,
-        model: ANTIGRAVITY_DEFAULT_MODEL,
-        options: nextOptions,
-      })?.slug,
-    ).toBe("gemini-pro");
-    expect(
-      resolveModelPickerSelectedModel({
-        driverKind,
-        model: "gemini-fast",
-        options: nextOptions,
-      })?.slug,
-    ).toBe("gemini-fast");
-  });
-
-  it("does not guess the default from the first model in a catalog", () => {
-    expect(
-      resolveModelPickerSelectedModel({
-        driverKind: ProviderDriverKind.make("antigravity"),
-        model: ANTIGRAVITY_DEFAULT_MODEL,
-        options: [{ slug: "gemini-fast", name: "Gemini Fast" }],
-      }),
-    ).toBeUndefined();
-  });
-});
-
-describe("shouldOfferModelPickerSetup", () => {
-  const availableModel = { slug: "gemini-3.1-pro", name: "Gemini 3.1 Pro" };
-
-  it("offers setup before an Antigravity account has models", () => {
-    expect(shouldOfferModelPickerSetup(entry("error", "antigravity"), [])).toBe(true);
-  });
-
-  it("offers setup after sign-out even if a model remains cached", () => {
-    const providerEntry = entry("ready", "antigravity");
-    expect(
-      shouldOfferModelPickerSetup(
-        {
-          ...providerEntry,
-          snapshot: { ...providerEntry.snapshot, auth: { status: "unauthenticated" } },
-        },
-        [availableModel],
+      filterModelPickerModels({ ...base, selection: first, searchQuery: "fast" }).map(
+        (model) => model.instanceId,
       ),
-    ).toBe(true);
+    ).toEqual([first]);
   });
-
-  it("offers setup when the only model is an unavailable saved selection", () => {
+  it("keeps matching names within Favorites", () => {
     expect(
-      shouldOfferModelPickerSetup(entry("ready", "antigravity"), [
-        { ...availableModel, isUnavailable: true },
-      ]),
-    ).toBe(true);
-  });
-
-  it("does not offer setup for a ready account with available models", () => {
-    expect(shouldOfferModelPickerSetup(entry("ready", "antigravity"), [availableModel])).toBe(
-      false,
-    );
-  });
-
-  it("does not restore a disabled provider while its status snapshot is stale", () => {
-    expect(
-      shouldOfferModelPickerSetup({ ...entry("error", "antigravity"), enabled: false }, []),
-    ).toBe(false);
-  });
-
-  it("keeps providers without integrated setup on their existing path", () => {
-    expect(shouldOfferModelPickerSetup(entry("error", "codex"), [])).toBe(false);
-  });
-
-  it("uses the environment's setup capability for other drivers", () => {
-    const providerEntry = entry("error", "custom_driver");
-    expect(
-      shouldOfferModelPickerSetup(
-        {
-          ...providerEntry,
-          snapshot: {
-            ...providerEntry.snapshot,
-            setup: { canAuthenticate: true, canInstall: false },
-          },
-        },
-        [],
+      filterModelPickerModels({ ...base, selection: "favorites", searchQuery: "fast" }).map(
+        (model) => model.instanceId,
       ),
-    ).toBe(true);
+    ).toEqual([second]);
   });
-});
-
-describe("adjacentModelPickerProvider", () => {
-  const codex = entry("ready", "codex");
-  const claude = entry("ready", "claudeAgent");
-  const unavailable = entry("error");
-  const input = {
-    entries: [codex, unavailable, claude],
-    disabledInstanceIds: undefined,
-    selectableUnavailableInstanceIds: undefined,
-  };
-
-  it("wraps through favorites and ready instances, skipping unavailable providers", () => {
+  it("matches a model ID within the selected instance", () => {
     expect(
-      adjacentModelPickerProvider({ ...input, selectedInstanceId: codex.instanceId, direction: 1 }),
-    ).toBe(claude.instanceId);
-    expect(
-      adjacentModelPickerProvider({ ...input, selectedInstanceId: "favorites", direction: -1 }),
-    ).toBe(claude.instanceId);
-    expect(
-      adjacentModelPickerProvider({
-        ...input,
-        selectedInstanceId: claude.instanceId,
-        direction: 1,
-      }),
-    ).toBe("favorites");
+      filterModelPickerModels({ ...base, selection: first, searchQuery: "other-preview" }).map(
+        (model) => model.slug,
+      ),
+    ).toEqual(["gpt-other-preview"]);
   });
-
-  it("keeps thread locks and the selected unavailable catalog", () => {
+  it("searches matching names across instances only in All", () => {
     expect(
-      adjacentModelPickerProvider({
-        ...input,
-        disabledInstanceIds: new Set([claude.instanceId]),
-        selectedInstanceId: codex.instanceId,
-        direction: 1,
-      }),
-    ).toBe("favorites");
-    expect(
-      adjacentModelPickerProvider({
-        ...input,
-        selectableUnavailableInstanceIds: new Set([unavailable.instanceId]),
-        selectedInstanceId: codex.instanceId,
-        direction: 1,
-      }),
-    ).toBe(unavailable.instanceId);
+      filterModelPickerModels({ ...base, selection: ":all", searchQuery: "fast" }),
+    ).toHaveLength(2);
   });
-
-  it("handles an empty catalog and a removed selection in either direction", () => {
+  it("retains continuation restrictions in an All search", () => {
     expect(
-      adjacentModelPickerProvider({
-        ...input,
-        entries: [],
-        selectedInstanceId: codex.instanceId,
-        direction: -1,
-      }),
-    ).toBe("favorites");
-    expect(
-      adjacentModelPickerProvider({
-        ...input,
-        selectedInstanceId: unavailable.instanceId,
-        direction: 1,
-      }),
-    ).toBe("favorites");
-    expect(
-      adjacentModelPickerProvider({
-        ...input,
-        selectedInstanceId: unavailable.instanceId,
-        direction: -1,
-      }),
-    ).toBe(claude.instanceId);
+      filterModelPickerModels({
+        ...base,
+        selection: ":all",
+        searchQuery: "fast",
+        lockedProvider: ProviderDriverKind.make("codex"),
+        lockedContinuationGroupKey: "one",
+      }).map((model) => model.instanceId),
+    ).toEqual([first]);
   });
 });

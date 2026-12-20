@@ -8,11 +8,14 @@ import {
   RotateCwIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { mSource, msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { EnvironmentId } from "@t3tools/contracts";
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { formatElapsedDurationLabel, formatExpiresInLabel } from "../../timestampFormat";
@@ -26,6 +29,7 @@ import {
   type ManagementApiKeyCreateResult,
   type ManagementApiKeyRecord,
 } from "~/environments/managementApiKeys";
+import type { MessageResolver } from "~/i18n/messages";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { usePreparedConnection } from "~/state/session";
 import { cn } from "~/lib/utils";
@@ -56,7 +60,7 @@ import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
-import { SettingsRow, SettingsSection, useRelativeTimeTick } from "./settingsLayout";
+import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { EnvironmentSettingsTabs } from "./EnvironmentSettingsTabs";
 import {
   buildManagementApiKeyCodexExample,
@@ -77,6 +81,16 @@ import {
   type ManagementApiKeyScope,
 } from "./ManagementApiKeysSettings.logic";
 
+function useRelativeTimeTick(intervalMs: number) {
+  const [now, setNow] = useState(() => Date.now());
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep expiration labels in step with the clock.
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), intervalMs);
+    return () => clearInterval(timer);
+  }, [intervalMs]);
+  return now;
+}
+
 const DEFAULT_EXPIRATION: ManagementApiKeyExpiration = "90-days";
 const DEFAULT_PRESET: ManagementApiKeyPreset = "read-only";
 
@@ -87,12 +101,12 @@ type SecretRevealState = NonNullable<ManagementApiKeyRevealState<ManagementApiKe
 
 const EXPIRATION_OPTIONS: ReadonlyArray<{
   readonly value: ManagementApiKeyExpiration;
-  readonly label: string;
+  readonly label: string | Msg;
 }> = [
-  { value: "30-days", label: "30 days" },
-  { value: "90-days", label: "90 days" },
-  { value: "1-year", label: "1 year" },
-  { value: "never", label: "Never" },
+  { value: "30-days", label: msg("30 days") },
+  { value: "90-days", label: msg("90 days") },
+  { value: "1-year", label: msg("1 year") },
+  { value: "never", label: msg({ context: "API key expiration choice" })`Never` },
 ];
 
 const dateFormatter = new Intl.DateTimeFormat(undefined, {
@@ -104,33 +118,44 @@ function formatDate(value: string): string {
   return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date);
 }
 
-function formatLastUsed(value: string | null, nowMs: number): string {
-  if (value === null) return "Not used yet";
-  const elapsed = formatElapsedDurationLabel(value, nowMs);
-  return `Used ${elapsed}${elapsed === "just now" ? "" : " ago"}`;
+function formatLastUsed(
+  value: string | null,
+  nowMs: number,
+  resolve: MessageResolver = mSource,
+): string {
+  if (value === null) return resolve(msg("Not used yet"));
+  const elapsed = formatElapsedDurationLabel(value, nowMs, resolve);
+  return elapsed === resolve(msg("just now"))
+    ? resolve(msg`Used ${{ elapsed }}`)
+    : resolve(msg`Used ${{ elapsed }} ago`);
 }
 
-function readErrorMessage(error: unknown): string {
-  if (error instanceof ManagementApiKeyRequestError) {
+const isManagementApiKeyRequestError = Schema.is(ManagementApiKeyRequestError);
+
+function readErrorMessage(error: unknown, m: MessageResolver): string {
+  if (isManagementApiKeyRequestError(error)) {
     if (error.status === 401 || error.status === 403) {
-      return "You need access-management permission to manage API keys.";
+      return m(msg("You need access-management permission to manage API keys."));
     }
     return error.message;
   }
-  return error instanceof Error ? error.message : "Could not update management API keys.";
+  return error instanceof Error ? error.message : m(msg("Could not update management API keys."));
 }
 
 function keyExpiryState(
   key: ManagementApiKeyRecord,
   nowMs: number,
+  resolve: MessageResolver = mSource,
 ): {
   readonly label: string;
   readonly tone: "default" | "warning" | "error";
 } {
-  if (key.expiresAt === null) return { label: "Never expires", tone: "default" };
-  const label = formatExpiresInLabel(key.expiresAt, nowMs);
-  if (label === "Expired") return { label, tone: "error" };
+  if (key.expiresAt === null) {
+    return { label: resolve(msg("Never expires")), tone: "default" };
+  }
+  const label = formatExpiresInLabel(key.expiresAt, nowMs, resolve);
   const expiresAt = new Date(key.expiresAt).getTime();
+  if (expiresAt <= nowMs) return { label, tone: "error" };
   return {
     label,
     tone: expiresAt - nowMs <= 7 * 24 * 60 * 60 * 1_000 ? "warning" : "default",
@@ -152,7 +177,9 @@ function KeyRow({
   readonly onRotate: () => void;
   readonly onRevoke: () => void;
 }) {
-  const expiry = keyExpiryState(keyRecord, nowMs);
+  const gt = useGT();
+  const m = useMessages();
+  const expiry = keyExpiryState(keyRecord, nowMs, m);
   const isBusy = busyAction !== null;
   const canRotate = canRotateManagementApiKey(keyRecord.expiresAt, nowMs);
   return (
@@ -179,10 +206,10 @@ function KeyRow({
               variant="outline"
               disabled={isBusy || !canMutate}
               onClick={onRotate}
-              aria-label={`Rotate ${keyRecord.name}`}
+              aria-label={gt`Rotate ${{ name: keyRecord.name }}`}
             >
               <RotateCwIcon aria-hidden />
-              {busyAction === "rotate" ? "Rotating…" : "Rotate"}
+              {busyAction === "rotate" ? <T>Rotating…</T> : <T>Rotate</T>}
             </Button>
           ) : null}
           <Button
@@ -190,29 +217,31 @@ function KeyRow({
             variant="destructive-outline"
             disabled={isBusy || !canMutate}
             onClick={onRevoke}
-            aria-label={`Revoke ${keyRecord.name}`}
+            aria-label={gt`Revoke ${{ name: keyRecord.name }}`}
           >
             <Trash2Icon aria-hidden />
-            {busyAction === "revoke" ? "Revoking…" : "Revoke"}
+            {busyAction === "revoke" ? <T>Revoking…</T> : <T>Revoke</T>}
           </Button>
         </div>
       </div>
       <div className="mt-3 grid min-w-0 gap-2 text-xs text-muted-foreground sm:grid-cols-2">
         <div className="min-w-0">
-          <span className="block text-[11px] uppercase tracking-wide text-muted-foreground/70">
-            Access
+          <span className="block text-2xs uppercase tracking-wide text-muted-foreground/70">
+            <T>Access</T>
           </span>
           <span className="break-words text-foreground/85">
-            {managementApiKeyScopeSummary(keyRecord.scopes)}
+            {managementApiKeyScopeSummary(keyRecord.scopes, m)}
           </span>
         </div>
         <div className="min-w-0">
-          <span className="block text-[11px] uppercase tracking-wide text-muted-foreground/70">
-            Activity
+          <span className="block text-2xs uppercase tracking-wide text-muted-foreground/70">
+            <T>Activity</T>
           </span>
           <span className="break-words text-foreground/85">
-            Created {formatDate(keyRecord.createdAt)}
-            {` · ${formatLastUsed(keyRecord.lastUsedAt, nowMs)}`}
+            <T>
+              Created <Var>{formatDate(keyRecord.createdAt)}</Var>
+            </T>
+            {` · ${formatLastUsed(keyRecord.lastUsedAt, nowMs, m)}`}
           </span>
         </div>
       </div>
@@ -239,22 +268,31 @@ function CreateManagementApiKeyDialog({
     readonly expiresAt: string | null;
   }) => void;
 }) {
+  const gt = useGT();
+  const m = useMessages();
   const [name, setName] = useState("");
   const [expiration, setExpiration] = useState<ManagementApiKeyExpiration>(DEFAULT_EXPIRATION);
   const [preset, setPreset] = useState<ManagementApiKeyPreset>(DEFAULT_PRESET);
   const [customScopes, setCustomScopes] = useState<ReadonlyArray<ManagementApiKeyScope>>(
     scopesForManagementApiKeyPreset(DEFAULT_PRESET),
   );
+  const formId = useId();
 
-  useEffect(() => {
-    if (!open) return;
-    setName("");
-    setExpiration(DEFAULT_EXPIRATION);
-    setPreset(DEFAULT_PRESET);
-    setCustomScopes(scopesForManagementApiKeyPreset(DEFAULT_PRESET));
-  }, [open]);
+  // Each opening starts a fresh form.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (wasOpen !== open) {
+    setWasOpen(open);
+    if (open) {
+      setName("");
+      setExpiration(DEFAULT_EXPIRATION);
+      setPreset(DEFAULT_PRESET);
+      setCustomScopes(scopesForManagementApiKeyPreset(DEFAULT_PRESET));
+    }
+  }
 
   const selectedScopes = scopesForManagementApiKeyPreset(preset, customScopes);
+  const selectedExpiration = EXPIRATION_OPTIONS.find((option) => option.value === expiration);
+  const selectedPreset = MANAGEMENT_API_KEY_PRESETS.find((option) => option.value === preset);
   const toggleScope = (scope: ManagementApiKeyScope, checked: boolean) => {
     setCustomScopes((current) => {
       const next = checked
@@ -281,136 +319,156 @@ function CreateManagementApiKeyDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>Create management API key for {environmentLabel}</DialogTitle>
+          <DialogTitle>
+            <T>
+              Create management API key for <Var>{environmentLabel}</Var>
+            </T>
+          </DialogTitle>
           <DialogDescription>
-            Create a durable credential for {environmentLabel}. The full secret is shown once.
+            <T>
+              Create a durable credential for <Var>{environmentLabel}</Var>. The full secret is
+              shown once.
+            </T>
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleSubmit}>
-          <DialogPanel className="space-y-5">
-            <div className="space-y-2">
-              <Label htmlFor="management-api-key-name">Name</Label>
-              <Input
-                id="management-api-key-name"
-                value={name}
-                onValueChange={setName}
-                placeholder="My MCP client"
-                autoFocus
-                required
-              />
-            </div>
-
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="min-w-0 space-y-2">
-                <Label htmlFor="management-api-key-expiration">Expiration</Label>
-                <Select
-                  value={expiration}
-                  onValueChange={(value) => {
-                    if (value && EXPIRATION_OPTIONS.some((option) => option.value === value)) {
-                      setExpiration(value as ManagementApiKeyExpiration);
-                    }
-                  }}
-                >
-                  <SelectTrigger id="management-api-key-expiration" className="w-full">
-                    <SelectValue>
-                      {EXPIRATION_OPTIONS.find((option) => option.value === expiration)?.label}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {EXPIRATION_OPTIONS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
+        <DialogPanel>
+          <form id={formId} onSubmit={handleSubmit}>
+            <div className="space-y-5">
+              <div className="space-y-2">
+                <Label htmlFor="management-api-key-name">
+                  <T>Name</T>
+                </Label>
+                <Input
+                  id="management-api-key-name"
+                  value={name}
+                  onValueChange={setName}
+                  placeholder={gt({
+                    context: "API key name example",
+                  })`My ${{ protocol: "MCP" }} client`}
+                  autoFocus
+                  required
+                />
               </div>
-              <div className="min-w-0 space-y-2">
-                <Label htmlFor="management-api-key-preset">Access preset</Label>
-                <Select
-                  value={preset}
-                  onValueChange={(value) => {
-                    if (
-                      !value ||
-                      !MANAGEMENT_API_KEY_PRESETS.some((option) => option.value === value)
-                    )
-                      return;
-                    const nextPreset = value as ManagementApiKeyPreset;
-                    setPreset(nextPreset);
-                    if (nextPreset !== "custom") {
-                      setCustomScopes(scopesForManagementApiKeyPreset(nextPreset));
-                    }
-                  }}
-                >
-                  <SelectTrigger id="management-api-key-preset" className="w-full">
-                    <SelectValue>
-                      {MANAGEMENT_API_KEY_PRESETS.find((option) => option.value === preset)?.label}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {MANAGEMENT_API_KEY_PRESETS.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        <span className="flex flex-col gap-0.5">
-                          <span>{option.label}</span>
-                          <span className="text-xs text-muted-foreground">
-                            {option.description}
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <div className="min-w-0 space-y-2">
+                  <Label htmlFor="management-api-key-expiration">
+                    <T>Expiration</T>
+                  </Label>
+                  <Select
+                    value={expiration}
+                    onValueChange={(value) => {
+                      if (value && EXPIRATION_OPTIONS.some((option) => option.value === value)) {
+                        setExpiration(value as ManagementApiKeyExpiration);
+                      }
+                    }}
+                  >
+                    <SelectTrigger id="management-api-key-expiration" className="w-full">
+                      <SelectValue>
+                        {selectedExpiration ? m(selectedExpiration.label) : null}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {EXPIRATION_OPTIONS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          {m(option.label)}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+                <div className="min-w-0 space-y-2">
+                  <Label htmlFor="management-api-key-preset">
+                    <T>Access preset</T>
+                  </Label>
+                  <Select
+                    value={preset}
+                    onValueChange={(value) => {
+                      if (
+                        !value ||
+                        !MANAGEMENT_API_KEY_PRESETS.some((option) => option.value === value)
+                      )
+                        return;
+                      const nextPreset = value as ManagementApiKeyPreset;
+                      setPreset(nextPreset);
+                      if (nextPreset !== "custom") {
+                        setCustomScopes(scopesForManagementApiKeyPreset(nextPreset));
+                      }
+                    }}
+                  >
+                    <SelectTrigger id="management-api-key-preset" className="w-full">
+                      <SelectValue>{selectedPreset ? m(selectedPreset.label) : null}</SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {MANAGEMENT_API_KEY_PRESETS.map((option) => (
+                        <SelectItem key={option.value} value={option.value}>
+                          <span className="flex flex-col gap-0.5">
+                            <span>{m(option.label)}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {m(option.description)}
+                            </span>
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
+              </div>
+
+              {preset === "custom" ? (
+                <fieldset className="space-y-2">
+                  <legend className="text-sm font-medium text-foreground">
+                    <T>Custom scopes</T>
+                  </legend>
+                  <div className="grid gap-1 rounded-lg border border-border/60 p-2 sm:grid-cols-2">
+                    {MANAGEMENT_API_KEY_SCOPE_DETAILS.map((detail) => (
+                      <label
+                        key={detail.scope}
+                        className="flex min-w-0 items-start gap-2 rounded-md px-2 py-2 hover:bg-muted/40"
+                      >
+                        <Checkbox
+                          checked={customScopes.includes(detail.scope)}
+                          onCheckedChange={(checked) => toggleScope(detail.scope, Boolean(checked))}
+                          aria-label={m(detail.label)}
+                        />
+                        <span className="min-w-0">
+                          <span className="block text-sm text-foreground">{m(detail.label)}</span>
+                          <span className="block text-xs leading-relaxed text-muted-foreground">
+                            {m(detail.description)}
                           </span>
                         </span>
-                      </SelectItem>
+                      </label>
                     ))}
-                  </SelectPopup>
-                </Select>
-              </div>
+                  </div>
+                  {selectedScopes.length === 0 ? (
+                    <p className="text-xs text-destructive">
+                      <T>Choose at least one scope.</T>
+                    </p>
+                  ) : null}
+                </fieldset>
+              ) : null}
+
+              {error ? (
+                <p className="text-sm text-destructive" role="alert">
+                  {error}
+                </p>
+              ) : null}
             </div>
-
-            {preset === "custom" ? (
-              <fieldset className="space-y-2">
-                <legend className="text-sm font-medium text-foreground">Custom scopes</legend>
-                <div className="grid gap-1 rounded-lg border border-border/60 p-2 sm:grid-cols-2">
-                  {MANAGEMENT_API_KEY_SCOPE_DETAILS.map((detail) => (
-                    <label
-                      key={detail.scope}
-                      className="flex min-w-0 items-start gap-2 rounded-md px-2 py-2 hover:bg-muted/40"
-                    >
-                      <Checkbox
-                        checked={customScopes.includes(detail.scope)}
-                        onCheckedChange={(checked) => toggleScope(detail.scope, Boolean(checked))}
-                        aria-label={detail.label}
-                      />
-                      <span className="min-w-0">
-                        <span className="block text-sm text-foreground">{detail.label}</span>
-                        <span className="block text-xs leading-relaxed text-muted-foreground">
-                          {detail.description}
-                        </span>
-                      </span>
-                    </label>
-                  ))}
-                </div>
-                {selectedScopes.length === 0 ? (
-                  <p className="text-xs text-destructive">Choose at least one scope.</p>
-                ) : null}
-              </fieldset>
-            ) : null}
-
-            {error ? (
-              <p className="text-sm text-destructive" role="alert">
-                {error}
-              </p>
-            ) : null}
-          </DialogPanel>
-          <DialogFooter variant="bare">
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
-            <Button
-              type="submit"
-              disabled={isSubmitting || !name.trim() || selectedScopes.length === 0}
-            >
-              {isSubmitting ? <Spinner /> : <PlusIcon aria-hidden />}
-              {isSubmitting ? "Creating…" : "Create key"}
-            </Button>
-          </DialogFooter>
-        </form>
+          </form>
+        </DialogPanel>
+        <DialogFooter variant="bare">
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            <T>Cancel</T>
+          </Button>
+          <Button
+            form={formId}
+            type="submit"
+            disabled={isSubmitting || !name.trim() || selectedScopes.length === 0}
+          >
+            {isSubmitting ? <Spinner /> : <PlusIcon aria-hidden />}
+            {isSubmitting ? <T>Creating…</T> : <T>Create key</T>}
+          </Button>
+        </DialogFooter>
       </DialogPopup>
     </Dialog>
   );
@@ -424,16 +482,14 @@ function SecretRevealDialog({
   readonly onClose: () => void;
 }) {
   const { copyToClipboard, isCopied } = useCopyToClipboard<{ readonly value: string }>({
-    target: "management API key",
+    target: {
+      target: "management API key",
+      unavailableMessage: msg("Clipboard API is unavailable while copying the management API key."),
+      failureMessage: msg("Failed to copy the management API key to the clipboard."),
+    },
   });
-  const jsonExample = useMemo(
-    () => buildManagementApiKeyJsonExample(result.mcpEndpoint),
-    [result.mcpEndpoint],
-  );
-  const codexExample = useMemo(
-    () => buildManagementApiKeyCodexExample(result.mcpEndpoint),
-    [result.mcpEndpoint],
-  );
+  const jsonExample = buildManagementApiKeyJsonExample(result.mcpEndpoint);
+  const codexExample = buildManagementApiKeyCodexExample(result.mcpEndpoint);
 
   return (
     <Dialog
@@ -448,87 +504,120 @@ function SecretRevealDialog({
       <DialogPopup className="max-w-2xl" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>
-            {result.operation === "created"
-              ? "Management API key created"
-              : "Management API key rotated"}
+            {result.operation === "created" ? (
+              <T>Management API key created</T>
+            ) : (
+              <T>Management API key rotated</T>
+            )}
           </DialogTitle>
           <DialogDescription>
-            Copy this secret now. It will not be shown again, and closing this dialog clears it from
-            the page.
+            <T>
+              Copy this secret now. It will not be shown again, and closing this dialog clears it
+              from the page.
+            </T>
           </DialogDescription>
         </DialogHeader>
-        <DialogPanel className="space-y-5">
-          <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-sm">
-            Environment:{" "}
-            <span className="font-medium text-foreground">{result.environmentLabel}</span>
-          </div>
-          <div className="rounded-lg border border-warning/40 bg-warning/8 p-3 text-sm text-warning-foreground">
-            <div className="flex items-start gap-2">
-              <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
-              <p>
-                Anyone with this secret can use the scopes granted to “{result.key.name}”. Store it
-                in a password manager or environment variable.
+        <DialogPanel>
+          <div className="space-y-5">
+            <div className="rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-sm">
+              <T>
+                Environment:{" "}
+                <span className="font-medium text-foreground">
+                  <Var>{result.environmentLabel}</Var>
+                </span>
+              </T>
+            </div>
+            <div className="rounded-lg border border-warning/40 bg-warning/8 p-3 text-sm text-warning-foreground">
+              <div className="flex items-start gap-2">
+                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0" aria-hidden />
+                <p>
+                  <T>
+                    Anyone with this secret can use the scopes granted to “
+                    <Var>{result.key.name}</Var>”. Store it in a password manager or environment
+                    variable.
+                  </T>
+                </p>
+              </div>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="management-api-key-secret">
+                <T>One-time secret</T>
+              </Label>
+              <Textarea
+                id="management-api-key-secret"
+                readOnly
+                value={result.secret}
+                rows={3}
+                variant="code"
+                className="break-all"
+                onFocus={(event) => event.currentTarget.select()}
+                onClick={(event) => event.currentTarget.select()}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => copyToClipboard(result.secret, { value: result.secret })}
+              >
+                {isCopied ? <CheckIcon aria-hidden /> : <ClipboardIcon aria-hidden />}
+                {isCopied ? <T>Copied</T> : <T>Copy secret</T>}
+              </Button>
+            </div>
+            <div className="space-y-2">
+              <Label>
+                <T>
+                  <Var>MCP</Var> endpoint
+                </T>
+              </Label>
+              <code className="block max-w-full break-all rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-foreground">
+                {result.mcpEndpoint}
+              </code>
+            </div>
+            <div className="space-y-2">
+              <Label>
+                <T>
+                  Generic <Var>JSON HTTP MCP</Var>
+                </T>
+              </Label>
+              <Textarea
+                readOnly
+                value={jsonExample}
+                rows={10}
+                variant="code"
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label>
+                <T>
+                  <Var>Codex</Var>
+                </T>
+              </Label>
+              <Textarea
+                readOnly
+                value={codexExample}
+                rows={4}
+                variant="code"
+                onFocus={(event) => event.currentTarget.select()}
+              />
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                <T>
+                  Set{" "}
+                  <code>
+                    <Var>T3_MANAGEMENT_API_KEY</Var>
+                  </code>{" "}
+                  in the environment where <Var>Codex</Var> runs before starting it.
+                </T>
               </p>
             </div>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="management-api-key-secret">One-time secret</Label>
-            <Textarea
-              id="management-api-key-secret"
-              readOnly
-              value={result.secret}
-              rows={3}
-              className="break-all font-mono text-xs leading-relaxed"
-              onFocus={(event) => event.currentTarget.select()}
-              onClick={(event) => event.currentTarget.select()}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => copyToClipboard(result.secret, { value: result.secret })}
-            >
-              {isCopied ? <CheckIcon aria-hidden /> : <ClipboardIcon aria-hidden />}
-              {isCopied ? "Copied" : "Copy secret"}
-            </Button>
-          </div>
-          <div className="space-y-2">
-            <Label>MCP endpoint</Label>
-            <code className="block max-w-full break-all rounded-lg border border-border/60 bg-muted/30 p-3 text-xs text-foreground">
-              {result.mcpEndpoint}
-            </code>
-          </div>
-          <div className="space-y-2">
-            <Label>Generic JSON HTTP MCP</Label>
-            <Textarea
-              readOnly
-              value={jsonExample}
-              rows={10}
-              className="font-mono text-xs leading-relaxed"
-              onFocus={(event) => event.currentTarget.select()}
-            />
-          </div>
-          <div className="space-y-2">
-            <Label>Codex</Label>
-            <Textarea
-              readOnly
-              value={codexExample}
-              rows={4}
-              className="font-mono text-xs leading-relaxed"
-              onFocus={(event) => event.currentTarget.select()}
-            />
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              Set <code>T3_MANAGEMENT_API_KEY</code> in the environment where Codex runs before
-              starting it.
-            </p>
           </div>
         </DialogPanel>
         <DialogFooter variant="bare">
           <Button variant="outline" onClick={onClose}>
-            Done — clear secret
+            <T>Done and clear secret</T>
           </Button>
           <Button onClick={() => copyToClipboard(result.secret, { value: result.secret })}>
             {isCopied ? <CheckIcon aria-hidden /> : <ClipboardIcon aria-hidden />}
-            {isCopied ? "Copied" : "Copy secret"}
+            {isCopied ? <T>Copied</T> : <T>Copy secret</T>}
           </Button>
         </DialogFooter>
       </DialogPopup>
@@ -568,11 +657,13 @@ const EMPTY_ENVIRONMENT_STATE: ManagementApiKeyEnvironmentState = {
 };
 
 export function ManagementApiKeysSettings() {
+  const gt = useGT();
+  const messages = useMessages();
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentOptions = useMemo(
-    () => buildManagementApiKeyEnvironmentOptions(environments, primaryEnvironmentId),
-    [environments, primaryEnvironmentId],
+  const environmentOptions = buildManagementApiKeyEnvironmentOptions(
+    environments,
+    primaryEnvironmentId,
   );
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<EnvironmentId | null>(
     primaryEnvironmentId,
@@ -612,7 +703,7 @@ export function ManagementApiKeysSettings() {
   const activeEnvironmentId = useRef<EnvironmentId | null>(null);
   const nowMs = useRelativeTimeTick(60_000);
 
-  const refreshKeys = useCallback(
+  const refreshKeys = useStableCallback(
     async (environmentId: EnvironmentId, environmentPrepared: PreparedConnection) => {
       const expectedConnection = connectionGeneration.current.get(environmentId);
       if (expectedConnection?.prepared !== environmentPrepared) return;
@@ -642,13 +733,13 @@ export function ManagementApiKeysSettings() {
         if (!isCurrentRequest()) return;
         setStateByEnvironment((current) => ({
           ...current,
-          [environmentId]: { keys: [], isLoading: false, error: readErrorMessage(cause) },
+          [environmentId]: { keys: [], isLoading: false, error: readErrorMessage(cause, messages) },
         }));
       }
     },
-    [],
   );
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Refresh keys when the selected environment connection changes.
   useEffect(() => {
     const previousEnvironmentId = activeEnvironmentId.current;
     if (previousEnvironmentId !== null && previousEnvironmentId !== effectiveEnvironmentId) {
@@ -746,13 +837,12 @@ export function ManagementApiKeysSettings() {
         [environmentId]: {
           ...(current[environmentId] ?? EMPTY_ENVIRONMENT_STATE),
           isLoading: false,
-          error: readErrorMessage(cause),
+          error: readErrorMessage(cause, messages),
         },
       }));
-    } finally {
-      mutationInFlightRef.current = false;
-      setIsMutating(false);
     }
+    mutationInFlightRef.current = false;
+    setIsMutating(false);
   };
 
   const handlePendingAction = async () => {
@@ -791,20 +881,19 @@ export function ManagementApiKeysSettings() {
         [environmentId]: {
           ...(current[environmentId] ?? EMPTY_ENVIRONMENT_STATE),
           isLoading: false,
-          error: readErrorMessage(cause),
+          error: readErrorMessage(cause, messages),
         },
       }));
-    } finally {
-      mutationInFlightRef.current = false;
-      setBusyKey(null);
     }
+    mutationInFlightRef.current = false;
+    setBusyKey(null);
   };
 
   return (
     <>
       <SettingsSection
         id="management-api-keys"
-        title="Management API keys"
+        title={gt`Management API keys`}
         icon={<KeyRoundIcon className="size-4 text-muted-foreground" aria-hidden />}
         headerAction={
           <Button
@@ -813,7 +902,7 @@ export function ManagementApiKeysSettings() {
             disabled={!canMutateSelectedEnvironment || mutationInFlight}
           >
             <PlusIcon aria-hidden />
-            Create key
+            <T>Create key</T>
           </Button>
         }
       >
@@ -824,8 +913,8 @@ export function ManagementApiKeysSettings() {
           disabled={mutationInFlight}
         />
         <SettingsRow
-          title="External MCP access"
-          description="Create a separate credential for a third-party MCP client that cannot use a normal T3 connection. Each key belongs to this machine and only exposes the thread tools selected below."
+          title={gt`External ${{ protocol: "MCP" }} access`}
+          description={gt`Create a separate credential for a third-party ${{ protocol: "MCP" }} client that cannot use a normal ${{ product: "T3" }} connection. Each key belongs to this machine and only exposes the thread tools selected below.`}
         />
         {selectedState.error && !isCreateDialogOpen ? (
           <div
@@ -838,21 +927,28 @@ export function ManagementApiKeysSettings() {
         <div className="space-y-2 px-3 sm:px-4">
           {selectedEnvironment === null ? (
             <div className="rounded-xl border border-dashed border-border/70 px-4 py-6 text-sm text-muted-foreground">
-              No environments are available. Connect a machine before managing its API keys.
+              <T>No environments are available. Connect a machine before managing its API keys.</T>
             </div>
           ) : Option.isNone(prepared) ? (
             <div className="rounded-xl border border-dashed border-border/70 px-4 py-6 text-sm text-muted-foreground">
-              {selectedEnvironment.label} is currently unavailable. Reconnect to this machine to
-              manage its API keys.
+              <T>
+                <Var>{selectedEnvironment.label}</Var> is currently unavailable. Reconnect to this
+                machine to manage its API keys.
+              </T>
             </div>
           ) : selectedState.isLoading ? (
             <div className="flex items-center gap-2 py-5 text-sm text-muted-foreground">
-              <Spinner /> Loading management API keys for {selectedEnvironment.label}…
+              <Spinner />
+              <T>
+                Loading management API keys for <Var>{selectedEnvironment.label}</Var>…
+              </T>
             </div>
           ) : selectedState.keys.length === 0 ? (
             <div className="rounded-xl border border-dashed border-border/70 px-4 py-6 text-sm text-muted-foreground">
-              No management API keys yet. Create one when an external MCP client needs access to
-              this environment.
+              <T>
+                No management API keys yet. Create one when an external <Var>MCP</Var> client needs
+                access to this environment.
+              </T>
             </div>
           ) : (
             selectedState.keys.map((keyRecord) => (
@@ -888,7 +984,7 @@ export function ManagementApiKeysSettings() {
             disabled={!canListSelectedEnvironment || selectedState.isLoading || mutationInFlight}
           >
             <RefreshCwIcon className={cn(selectedState.isLoading && "animate-spin")} aria-hidden />
-            Refresh
+            <T>Refresh</T>
           </Button>
         </div>
       </SettingsSection>
@@ -896,7 +992,9 @@ export function ManagementApiKeysSettings() {
       <CreateManagementApiKeyDialog
         open={isCreateDialogOpen}
         environmentLabel={
-          createTarget?.environmentLabel ?? selectedEnvironment?.label ?? "the selected environment"
+          createTarget?.environmentLabel ??
+          selectedEnvironment?.label ??
+          gt`the selected environment`
         }
         isSubmitting={mutationInFlight}
         error={
@@ -938,24 +1036,42 @@ export function ManagementApiKeysSettings() {
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {pendingAction?.kind === "rotate"
-                ? `Rotate this management API key on ${pendingAction.target.environmentLabel}?`
-                : `Revoke this management API key on ${pendingAction?.target.environmentLabel ?? "this environment"}?`}
+              {pendingAction?.kind === "rotate" ? (
+                <T>
+                  Rotate this management API key on{" "}
+                  <Var>{pendingAction.target.environmentLabel}</Var>?
+                </T>
+              ) : (
+                <T>
+                  Revoke this management API key on{" "}
+                  <Var>{pendingAction?.target.environmentLabel ?? gt`this environment`}</Var>?
+                </T>
+              )}
             </AlertDialogTitle>
             <AlertDialogDescription>
-              {pendingAction?.kind === "rotate"
-                ? `The current secret for “${pendingAction.key.name}” will stop working immediately. You will need to copy the replacement secret once.`
-                : `All clients using “${pendingAction?.key.name ?? "this key"}” will lose access immediately. This cannot be undone.`}
+              {pendingAction?.kind === "rotate" ? (
+                <T>
+                  The current secret for “<Var>{pendingAction.key.name}</Var>” will stop working
+                  immediately. You will need to copy the replacement secret once.
+                </T>
+              ) : (
+                <T>
+                  All clients using “<Var>{pendingAction?.key.name ?? gt`this key`}</Var>” will lose
+                  access immediately. This cannot be undone.
+                </T>
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+            <AlertDialogClose render={<Button variant="outline" />}>
+              <T>Cancel</T>
+            </AlertDialogClose>
             <Button
               variant={pendingAction?.kind === "rotate" ? "default" : "destructive"}
               disabled={mutationInFlight}
               onClick={() => void handlePendingAction()}
             >
-              {pendingAction?.kind === "rotate" ? "Rotate key" : "Revoke key"}
+              {pendingAction?.kind === "rotate" ? <T>Rotate key</T> : <T>Revoke key</T>}
             </Button>
           </AlertDialogFooter>
         </AlertDialogPopup>

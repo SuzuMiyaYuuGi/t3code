@@ -64,6 +64,8 @@ interface SplitViewStore extends SplitViewState {
   confirmNavigation: (threadRef: ScopedThreadRef) => void;
   /** Remove a thread from its group and return a standalone fallback when needed. */
   detachPane: (threadRef: ScopedThreadRef) => ScopedThreadRef | null;
+  /** Remove the entire saved group containing a thread. */
+  detachGroup: (threadRef: ScopedThreadRef) => ScopedThreadRef | null;
   /** Forget every saved split group. */
   clearSplit: () => void;
   /** Remove a deleted thread from its group and return a fallback when needed. */
@@ -128,12 +130,8 @@ function nextGroupColorHue(groups: readonly SplitViewGroup[]): number {
   return 264;
 }
 
-/** Chroma to pair with a group hue. One chroma across the wheel does not read
-    as one saturation: yellow-green sits well inside sRGB at these lightnesses
-    and renders at full strength, while red and blue are near the gamut edge
-    and get clipped on the way out — so a flat 0.19 leaves the greens shouting
-    over the reds and blues. Easing chroma down around yellow-green evens them
-    up, and hues a quarter-turn away keep the base chroma untouched. */
+// Yellow-green stays inside sRGB while red and blue clip at this chroma. Reduce chroma
+// around yellow-green so group tints have comparable visible saturation.
 export function splitViewGroupChroma(colorHue: number): number {
   const towardYellowGreen = Math.max(
     0,
@@ -522,7 +520,9 @@ export const useSplitViewStore = create<SplitViewStore>()(
           paneRefs.every(
             (paneRef, index) =>
               scopedThreadKey(paneRef) === scopedThreadKey(activeGroup.paneRefs[index]!),
-          )
+          ) &&
+          bottomPaneKeys.length === (activeGroup.bottomPaneKeys ?? []).length &&
+          bottomPaneKeys.every((key, index) => key === activeGroup.bottomPaneKeys?.[index])
         ) {
           return;
         }
@@ -622,6 +622,31 @@ export const useSplitViewStore = create<SplitViewStore>()(
         return null;
       },
 
+      detachGroup: (threadRef) => {
+        const state = get();
+        const group = findSplitViewGroupForThread(state, threadRef);
+        if (!group) return null;
+
+        const isActiveGroup = state.activeGroupId === group.id;
+        const activePane = isActiveGroup
+          ? (group.paneRefs.find((paneRef) => scopedThreadKey(paneRef) === state.activeThreadKey) ??
+            group.paneRefs[0] ??
+            null)
+          : null;
+
+        set({
+          groups: state.groups.filter((candidate) => candidate.id !== group.id),
+          ...(isActiveGroup
+            ? {
+                activeGroupId: null,
+                activeThreadKey: null,
+                pendingNavigationThreadKey: null,
+              }
+            : {}),
+        });
+        return activePane;
+      },
+
       clearSplit: () => {
         const state = get();
         if (
@@ -653,7 +678,7 @@ export const useSplitViewStore = create<SplitViewStore>()(
             }
           }
         }
-        return fallback;
+        return fallback && availableKeys.has(scopedThreadKey(fallback)) ? fallback : null;
       },
     }),
     {

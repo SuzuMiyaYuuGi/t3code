@@ -1,118 +1,41 @@
 name: Fork Windows x64 Release
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       version:
-        description: "Release version, for example 0.0.38 or v0.0.38"
         required: true
         type: string
-
-concurrency:
-  group: fork-windows-x64-release-${{ inputs.version }}
-  cancel-in-progress: false
+      bundle-artifact:
+        required: false
+        default: ""
+        type: string
+      # Fork E2E Artifacts builds with no update feed, so installed apps never update to a test build.
+      test-build:
+        required: false
+        default: false
+        type: boolean
 
 permissions:
+  actions: read
   contents: read
-  id-token: none
 
 jobs:
-  preflight:
-    name: Resolve release version
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      version: ${{ steps.release.outputs.version }}
-      tag: ${{ steps.release.outputs.tag }}
-      release_name: ${{ steps.release.outputs.release_name }}
-      is_prerelease: ${{ steps.release.outputs.is_prerelease }}
-      make_latest: ${{ steps.release.outputs.make_latest }}
-      ref: ${{ github.sha }}
-    steps:
-      - name: Validate version
-        id: release
-        shell: bash
-        env:
-          RELEASE_VERSION_INPUT: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-
-          version="${RELEASE_VERSION_INPUT#v}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release version: $RELEASE_VERSION_INPUT" >&2
-            exit 1
-          fi
-
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "release_name=T3 Code v$version" >> "$GITHUB_OUTPUT"
-          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
-            echo "make_latest=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  build_wsl_node_pty:
-    name: Build WSL node-pty (linux-x64)
-    needs: [preflight]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
-        with:
-          node-version-file: package.json
-          cache: true
-          run-install: |
-            args:
-              - --filter=t3...
-
-      - name: Build node-pty linux-x64 prebuild
-        shell: bash
-        run: |
-          set -euo pipefail
-          pty_pkg="$(node -e "console.log(require.resolve('node-pty/package.json', { paths: ['$GITHUB_WORKSPACE/apps/server'] }))")"
-          pty_dir="$(dirname "$pty_pkg")"
-          ( cd "$pty_dir" && npx --yes node-gyp rebuild )
-          mkdir -p wsl-prebuild
-          cp "$pty_dir/build/Release/pty.node" wsl-prebuild/pty.node
-          file wsl-prebuild/pty.node
-
-      - name: Upload node-pty linux-x64 prebuild
-        uses: actions/upload-artifact@v7
-        with:
-          name: wsl-node-pty-x64
-          path: wsl-prebuild/pty.node
-          if-no-files-found: error
-
   build_windows:
     name: Build Windows x64
-    needs: [preflight, build_wsl_node_pty]
     runs-on: windows-2025
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.preflight.outputs.ref }}
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
           node-version-file: package.json
           cache: false
@@ -124,10 +47,12 @@ jobs:
         run: '"path=$(vp pm cache dir)" >> $env:GITHUB_OUTPUT'
 
       - name: Cache packages
-        uses: actions/cache@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.package_cache_path.outputs.path }}
           key: fork-windows-release-packages-v1-x64-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            fork-windows-release-packages-v1-x64-
 
       - name: Install desktop dependencies
         run: vp install --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
@@ -137,7 +62,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
-          key: resource-monitor-x86_64-pc-windows-msvc-${{ hashFiles('native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
+          key: resource-monitor-x86_64-pc-windows-msvc-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
 
       - name: Setup Rust
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
@@ -146,43 +71,166 @@ jobs:
           targets: x86_64-pc-windows-msvc
 
       - name: Align package versions to release version
-        run: node scripts/update-release-package-versions.ts "${{ needs.preflight.outputs.version }}"
+        run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
 
-      - name: Download WSL node-pty prebuild
-        uses: actions/download-artifact@v8
-        with:
-          name: wsl-node-pty-x64
-          path: wsl-prebuild
+      - name: Configure public T3 Connect identifiers
+        shell: bash
+        run: cp .env.example .env
 
-      - name: Install Spectre-mitigated MSVC libs
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $installPath = & $vswhere -products * -latest -property installationPath
-          $setupExe = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
-          $proc = Start-Process -FilePath $setupExe `
-            -ArgumentList "modify", "--installPath", "`"$installPath`"", "--add", `
-            "Microsoft.VisualStudio.Component.VC.Runtimes.x86.x64.Spectre", "--quiet", "--norestart" `
-            -Wait -PassThru -NoNewWindow
-          if ($null -eq $proc -or $proc.ExitCode -ne 0) {
-            $code = if ($null -ne $proc) { $proc.ExitCode } else { 1 }
-            Write-Error "Visual Studio Installer failed with exit code $code"
-            exit $code
-          }
-
-      - name: Build unsigned desktop artifact
+      - name: Wait for and download shared desktop bundles
+        if: inputs.bundle-artifact != ''
         shell: bash
         env:
-          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ steps.resource_monitor_cache.outputs.cache-hit == 'true' }}
-          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.bundle-artifact }}
         run: |
-          vp run dist:desktop:artifact \
+          set -euo pipefail
+          for attempt in {1..72}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$ARTIFACT" --jq '.artifacts[] | select(.expired == false) | .id' | grep -q .; then
+              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$ARTIFACT" --dir .
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Timed out waiting for $ARTIFACT" >&2
+          exit 1
+
+      - name: Unpack shared desktop bundles
+        if: inputs.bundle-artifact != ''
+        run: tar -xzf desktop-bundles.tar.gz
+
+      - name: Wait for and download Linux CLI archive for WSL
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..72}; do
+            if gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=cli-linux-x64" --jq '.artifacts[] | select(.expired == false) | .id' | grep -q .; then
+              gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name cli-linux-x64 --dir wsl-runtime
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Timed out waiting for cli-linux-x64" >&2
+          exit 1
+
+      - name: Build web client for the CLI archive
+        if: inputs.bundle-artifact == ''
+        run: vp run --filter=@t3tools/web build
+
+      - name: Build CLI archive and desktop artifact in parallel
+        if: inputs.bundle-artifact != ''
+        shell: bash
+        env:
+          T3CODE_DESKTOP_KEEP_STAGE: "true"
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ !inputs.test-build && github.repository || '' }}
+        run: |
+          set -euo pipefail
+          monitor=native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
+          [[ -f "$monitor" ]] || cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
+
+          log_dir="$RUNNER_TEMP/fork-windows-parallel"
+          mkdir -p "$log_dir"
+
+          (
+            set -euo pipefail
+            node apps/server/scripts/cli.ts build-exe --verbose
+            resource_monitor_dir="$RUNNER_TEMP/cli-resource-monitor"
+            mkdir -p "$resource_monitor_dir"
+            cp "$monitor" "$resource_monitor_dir/"
+            node scripts/build-cli-archive.ts \
+              --platform win \
+              --arch x64 \
+              --version "${{ inputs.version }}" \
+              --resource-monitor-dir "$resource_monitor_dir" \
+              --output-dir release-cli
+            node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
+          ) >"$log_dir/cli.log" 2>&1 &
+          cli_pid=$!
+
+          (
+            set -euo pipefail
+            unset GITHUB_REPOSITORY
+            vp run dist:desktop:artifact \
+              --platform win \
+              --target nsis \
+              --arch x64 \
+              --build-version "${{ inputs.version }}" \
+              --wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/t3-*-linux-x64.tar.gz \
+              --skip-build \
+              --verbose
+          ) >"$log_dir/desktop.log" 2>&1 &
+          desktop_pid=$!
+
+          status=0
+          wait "$cli_pid" || status=$?
+          wait "$desktop_pid" || status=$?
+          cat "$log_dir/cli.log" "$log_dir/desktop.log"
+          exit "$status"
+
+      - name: Build Windows CLI single-executable
+        if: inputs.bundle-artifact == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          node apps/server/scripts/cli.ts build
+          node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Build and smoke-test Windows CLI archive
+        if: inputs.bundle-artifact == ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          monitor=native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe
+          [[ -f "$monitor" ]] || cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target x86_64-pc-windows-msvc
+          resource_monitor_dir="$RUNNER_TEMP/cli-resource-monitor"
+          mkdir -p "$resource_monitor_dir"
+          cp "$monitor" "$resource_monitor_dir/"
+          node scripts/build-cli-archive.ts \
+            --platform win \
+            --arch x64 \
+            --version "${{ inputs.version }}" \
+            --resource-monitor-dir "$resource_monitor_dir" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
+
+      - name: Upload Windows CLI archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: cli-win-x64
+          path: release-cli/*
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Build unsigned desktop artifact
+        if: inputs.bundle-artifact == ''
+        shell: bash
+        env:
+          T3CODE_DESKTOP_KEEP_STAGE: "true"
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: "true"
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ !inputs.test-build && github.repository || '' }}
+        run: |
+          # The build falls back to GITHUB_REPOSITORY for its update feed; only the variable above may set one.
+          unset GITHUB_REPOSITORY
+          build_args=(dist:desktop:artifact \
             --platform win \
             --target nsis \
             --arch x64 \
-            --build-version "${{ needs.preflight.outputs.version }}" \
-            --wsl-prebuild "$GITHUB_WORKSPACE/wsl-prebuild/pty.node" \
-            --verbose
+            --build-version "${{ inputs.version }}" \
+            --wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/t3-*-linux-x64.tar.gz)
+          [[ -z "${{ inputs.bundle-artifact }}" ]] || build_args+=(--skip-build)
+          vp run "${build_args[@]}" --verbose
+
+      - name: List the packaged Windows payload
+        if: failure()
+        shell: bash
+        run: |
+          for dir in "$RUNNER_TEMP"/../../*/AppData/Local/Temp/t3code-desktop-win-stage-*/app/dist/win-unpacked "$TEMP"/t3code-desktop-win-stage-*/app/dist/win-unpacked; do
+            [ -d "$dir" ] || continue
+            echo "== $dir"; (cd "$dir" && find . -type f | sort)
+          done
 
       - name: Collect release assets
         shell: bash
@@ -191,9 +239,10 @@ jobs:
           mkdir -p release-publish
 
           shopt -s nullglob
-          for pattern in "release/*.exe" "release/*.blockmap" "release/*.yml"; do
+          for pattern in "release/*.exe" "release/*.blockmap" "release/latest.yml" "release/nightly.yml"; do
+            # Literal manifest names survive nullglob, so skip the channel this build did not emit.
             for file in $pattern; do
-              cp "$file" release-publish/
+              if [[ -e "$file" ]]; then cp "$file" release-publish/; fi
             done
           done
 
@@ -203,38 +252,3 @@ jobs:
           name: desktop-win-x64
           path: release-publish/*
           if-no-files-found: error
-
-  release:
-    name: Publish GitHub Release
-    needs: [preflight, build_windows]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      id-token: none
-    steps:
-      - name: Download Windows release assets
-        uses: actions/download-artifact@v8
-        with:
-          name: desktop-win-x64
-          path: release-assets
-
-      - name: Publish release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.preflight.outputs.tag }}
-          target_commitish: ${{ needs.preflight.outputs.ref }}
-          name: ${{ needs.preflight.outputs.release_name }}
-          body: |
-            Windows x64 build from the Type-Delta fork.
-
-            This workflow does not publish a matching `t3` package. The bundled local server works, but remote server self-update to this version is unavailable.
-          generate_release_notes: true
-          prerelease: ${{ needs.preflight.outputs.is_prerelease }}
-          make_latest: ${{ needs.preflight.outputs.make_latest }}
-          files: |
-            release-assets/*.exe
-            release-assets/*.blockmap
-            release-assets/*.yml
-          fail_on_unmatched_files: true
-          token: ${{ github.token }}

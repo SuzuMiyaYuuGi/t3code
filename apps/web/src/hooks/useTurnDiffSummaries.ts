@@ -1,22 +1,24 @@
-import { useMemo } from "react";
-import { inferCheckpointTurnCountByTurnId } from "../session-logic";
-import type { Thread, TurnDiffSummary } from "../types";
+import {
+  deriveThreadCheckpointSummaries,
+  type ThreadCheckpointSummary,
+} from "@t3tools/client-runtime/state/thread-checkpoints";
+import type { OrchestrationV2ThreadProjection, ScopedThreadRef } from "@t3tools/contracts";
+
+import { useThreadCheckpointSummaries } from "../state/entities";
+
+/** A diff needs a captured snapshot: a ready row, or tracked repositories under a plain folder. */
+const loadableTurnDiffSummaries = (summaries: ReadonlyArray<ThreadCheckpointSummary>) =>
+  summaries.filter((summary) => summary.status === "ready" || summary.repositories !== undefined);
 
 export function selectLoadableTurnDiffSummaries(
-  activeThread: Thread | null | undefined,
-): ReadonlyArray<TurnDiffSummary> {
-  return activeThread?.checkpoints.filter((checkpoint) => checkpoint.status === "ready") ?? [];
+  projection: Pick<OrchestrationV2ThreadProjection, "checkpoints" | "messages"> | null,
+) {
+  return projection === null
+    ? []
+    : loadableTurnDiffSummaries(deriveThreadCheckpointSummaries(projection));
 }
 
-export function useTurnDiffSummaries(activeThread: Thread | null | undefined) {
-  const turnDiffSummaries = useMemo<ReadonlyArray<TurnDiffSummary>>(() => {
-    return selectLoadableTurnDiffSummaries(activeThread);
-  }, [activeThread]);
-
-  const inferredCheckpointTurnCountByTurnId = useMemo(
-    () => inferCheckpointTurnCountByTurnId(turnDiffSummaries),
-    [turnDiffSummaries],
-  );
-
-  return { turnDiffSummaries, inferredCheckpointTurnCountByTurnId };
+/** The thread's turn diff summaries for the timeline and DiffPanel, limited to loadable rows. */
+export function useTurnDiffSummaries(ref: ScopedThreadRef | null) {
+  return loadableTurnDiffSummaries(useThreadCheckpointSummaries(ref));
 }

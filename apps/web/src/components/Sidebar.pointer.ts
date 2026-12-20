@@ -1,21 +1,28 @@
-import { useLayoutEffect, type PointerEvent as ReactPointerEvent } from "react";
+import { type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { flushSync } from "react-dom";
+import { useStableCallback } from "../hooks/useStableCallback";
+import { attachSidebarTree } from "../lib/sidebarTree";
+import { createSidebarListMotion } from "./Sidebar.motion";
+import { createSidebarShiftGuard } from "./Sidebar.shiftGuard";
 import { type SensorProps } from "@dnd-kit/core";
 import { getOwnerDocument, getWindow } from "@dnd-kit/utilities";
-
-// Search unmounts the drag context while its owning Sidebar remains mounted.
-export function SidebarDragLifecycle({ onUnmount }: { onUnmount: () => void }) {
-  useLayoutEffect(() => onUnmount, [onUnmount]);
-  return null;
-}
 
 type Options = {
   distance: number;
   onAttach: (sensor: SidebarPointerSensor) => void;
   onFinish: (started: boolean) => void;
+  /** Return true when the move is handled by an external drag destination. */
+  onMove?: (point: { x: number; y: number }) => boolean;
+  /** Report coordinates to split-view drop targets while the pointer is moving. */
+  onSplitMove?: (active: string, point: { x: number; y: number }) => void;
+  /** Return true when a split-view target consumed the release. */
+  onRelease?: (active: string, point: { x: number; y: number }) => boolean;
+  onCancelDrag?: () => void;
+  /** Return true when the release was consumed elsewhere, so the sort is cancelled. */
+  onDrop?: (point: { x: number; y: number }) => boolean;
+  commitReleasePosition?: boolean;
 };
 
-/** A sidebar gesture ends on release, cancellation, or loss of its window.
- * Own the listeners so unmounting the list can cancel the sensor too. */
 export class SidebarPointerSensor {
   static activators = [
     {
@@ -29,14 +36,26 @@ export class SidebarPointerSensor {
   private readonly pointer: PointerEvent;
   private readonly document: Document;
   private readonly window: Window;
+  private readonly captureTarget: Element | null;
 
-  constructor(private readonly props: SensorProps<Options>) {
+  constructor(private readonly props: Omit<SensorProps<Options>, "activeNode" | "context">) {
     this.pointer = props.event as PointerEvent;
     this.document = getOwnerDocument(this.pointer.target);
     this.window = getWindow(this.pointer.target);
+    const target = this.pointer.target;
+    this.captureTarget =
+      target !== null && typeof (target as Element).setPointerCapture === "function"
+        ? (target as Element)
+        : null;
+    this.captureTarget?.setPointerCapture(this.pointer.pointerId);
     this.document.addEventListener("pointermove", this.move, { passive: false, capture: true });
     this.document.addEventListener("pointerup", this.end, { capture: true });
     this.document.addEventListener("pointercancel", this.pointerCancel, { capture: true });
+    // Pointer capture normally keeps these events on the initiating element,
+    // including when the pointer leaves the sidebar. Keep a window fallback
+    // for browsers and embedded documents that do not honor capture.
+    this.window.addEventListener("pointerup", this.end, { capture: true });
+    this.window.addEventListener("pointercancel", this.pointerCancel, { capture: true });
     this.document.addEventListener("keydown", this.keydown, { capture: true });
     this.document.addEventListener("visibilitychange", this.visibilityChange);
     this.window.addEventListener("blur", this.cancel);
@@ -89,10 +108,14 @@ export class SidebarPointerSensor {
 
   private move = (event: PointerEvent) => {
     if (this.phase === "finished" || event.pointerId !== this.pointer.pointerId) return;
-    // A release outside the window can be missed. Never activate or continue
-    // a drag when the initiating button is no longer held.
-    if ((event.buttons & 1) === 0) return this.cancel();
     const coordinates = { x: event.clientX, y: event.clientY };
+    // Desktop can report release on the final move. A missed release must not apply a sweep.
+    if ((event.buttons & 1) === 0) {
+      if (this.phase === "pending" || this.props.options.commitReleasePosition)
+        return this.end(event);
+      this.props.options.onDrop?.(coordinates);
+      return this.cancel();
+    }
     if (this.phase === "pending") {
       const offset = {
         x: event.clientX - this.pointer.clientX,
@@ -115,22 +138,44 @@ export class SidebarPointerSensor {
       this.document.addEventListener("selectionchange", this.clearSelection);
       this.clearSelection();
       this.props.onStart(this.coordinates());
+      if (this.phase === "dragging") {
+        this.props.options.onSplitMove?.(String(this.props.active), coordinates);
+      }
       return;
     }
     if (this.phase === "dragging") {
       if (event.cancelable) event.preventDefault();
+      // External destinations use this callback to suspend sidebar sorting,
+      // but dnd-kit's move must still run so DragOverlay follows the pointer.
+      this.props.options.onMove?.(coordinates);
+      this.props.options.onSplitMove?.(String(this.props.active), coordinates);
       this.props.onMove(coordinates);
     }
   };
 
   private end = (event: PointerEvent) => {
-    if (event.pointerId === this.pointer.pointerId) this.finish(false);
+    if (event.pointerId !== this.pointer.pointerId) return;
+    let consumed = false;
+    if (this.phase === "dragging") {
+      const point = { x: event.clientX, y: event.clientY };
+      consumed =
+        this.props.options.onDrop?.(point) === true ||
+        this.props.options.onRelease?.(String(this.props.active), point) === true;
+      // A fast release can beat React's last pointermove commit. Measure the release before dnd-kit ends.
+      if (!consumed && this.props.options.commitReleasePosition) {
+        flushSync(() => this.props.onMove(point));
+      }
+    }
+    this.finish(consumed);
   };
   private pointerCancel = (event: PointerEvent) => {
     if (event.pointerId === this.pointer.pointerId) this.cancel();
   };
   private keydown = (event: KeyboardEvent) => {
-    if (event.code === "Escape") this.cancel();
+    if (event.key !== "Escape") return;
+    // A cancelled drag claims the key so page-level Escape handlers leave it alone.
+    if (this.phase === "dragging") event.preventDefault();
+    this.cancel();
   };
   private visibilityChange = () => {
     if (this.document.hidden) this.cancel();
@@ -141,6 +186,8 @@ export class SidebarPointerSensor {
     this.document.removeEventListener("pointermove", this.move, { capture: true });
     this.document.removeEventListener("pointerup", this.end, { capture: true });
     this.document.removeEventListener("pointercancel", this.pointerCancel, { capture: true });
+    this.window.removeEventListener("pointerup", this.end, { capture: true });
+    this.window.removeEventListener("pointercancel", this.pointerCancel, { capture: true });
     this.document.removeEventListener("keydown", this.keydown, { capture: true });
     this.document.removeEventListener("visibilitychange", this.visibilityChange);
     this.window.removeEventListener("blur", this.cancel);
@@ -156,15 +203,23 @@ export class SidebarPointerSensor {
     this.phase = "finished";
     this.detach();
     this.document.removeEventListener("selectionchange", this.clearSelection);
-    // Cancellation can precede release by an arbitrary amount of time. Consume
-    // that release click, or let a fresh pointerdown end suppression if release
-    // happened outside the document. Ordinary clicks never install this guard.
-    if (!aborted) {
+    if (
+      this.captureTarget &&
+      typeof this.captureTarget.hasPointerCapture === "function" &&
+      this.captureTarget.hasPointerCapture(this.pointer.pointerId)
+    ) {
+      this.captureTarget.releasePointerCapture(this.pointer.pointerId);
+    }
+    // Cancellation can precede release by an arbitrary amount of time. Consume that release
+    // click, or let a fresh pointerdown end suppression if release happened outside the
+    // document.
+    if (!aborted || cancelled) {
+      this.document.addEventListener("click", this.suppressClick, { capture: true });
       this.document.addEventListener("pointerdown", this.clearClickSuppression, { capture: true });
     }
     try {
-      // Release the sidebar preview before dnd-kit clears its transforms.
-      // Its public end/cancel event can be omitted before its first layout.
+      // Release the preview before dnd-kit clears transforms; end/cancel events may be omitted before first
+      // layout.
       this.props.options.onFinish(!aborted);
     } finally {
       if (aborted) this.props.onAbort(this.props.active);
@@ -172,4 +227,30 @@ export class SidebarPointerSensor {
       else this.props.onEnd();
     }
   }
+}
+
+export function useSidebarListRef(
+  listRef: RefObject<HTMLUListElement | null>,
+  motionRef: RefObject<ReturnType<typeof createSidebarListMotion> | null>,
+  sensorRef: RefObject<SidebarPointerSensor | null>,
+  shiftGuardRef?: RefObject<ReturnType<typeof createSidebarShiftGuard> | null>,
+) {
+  return useStableCallback((node: HTMLUListElement) => {
+    listRef.current = node;
+    const motion = createSidebarListMotion(node);
+    motionRef.current = motion;
+    motion.update(false);
+    const shiftGuard = createSidebarShiftGuard(node);
+    if (shiftGuardRef) shiftGuardRef.current = shiftGuard;
+    const detachTree = attachSidebarTree(node);
+    return () => {
+      detachTree?.();
+      sensorRef.current?.cancel();
+      motion.dispose();
+      shiftGuard.dispose();
+      if (motionRef.current === motion) motionRef.current = null;
+      if (shiftGuardRef?.current === shiftGuard) shiftGuardRef.current = null;
+      if (listRef.current === node) listRef.current = null;
+    };
+  });
 }

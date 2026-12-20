@@ -1,114 +1,152 @@
-/**
- * CodexDriver — first concrete `ProviderDriver` in the new per-instance model.
- *
- * A driver is a plain value (not a Context.Service) whose `create()` returns
- * one `ProviderInstance` bundling:
- *   - `snapshot`   — the live `ServerProviderShape` for this instance;
- *   - `adapter`    — the Codex session/turn/approval runtime;
- *   - `textGeneration` — commit/PR/branch/title generation via `codex exec`.
- *
- * Each call to `create()` captures the `codexConfig` argument in closures
- * owned by the returned instance. Two instances created with different
- * `homePath`s (e.g. `codex_personal` + `codex_work`) therefore run with
- * fully independent Codex app-server processes and `CODEX_HOME`
- * environments — no shared mutable state.
- *
- * Resource lifecycle: `create()` runs in a scope handed in by the registry.
- * Closing that scope releases the adapter's child processes, the managed
- * snapshot's refresh fibre, and the text-generation binaries' transient
- * scratch files. The registry uses this to tear down an instance when its
- * `providerInstances` entry disappears or its config changes.
- *
- * @module provider/Drivers/CodexDriver
- */
-import { CodexSettings, ProviderDriverKind, type ApiGatewaySettings } from "@t3tools/contracts";
-import * as Crypto from "effect/Crypto";
+import { ApiGatewaySettings, CodexSettings, ProviderDriverKind } from "@t3tools/contracts";
+import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
+import * as Context from "effect/Context";
+import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import type * as Signature from "effect/crypto/Signature";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import type * as PlatformError from "effect/PlatformError";
+import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
-import { HttpClient } from "effect/unstable/http";
-import { ChildProcessSpawner } from "effect/unstable/process";
+import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import { ChildProcessSpawner } from "effect/process";
 
+import type * as CodexUsageHistory from "../../usage/CodexUsageHistory.ts";
 import { makeCodexTextGeneration } from "../../textGeneration/CodexTextGeneration.ts";
-import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
-import { ServerConfig } from "../../config.ts";
-import { expandHomePath } from "../../pathExpansion.ts";
-import { ServerSettingsService } from "../../serverSettings.ts";
-import { ProviderDriverError } from "../Errors.ts";
-import { makeCodexAdapter } from "../Layers/CodexAdapter.ts";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as ServerConfig from "../../config.ts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import {
-  CODEX_RESET_CREDIT_TIMEOUT,
-  CodexResetCreditCoordinator,
-} from "../Layers/codexResetCredit.ts";
+  codexViewedIdlePolicy,
+  CodexProviderCapabilities,
+  type CodexAdapterDriverEnv,
+} from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import { ProviderDriverError } from "../Errors.ts";
+import * as ResetCreditCoordinator from "../resetCreditCoordinator.ts";
 import {
   checkCodexProviderStatus,
+  makeCodexAppServerHelper,
   makePendingCodexProvider,
-  probeCodexSkillsForCwd,
+  makeCodexSkillsProbe,
+  probeCodexUsageLimits,
   withCodexAppServerClient,
-} from "../Layers/CodexProvider.ts";
-import { ProviderEventLoggers } from "../Layers/ProviderEventLoggers.ts";
-import { makeManagedServerProvider } from "../makeManagedServerProvider.ts";
-import type { ServerProviderDraft } from "../providerSnapshot.ts";
-import * as ModelManifest from "../ModelManifest.ts";
-import type { ProviderDriver, ProviderInstance } from "../ProviderDriver.ts";
-import { withInstanceIdentity } from "./instanceIdentity.ts";
-import { mergeProviderInstanceEnvironment } from "../ProviderInstanceEnvironment.ts";
-import {
-  enrichProviderSnapshotWithVersionAdvisory,
-  makeCachedProviderMaintenanceResolution,
-  makePackageManagedProviderMaintenanceResolver,
-  normalizeCommandPath,
-  resolveProviderMaintenanceCapabilitiesEffect,
-} from "../providerMaintenance.ts";
-import {
-  haveProviderSnapshotSettingsChanged,
-  makeProviderSnapshotSettingsSource,
-  type ProviderSnapshotSettings,
-} from "../providerUpdateSettings.ts";
-import {
-  codexContinuationIdentity,
-  materializeCodexShadowHome,
-  resolveCodexHomeLayout,
-} from "./CodexHomeLayout.ts";
-import { fetchCodexSubscriptionUsage } from "../subscriptionUsage.ts";
-import {
-  makeGatewayModelCatalog,
-  mergeGatewayModelCatalog,
-  type GatewayCatalogSnapshot,
-  usableModelContextWindows,
-} from "../GatewayModelCatalog.ts";
+} from "../CodexProvider.ts";
 import {
   appendCodexLaunchArgs,
   codexGatewayLaunchArgv,
   resolveCodexLaunchArgs,
   T3CODE_CODEX_LAUNCH_ARGS_ENV,
-} from "../Layers/codexLaunchArgs.ts";
+} from "../codexLaunchArgs.ts";
+import {
+  type GatewayCatalogSnapshot,
+  makeGatewayModelCatalog,
+  mergeGatewayModelCatalog,
+  usableModelContextWindows,
+} from "../GatewayModelCatalog.ts";
+import {
+  watchDirectoryEntry,
+  watchDirectoryReplacements,
+} from "../../watchDirectoryReplacements.ts";
+import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
+import * as ModelCatalog from "@t3tools/provider-core/server/ModelCatalog";
+import { applyCodexModelCatalog } from "../codexModelCatalog.ts";
+import type { ProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
+import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import type { ServerProviderDraft } from "@t3tools/provider-core/server/snapshotProbe";
+import {
+  mergeProviderInstanceEnvironment,
+  withVendorCliInstallPath,
+} from "@t3tools/provider-core/server/instanceEnvironment";
+import {
+  enrichProviderSnapshotWithVersionAdvisory,
+  makeCachedProviderMaintenanceResolution,
+  makePackageManagedProviderMaintenanceResolver,
+  resolveProviderMaintenanceCapabilitiesEffect,
+  type ProviderMaintenanceCapabilities,
+  type ProviderMaintenanceCapabilitiesResolver,
+} from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  haveProviderSnapshotSettingsChanged,
+  makeProviderSnapshotSettingsSource,
+  type ProviderSnapshotSettings,
+} from "@t3tools/provider-core/server/snapshotSettings";
+import {
+  codexContinuationIdentity,
+  codexHomeLaunchArgs,
+  materializeCodexShadowHome,
+  resolveCodexHomeLayout,
+} from "./CodexHomeLayout.ts";
+import { makeManagedCodexProvider } from "./CodexManagedProvider.ts";
+import { makeCodexCliAuth } from "../CodexCliAuth.ts";
+import { codexUsageReader } from "./codexUsage.ts";
+import * as CodexInstallation from "../CodexInstallation.ts";
+import * as CodexManagedTokenBroker from "../CodexManagedTokenBroker.ts";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("codex");
-// The standalone installer lays out `<CODEX_HOME>/packages/standalone/…`;
-// CODEX_HOME is not always `~/.codex`.
-function isCodexStandaloneCommandPath(commandPath: string): boolean {
-  return normalizeCommandPath(commandPath).includes("/packages/standalone/");
+const CODEX_STANDALONE_HOME_PATTERN = /^(.*)\/packages\/standalone\//is;
+
+function codexStandaloneHome(commandPath: string): string | null {
+  // Slash replacement preserves indices; Unicode lowercasing can change the path length.
+  const match = CODEX_STANDALONE_HOME_PATTERN.exec(commandPath.replaceAll("\\", "/"));
+  if (!match) {
+    return null;
+  }
+  const home = match[1]!;
+  // Keep root separators: `C:` is drive-relative, and an empty home is not `/`.
+  const isRoot = home === "" || /^[a-z]:$/i.test(home);
+  return commandPath.slice(0, home.length + (isRoot ? 1 : 0));
 }
 
-/**
- * `codex update` replaces the standalone tree under `CODEX_HOME`. That tree
- * lives in the shared home even when an auth-overlay shadow home is in use
- * (the overlay only carries auth and a few local entries), so the updater
- * runs against `sharedHomePath` rather than the instance's effective home.
- */
-function makeCodexMaintenanceResolver(sharedHomePath: string) {
-  return makePackageManagedProviderMaintenanceResolver({
+// Standalone updates locate their install through CODEX_HOME. Account and auth-overlay
+// homes can share an executable, so only the updater uses the executable's owning home.
+function makeCodexMaintenanceResolver(
+  sharedHomePath: string,
+): ProviderMaintenanceCapabilitiesResolver {
+  const resolver = makePackageManagedProviderMaintenanceResolver({
     provider: DRIVER_KIND,
     npmPackageName: "@openai/codex",
+    mise: { tool: "codex" },
     nativeUpdate: {
       args: ["update"],
-      isCommandPath: isCodexStandaloneCommandPath,
-      env: { CODEX_HOME: sharedHomePath },
+      isCommandPath: (commandPath) => codexStandaloneHome(commandPath) !== null,
+      requiresCommandPath: true,
+      env: (context) => ({
+        CODEX_HOME:
+          codexStandaloneHome(context.realCommandPath) ??
+          codexStandaloneHome(context.resolvedCommandPath) ??
+          sharedHomePath,
+      }),
     },
   });
+  // A managed account can reuse this PATH launcher without offering an update command.
+  return {
+    resolve: (context) =>
+      resolver
+        .resolve(context)
+        .pipe(
+          Effect.map((capabilities) =>
+            context && capabilities.update
+              ? { ...capabilities, installPath: context.resolvedCommandPath }
+              : capabilities,
+          ),
+        ),
+  };
 }
 
 export function syncCodexGatewayLaunchArgs(input: {
@@ -122,7 +160,9 @@ export function syncCodexGatewayLaunchArgs(input: {
     codexGatewayLaunchArgv({
       apiGateway: input.apiGateway,
       codexCatalogPath:
-        input.catalog.models.length > 0 ? input.catalog.codexCatalogPath : undefined,
+        !input.apiGateway?.useCodexCatalog && input.catalog.models.length > 0
+          ? input.catalog.codexCatalogPath
+          : undefined,
     }),
   );
   input.environment[T3CODE_CODEX_LAUNCH_ARGS_ENV] = launchArgs;
@@ -133,31 +173,68 @@ export function withCodexGatewayInventoryAuthority(
   draft: ServerProviderDraft,
   catalog: GatewayCatalogSnapshot,
 ): ServerProviderDraft {
-  const { modelsAuthoritative: _modelsAuthoritative, ...legacyDraft } = draft;
+  const { modelsAuthoritative: _modelsAuthoritative, ...withoutAuthority } = draft;
   return catalog.source === "network" || catalog.source === "cache"
-    ? { ...legacyDraft, modelsAuthoritative: true }
-    : legacyDraft;
+    ? { ...withoutAuthority, modelsAuthoritative: true }
+    : withoutAuthority;
 }
 
-/**
- * Services the driver needs to materialize an instance. Surfaced as the
- * driver's `R` so the registry layer aggregates these across every
- * registered driver and the runtime satisfies them once.
- */
+// `codex update` installs this channel's release, which can lag npm's latest tag.
+const CODEX_NATIVE_CHANNEL = "https://releases.openai.com/codex/channels/latest";
+const CodexNativeRelease = Schema.Struct({ tag_name: Schema.String });
+
+function withCodexNativeLatestVersion(
+  capabilities: ProviderMaintenanceCapabilities,
+  http: HttpClient.HttpClient,
+): ProviderMaintenanceCapabilities {
+  if (capabilities.update?.lockKey !== `${DRIVER_KIND}-native`) return capabilities;
+  return {
+    ...capabilities,
+    latestVersion: null,
+    latestVersionCacheKey: CODEX_NATIVE_CHANNEL,
+    lookupLatestVersion: http.get(CODEX_NATIVE_CHANNEL).pipe(
+      Effect.flatMap(HttpClientResponse.filterStatusOk),
+      Effect.flatMap((response) => response.json),
+      Effect.flatMap(Schema.decodeUnknownEffect(CodexNativeRelease)),
+      Effect.map((release) => /^rust-v(\d+\.\d+\.\d+)$/.exec(release.tag_name)?.[1] ?? null),
+      Effect.timeoutOption("4 seconds"),
+      Effect.map(Option.getOrNull),
+      Effect.orElseSucceed(() => null),
+    ),
+  };
+}
+
 export type CodexDriverEnv =
-  | BackgroundPolicy.BackgroundPolicy
+  | CodexAdapterDriverEnv
+  | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
-  | CodexResetCreditCoordinator
-  | Crypto.Crypto
+  | ResetCreditCoordinator.ResetCreditCoordinator
+  | Digest.Digest
+  | SecureRandom.SecureRandom
+  | Signature.Signature
   | FileSystem.FileSystem
   | HttpClient.HttpClient
-  | ModelManifest.ModelManifest
+  | ProviderLatestVersions.ProviderLatestVersions
+  | ModelCatalog.ModelCatalog
   | Path.Path
-  | ProviderEventLoggers
-  | ServerConfig
-  | ServerSettingsService;
+  | ProviderEventLoggers.ProviderEventLoggers
+  | ServerConfig.ServerConfig
+  | ServerSecretStore.ServerSecretStore
+  | ServerEnvironment.ServerEnvironmentIdentity
+  | CodexInstallation.CodexInstallation
+  | CodexManagedTokenBroker.CodexManagedTokenBroker;
 
-export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
+export const CodexHomeParentWatcher = Context.Reference<
+  (path: string, ready: Deferred.Deferred<void>) => Stream.Stream<unknown, unknown>
+>("t3/provider/Drivers/CodexDriver/CodexHomeParentWatcher", {
+  defaultValue: () => watchDirectoryEntry,
+});
+
+export const CodexDriver: ProviderDriver<
+  CodexSettings,
+  CodexDriverEnv,
+  Path.Path | CodexUsageHistory.CodexUsageHistory | ServerConfig.ServerConfig
+> = {
   driverKind: DRIVER_KIND,
   metadata: {
     displayName: "Codex",
@@ -165,315 +242,474 @@ export const CodexDriver: ProviderDriver<CodexSettings, CodexDriverEnv> = {
   },
   configSchema: CodexSettings,
   defaultConfig: (): CodexSettings => decodeCodexSettings({}),
-  create: ({ instanceId, displayName, accentColor, environment, enabled, config }) =>
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-      const resetCreditCoordinator = yield* CodexResetCreditCoordinator;
-      const fileSystem = yield* FileSystem.FileSystem;
-      const pathService = yield* Path.Path;
-      const httpClient = yield* HttpClient.HttpClient;
-      const serverSettings = yield* ServerSettingsService;
-      const eventLoggers = yield* ProviderEventLoggers;
-      const modelManifest = yield* ModelManifest.ModelManifest;
-      const processEnv = mergeProviderInstanceEnvironment(environment);
-      const homeLayout = yield* resolveCodexHomeLayout(config);
-      const nativeCodexHomePath =
-        config.homePath.trim().length > 0
-          ? homeLayout.sharedHomePath
-          : processEnv["CODEX_HOME"]?.trim()
-            ? expandHomePath(processEnv["CODEX_HOME"])
-            : homeLayout.sharedHomePath;
-      const gatewayModelCatalog = yield* makeGatewayModelCatalog({
+  usage: codexUsageReader,
+  create: Effect.fn("CodexDriver.create")(function* ({
+    instanceId,
+    displayName,
+    accentColor,
+    environment,
+    enabled,
+    config,
+  }) {
+    if (config.setupMode === "managed")
+      return yield* makeManagedCodexProvider({
         instanceId,
-        settings: config.apiGateway,
-        environment: processEnv,
-        nativeCodexHomePath,
-        customModels: config.customModels,
+        displayName,
+        accentColor,
+        environment,
+        enabled,
+        config,
       });
-      const gatewayCatalog = yield* gatewayModelCatalog.current;
-      const baseLaunchArgs = resolveCodexLaunchArgs(config.launchArgs, processEnv);
-      // Resolve the environment override once, then give every Codex launch
-      // path the same combined user + T3-managed configuration.
-      const effectiveProcessEnv: NodeJS.ProcessEnv = {
-        ...processEnv,
-      };
-      const effectiveLaunchArgs = syncCodexGatewayLaunchArgs({
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const resetCreditCoordinator = yield* ResetCreditCoordinator.ResetCreditCoordinator;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
+    const host = yield* ProviderHost.ProviderHost;
+    const providerScope = yield* Scope.Scope;
+    let login = { changed: Deferred.makeUnsafe<void>(), account: "" };
+    const httpClient = yield* HttpClient.HttpClient;
+    const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
+    const installation = yield* CodexInstallation.CodexInstallation;
+    const modelCatalog = yield* ModelCatalog.ModelCatalog;
+    const currentCatalog = modelCatalog.current(DRIVER_KIND);
+    const processEnv = yield* withVendorCliInstallPath(
+      yield* mergeProviderInstanceEnvironment(environment, yield* HostProcess.Environment),
+    );
+    const gatewayModelCatalog = yield* makeGatewayModelCatalog({
+      instanceId,
+      settings: config.apiGateway,
+      environment: processEnv,
+      nativeCodexHomePath: config.homePath,
+      customModels: config.customModels,
+    }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient));
+    const environmentHome = processEnv.CODEX_HOME;
+    const homeConfig =
+      !config.homePath.trim() && environmentHome?.trim()
+        ? { ...config, homePath: environmentHome }
+        : config;
+    const gatewayCatalog = yield* gatewayModelCatalog.current;
+    const homeLayout = yield* resolveCodexHomeLayout(homeConfig);
+    const baseLaunchArgs = resolveCodexLaunchArgs(config.launchArgs, processEnv);
+    const effectiveProcessEnv: NodeJS.ProcessEnv = { ...processEnv };
+    const refreshGatewayLaunchArgs = (catalog: GatewayCatalogSnapshot) => {
+      const launchArgs = syncCodexGatewayLaunchArgs({
         environment: effectiveProcessEnv,
         baseLaunchArgs,
         apiGateway: config.apiGateway,
-        catalog: gatewayCatalog,
+        catalog,
       });
-      const continuationIdentity = codexContinuationIdentity(homeLayout);
-      const stampIdentity = withInstanceIdentity({
-        instanceId,
-        driverKind: DRIVER_KIND,
-        displayName,
-        accentColor,
-        continuationGroupKey: continuationIdentity.continuationKey,
-      });
-      yield* materializeCodexShadowHome(homeLayout).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderDriverError({
-              driver: DRIVER_KIND,
-              instanceId,
-              detail: cause.message,
-              cause,
-            }),
-        ),
+      effectiveProcessEnv[T3CODE_CODEX_LAUNCH_ARGS_ENV] = codexHomeLaunchArgs(
+        pathService,
+        homeLayout,
+        launchArgs,
       );
-      const effectiveConfig = {
-        ...config,
-        enabled,
-        binaryPath: expandHomePath(config.binaryPath),
-        homePath: homeLayout.effectiveHomePath ?? "",
-        launchArgs: effectiveLaunchArgs,
-      } satisfies CodexSettings;
-      // Mirror the probe's CODEX_HOME resolution: explicit homePath first,
-      // then the instance environment, else the fetcher's ~/.codex default.
-      const codexUsageHome =
-        effectiveConfig.homePath.trim().length > 0
-          ? expandHomePath(effectiveConfig.homePath.trim())
-          : effectiveProcessEnv["CODEX_HOME"]?.trim() || undefined;
-
-      const resolveModelContextWindows = (
-        catalog: typeof gatewayCatalog,
-      ): Readonly<Record<string, number>> =>
-        usableModelContextWindows({
-          models: mergeGatewayModelCatalog({
-            baseModels: [],
-            catalog,
-            customModels: effectiveConfig.customModels,
-            modelOverrides: effectiveConfig.modelOverrides ?? {},
-            reasoningOptionId: "reasoningEffort",
-            emptyCustomCapabilities: null,
+      return launchArgs;
+    };
+    const effectiveLaunchArgs = refreshGatewayLaunchArgs(gatewayCatalog);
+    const continuationIdentity = codexContinuationIdentity(homeLayout);
+    const stampInstance = withInstanceIdentity({
+      instanceId,
+      driverKind: DRIVER_KIND,
+      displayName,
+      accentColor,
+      continuationGroupKey: continuationIdentity.continuationKey,
+    });
+    const stampIdentity: typeof stampInstance = (draft) => ({
+      ...stampInstance(draft),
+      // The vendor installer puts `codex` on PATH, so it cannot fill a custom binary path.
+      setup: {
+        canAuthenticate: true,
+        canInstall: ["", "codex"].includes(config.binaryPath.trim()),
+      },
+    });
+    yield* materializeCodexShadowHome(homeLayout).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            detail: cause.message,
+            cause,
           }),
+      ),
+    );
+    const effectiveConfig = {
+      ...config,
+      enabled,
+      binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
+      homePath: homeLayout.effectiveHomePath ?? "",
+      launchArgs: effectiveProcessEnv[T3CODE_CODEX_LAUNCH_ARGS_ENV] ?? effectiveLaunchArgs,
+    } satisfies CodexSettings;
+    const resolveModelContextWindows = (
+      catalog: GatewayCatalogSnapshot,
+    ): Readonly<Record<string, number>> =>
+      usableModelContextWindows({
+        models: mergeGatewayModelCatalog({
+          baseModels: [],
+          catalog,
+          customModels: effectiveConfig.customModels,
           modelOverrides: effectiveConfig.modelOverrides ?? {},
-        });
-      let modelContextWindows = resolveModelContextWindows(gatewayCatalog);
-      const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
-        resolveProviderMaintenanceCapabilitiesEffect(
-          makeCodexMaintenanceResolver(homeLayout.sharedHomePath),
-          {
-            binaryPath: effectiveConfig.binaryPath,
-            env: processEnv,
-          },
-        ).pipe(
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.provideService(Path.Path, pathService),
-        ),
-      );
-
-      // `makeCodexAdapter` and `makeCodexTextGeneration` have `never` error
-      // channels at construction time — their failure modes are all on the
-      // per-operation closures they return. No `mapError` wrapper is needed
-      // here; the registry only has to worry about snapshot-build and
-      // spawner-availability failures surfaced from `checkCodexProviderStatus`
-      // below.
-      const adapter = yield* makeCodexAdapter(effectiveConfig, {
-        instanceId,
-        environment: effectiveProcessEnv,
-        resolveModelContextWindow: (model) => modelContextWindows[model],
-        ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
+          reasoningOptionId: "reasoningEffort",
+          emptyCustomCapabilities: null,
+        }),
+        modelOverrides: effectiveConfig.modelOverrides ?? {},
       });
-
-      // Build a managed snapshot whose settings never change — mutations come
-      // in as instance rebuilds from the registry rather than in-place
-      // updates. Pre-provide `ChildProcessSpawner` so the check fits
-      // `makeManagedServerProvider.checkProvider`'s `R = never`.
-      // Kick the TTL-gated manifest refresh in the background and classify
-      // with the in-memory manifest, so a slow or hung fetch never delays the
-      // provider check. A refresh that lands mid-probe applies on the next one.
-      const checkProvider = gatewayModelCatalog.refresh.pipe(
-        Effect.tap((catalog) =>
-          Effect.sync(() => {
-            syncCodexGatewayLaunchArgs({
-              environment: effectiveProcessEnv,
-              baseLaunchArgs,
-              apiGateway: config.apiGateway,
-              catalog,
-            });
-            modelContextWindows = resolveModelContextWindows(catalog);
-          }),
-        ),
-        Effect.flatMap((catalog) =>
-          modelManifest.refreshInBackground.pipe(
-            Effect.andThen(
-              Effect.zipWith(
-                checkCodexProviderStatus(effectiveConfig, undefined, effectiveProcessEnv, catalog),
-                modelManifest.current,
-                (draft, manifest) =>
-                  stampIdentity(
-                    withCodexGatewayInventoryAuthority(
-                      ModelManifest.applyModelManifest(draft, manifest, DRIVER_KIND),
-                      catalog,
-                    ),
-                  ),
-                { concurrent: true },
-              ),
-            ),
-          ),
-        ),
+    let modelContextWindows = resolveModelContextWindows(gatewayCatalog);
+    const gatewaySearchSupport = (catalog: GatewayCatalogSnapshot) =>
+      new Map(catalog.models.map((model) => [model.slug, model.supportsHostedWebSearch] as const));
+    let searchSupport = gatewaySearchSupport(gatewayCatalog);
+    const supportsHostedWebSearch = (model: string) => searchSupport.get(model);
+    const gatewayToolModes = (catalog: GatewayCatalogSnapshot) =>
+      new Map(
+        catalog.models
+          .filter((model) => model.toolMode !== undefined)
+          .map((model) => [model.slug, model.toolMode] as const),
+      );
+    let toolModes = gatewayToolModes(gatewayCatalog);
+    const resolveToolMode = (model: string) => toolModes.get(model);
+    const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
+      resolveProviderMaintenanceCapabilitiesEffect(
+        makeCodexMaintenanceResolver(homeLayout.sharedHomePath),
+        {
+          binaryPath: effectiveConfig.binaryPath,
+          env: processEnv,
+          npmCacheDir: pathService.join(host.paths.providerStatusCacheDir, "npm"),
+        },
+      ).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, pathService),
+      ),
+    );
+    const resolveMaintenance: typeof resolveInstallation = (options) =>
+      resolveInstallation(options).pipe(
+        Effect.map((capabilities) => withCodexNativeLatestVersion(capabilities, httpClient)),
       );
-      const snapshotSettings = makeProviderSnapshotSettingsSource(effectiveConfig, serverSettings);
-      const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<CodexSettings>>({
-        resolveMaintenance,
-        getSettings: snapshotSettings.getSettings,
-        streamSettings: snapshotSettings.streamSettings,
-        haveSettingsChanged: haveProviderSnapshotSettingsChanged,
-        initialSnapshot: (settings) =>
-          Effect.zipWith(
-            makePendingCodexProvider(settings.provider, gatewayCatalog),
-            modelManifest.current,
-            (draft, manifest) =>
-              stampIdentity(
-                withCodexGatewayInventoryAuthority(
-                  ModelManifest.applyModelManifest(draft, manifest, DRIVER_KIND),
-                  gatewayCatalog,
-                ),
-              ),
-          ),
-        checkProvider,
-        enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
-          resolveMaintenance().pipe(
-            Effect.flatMap((maintenanceCapabilities) =>
-              enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities, {
-                enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
-              }),
-            ),
-            Effect.provideService(HttpClient.HttpClient, httpClient),
-            Effect.flatMap((enrichedSnapshot) =>
-              enrichedSnapshot.auth.status === "authenticated"
-                ? Effect.promise(() => fetchCodexSubscriptionUsage(codexUsageHome)).pipe(
-                    Effect.map((usage) =>
-                      usage ? { ...enrichedSnapshot, usage } : enrichedSnapshot,
-                    ),
-                  )
-                : Effect.succeed(enrichedSnapshot),
-            ),
-            Effect.flatMap((enrichedSnapshot) => publishSnapshot(enrichedSnapshot)),
-          ),
-      }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderDriverError({
-              driver: DRIVER_KIND,
-              instanceId,
-              detail: `Failed to build Codex snapshot: ${cause.message ?? String(cause)}`,
-              cause,
-            }),
-        ),
-      );
-      const textGeneration = yield* makeCodexTextGeneration(
-        effectiveConfig,
-        processEnv,
-        snapshot.getSnapshot.pipe(Effect.map((value) => value.models)),
-      );
-      const snapshotForCwd = (cwd: string) =>
-        !effectiveConfig.enabled
-          ? snapshot.getSnapshot
-          : Effect.all([
-              snapshot.getSnapshot,
-              probeCodexSkillsForCwd({
-                binaryPath: effectiveConfig.binaryPath,
-                homePath: effectiveConfig.homePath,
-                launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveProcessEnv),
-                cwd,
-                environment: effectiveProcessEnv,
-              }).pipe(
-                Effect.scoped,
-                Effect.timeout("20 seconds"),
-                Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-              ),
-            ]).pipe(
-              Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills })),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderDriverError({
-                    driver: DRIVER_KIND,
-                    instanceId,
-                    detail: `Failed to probe Codex skills for '${cwd}'`,
-                    cause,
-                  }),
-              ),
-            );
 
-      // Redemption spends something on the user's account. It serialises on
-      // the account (instances sharing a Codex home share the credit), keeps
-      // one idempotency key until Codex reports an outcome, and is bounded so
-      // a hung app-server cannot hold the account lock.
-      // Keyed on the directory holding auth.json: an auth-overlay instance has
-      // its own account under `effectiveHomePath`, while plain instances share
-      // the common home. The continuation key would conflate the two.
-      const accountKey = homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
-      const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = () =>
-        resetCreditCoordinator
-          .redeem(accountKey, (idempotencyKey) =>
-            Effect.gen(function* () {
-              const { client } = yield* withCodexAppServerClient({
-                binaryPath: effectiveConfig.binaryPath,
-                homePath: effectiveConfig.homePath,
-                launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveProcessEnv),
-                // Account-level request; any directory serves, same as the status probe.
-                cwd: process.cwd(),
-                environment: effectiveProcessEnv,
-              });
-              const response = yield* client.request("account/rateLimitResetCredit/consume", {
-                idempotencyKey,
-              });
-              return response.outcome;
-            }).pipe(Effect.scoped, Effect.timeout(CODEX_RESET_CREDIT_TIMEOUT)),
-          )
-          .pipe(
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    const orchestrationAdapter = yield* makeLazyProviderAdapter({
+      instanceId,
+      driver: DRIVER_KIND,
+      checksVersionAtHandshake: true,
+      requiresInstallationWhileRunning: true,
+      viewedIdlePolicy: () => codexViewedIdlePolicy(Deferred.await(login.changed)),
+      getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+      planSelectionTransition: ({ current, target }) => {
+        const family = (model: string) => {
+          const mode = resolveToolMode(model);
+          return mode === "direct"
+            ? "direct"
+            : mode === "code_mode" || mode === "code_mode_only"
+              ? "code_mode"
+              : undefined;
+        };
+        return Effect.succeed(
+          family(current.model) !== undefined &&
+            family(target.model) !== undefined &&
+            family(current.model) !== family(target.model)
+            ? ({ type: "create_with_handoff" } as const)
+            : turnScopedSelectionTransition(),
+        );
+      },
+      loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
+      create: ({ createCodexAdapter }) =>
+        createCodexAdapter(
+          {
+            instanceId,
+            displayName,
+            accentColor,
+            environment,
+            enabled,
+            config: { ...homeConfig, launchArgs: effectiveLaunchArgs },
+          },
+          {
+            onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+            usageLogin: () => login,
+            resolveModelContextWindow: (model) => modelContextWindows[model],
+            ...(config.apiGateway?.enabled ? { supportsHostedWebSearch } : {}),
+            resolveToolMode,
+            models: Effect.suspend(() => snapshot.getSnapshot).pipe(
+              Effect.map((value) => value.models),
+            ),
+            compatibility: installation.compatibility,
+          },
+        ),
+    });
+
+    // Kick the TTL-gated manifest refresh in the background and classify with the in-memory
+    // manifest, so a slow or hung fetch never delays the provider check.
+    const checkProvider = gatewayModelCatalog.refresh.pipe(
+      Effect.tap((catalog) =>
+        Effect.sync(() => {
+          refreshGatewayLaunchArgs(catalog);
+          modelContextWindows = resolveModelContextWindows(catalog);
+          searchSupport = gatewaySearchSupport(catalog);
+          toolModes = gatewayToolModes(catalog);
+        }),
+      ),
+      Effect.flatMap((catalog) =>
+        modelCatalog.refreshInBackground.pipe(
+          Effect.andThen(
+            Effect.zipWith(
+              checkCodexProviderStatus(
+                effectiveConfig,
+                undefined,
+                effectiveProcessEnv,
+                catalog,
+              ).pipe(Effect.provideService(Scope.Scope, providerScope)),
+              currentCatalog,
+              (draft, upstreamCatalog) =>
+                stampIdentity(
+                  withCodexGatewayInventoryAuthority(
+                    applyCodexModelCatalog(draft, upstreamCatalog),
+                    catalog,
+                  ),
+                ),
+              { concurrent: true },
+            ),
+          ),
+        ),
+      ),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(Path.Path, pathService),
+    );
+    const codexHelper = yield* makeCodexAppServerHelper().pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const checkUsageLimits = probeCodexUsageLimits({
+      helper: codexHelper,
+      codexSettings: effectiveConfig,
+      environment: processEnv,
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+    const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
+    const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<CodexSettings>>({
+      resolveMaintenance,
+      getSettings: snapshotSettings.getSettings,
+      streamSettings: snapshotSettings.streamSettings,
+      haveSettingsChanged: haveProviderSnapshotSettingsChanged,
+      initialSnapshot: (settings) =>
+        Effect.zipWith(
+          makePendingCodexProvider(settings.provider, gatewayCatalog),
+          currentCatalog,
+          (draft, catalog) =>
+            stampIdentity(
+              withCodexGatewayInventoryAuthority(
+                applyCodexModelCatalog(draft, catalog),
+                gatewayCatalog,
+              ),
+            ),
+        ),
+      checkProvider: Effect.gen(function* () {
+        const checked = login;
+        const provider = yield* checkProvider;
+        const { email, workspaceId } = provider.auth;
+        // An auth.json rewrite can renew the same login. Only trust a probe from this generation.
+        if (checked === login && email && workspaceId) {
+          login.account = `${email}\0${workspaceId}`;
+        }
+        return provider;
+      }),
+      checkUsageLimits,
+      awaitEnrichmentOnRefresh: true,
+      enrichSnapshot: ({ settings, snapshot, publishSnapshot }) =>
+        resolveMaintenance().pipe(
+          Effect.flatMap((maintenanceCapabilities) =>
+            enrichProviderSnapshotWithVersionAdvisory(snapshot, maintenanceCapabilities, {
+              enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
+            }),
+          ),
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+          Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
+          Effect.flatMap((enrichedSnapshot) => publishSnapshot(enrichedSnapshot)),
+        ),
+    }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProviderDriverError({
+            driver: DRIVER_KIND,
+            instanceId,
+            detail: `Failed to build Codex snapshot: ${cause.message ?? String(cause)}`,
+            cause,
+          }),
+      ),
+    );
+    // The auth.json directory. Auth overlays use effectiveHomePath; the continuation key would
+    // conflate them with shared homes.
+    const accountKey = homeLayout.effectiveHomePath ?? homeLayout.sharedHomePath;
+    const auth = yield* makeCodexCliAuth({
+      instanceId,
+      credentialKey: `codex:${accountKey}`,
+      launch: {
+        binaryPath: effectiveConfig.binaryPath,
+        homePath: effectiveConfig.homePath,
+        launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, processEnv),
+        environment: processEnv,
+      },
+      onChanged: codexHelper.invalidateAll.pipe(
+        Effect.andThen(snapshot.refresh),
+        Effect.ignoreCause({ log: true }),
+      ),
+    }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+    const textGeneration = yield* makeCodexTextGeneration(
+      effectiveConfig,
+      effectiveProcessEnv,
+      snapshot.getSnapshot,
+      undefined,
+      config.apiGateway?.enabled ? supportsHostedWebSearch : undefined,
+    );
+    const probeSkills = yield* makeCodexSkillsProbe(codexHelper).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+    const snapshotForCwd = (cwd: string) =>
+      !effectiveConfig.enabled
+        ? snapshot.getSnapshot
+        : Effect.all([
+            snapshot.getSnapshot,
+            probeSkills({
+              binaryPath: effectiveConfig.binaryPath,
+              homePath: effectiveConfig.homePath,
+              launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveProcessEnv),
+              cwd,
+              environment: effectiveProcessEnv,
+            }).pipe(
+              Effect.scoped,
+              Effect.timeout(resolveProviderProbeTimeoutMs("codex", 20_000, effectiveProcessEnv)),
+              Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            ),
+          ]).pipe(
+            Effect.map(([machineSnapshot, skills]) => ({ ...machineSnapshot, skills })),
             Effect.mapError(
               (cause) =>
                 new ProviderDriverError({
                   driver: DRIVER_KIND,
                   instanceId,
-                  detail: "Codex could not redeem the reset credit.",
+                  detail: `Failed to probe Codex skills for '${cwd}'`,
                   cause,
                 }),
             ),
-            // The windows just changed; re-probe so the snapshot says so. A
-            // failed probe republishes the pre-redemption limits rather than
-            // marking them failed, so "confirmed" means `checkedAt` moved
-            // past what was published before the redemption started.
-            Effect.tap(() =>
-              Effect.gen(function* () {
-                const before = (yield* snapshot.getSnapshot).usageLimits?.checkedAt;
-                const refreshed = yield* snapshot.refresh;
-                const after = refreshed.usageLimits?.checkedAt;
-                if (
-                  after === undefined ||
-                  after === before ||
-                  refreshed.usageLimits?.unavailable?.reason === "probeFailed"
-                ) {
-                  return yield* new ProviderDriverError({
+          );
+
+    // Redemption spends account credit; serialize by the auth.json directory, keep one idempotency key
+    // until the outcome, and bound the wait so a hung app-server cannot hold the account lock.
+    const consumeResetCredit: NonNullable<ProviderInstance["consumeResetCredit"]> = () =>
+      resetCreditCoordinator
+        .redeem(accountKey, (idempotencyKey) =>
+          Effect.gen(function* () {
+            const { client } = yield* withCodexAppServerClient({
+              binaryPath: effectiveConfig.binaryPath,
+              homePath: effectiveConfig.homePath,
+              launchArgs: resolveCodexLaunchArgs(effectiveConfig.launchArgs, effectiveProcessEnv),
+              cwd: process.cwd(),
+              environment: effectiveProcessEnv,
+            });
+            const response = yield* client.request("account/rateLimitResetCredit/consume", {
+              idempotencyKey,
+            });
+            return response.outcome;
+          }).pipe(Effect.scoped, Effect.timeout("20 seconds")),
+        )
+        .pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.mapError(
+            (cause) =>
+              new ProviderDriverError({
+                driver: DRIVER_KIND,
+                instanceId,
+                detail: "Codex could not redeem the reset credit.",
+                cause,
+              }),
+          ),
+          Effect.tap((outcome) =>
+            ResetCreditCoordinator.refreshAfterRedemption({
+              outcome,
+              getSnapshot: snapshot.getSnapshot,
+              refresh: snapshot.refresh,
+            }).pipe(
+              Effect.filterOrFail(
+                (confirmed) => confirmed,
+                () =>
+                  new ProviderDriverError({
                     driver: DRIVER_KIND,
                     instanceId,
                     detail:
                       "The reset was applied, but Codex could not confirm the new limits. Refresh to check.",
-                  });
-                }
-              }),
+                  }),
+              ),
             ),
-          );
+          ),
+        );
 
-      return {
-        instanceId,
-        driverKind: DRIVER_KIND,
-        continuationIdentity,
-        displayName,
-        accentColor,
-        enabled,
-        snapshot,
-        snapshotForCwd,
-        consumeResetCredit,
-        adapter,
-        textGeneration,
-      } satisfies ProviderInstance;
-    }),
+    // `codex login` and `codex logout` rewrite auth.json outside T3.
+    // A missing home cannot be watched, so wait for it, watch it, and recheck once that watch
+    // is ready: a login written before then produces no event.
+    const authChanges = (
+      recheckWhenReady: boolean,
+    ): Stream.Stream<unknown, PlatformError.PlatformError> =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const ready = yield* Deferred.make<void>();
+          const changes = fileSystem
+            .watch(accountKey, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
+            .pipe(Stream.filter((event) => pathService.basename(event.path) === "auth.json"));
+          return recheckWhenReady
+            ? Stream.merge(changes, Stream.fromEffect(Deferred.await(ready)))
+            : changes;
+        }),
+      ).pipe(
+        Stream.catchReason("PlatformError", "NotFound", () =>
+          Stream.fromEffect(
+            fileSystem
+              .exists(accountKey)
+              .pipe(Effect.repeat({ until: Boolean, schedule: Schedule.spaced("1 second") })),
+          ).pipe(Stream.drain, Stream.concat(Stream.suspend(() => authChanges(true)))),
+        ),
+      );
+    const watchHomeParent = yield* CodexHomeParentWatcher;
+    // A watch follows the folder it opened, so when the home is replaced, watch the new one.
+    let homeWatched = false;
+    const homeChanges = watchDirectoryReplacements(
+      (ready) => watchHomeParent(pathService.resolve(accountKey), ready),
+      Stream.suspend(() => {
+        const replaced = homeWatched;
+        homeWatched = true;
+        return authChanges(replaced).pipe(Stream.as(undefined), Stream.ignoreCause({ log: true }));
+      }),
+    );
+    if (effectiveConfig.enabled) {
+      yield* homeChanges.pipe(
+        // A running app-server can keep using the previous login after auth.json changes.
+        Stream.tap(() =>
+          Effect.sync(() => {
+            const previous = login.changed;
+            login = { changed: Deferred.makeUnsafe<void>(), account: "" };
+            Deferred.doneUnsafe(previous, Exit.void);
+          }),
+        ),
+        Stream.debounce(Duration.millis(250)),
+        Stream.runForEach(() =>
+          codexHelper.invalidateAll.pipe(
+            Effect.andThen(snapshot.refresh),
+            Effect.ignoreCause({ log: true }),
+          ),
+        ),
+        Effect.ignoreCause({ log: true }),
+        Effect.forkScoped,
+      );
+    }
+    return {
+      instanceId,
+      driverKind: DRIVER_KIND,
+      continuationIdentity,
+      displayName,
+      accentColor,
+      enabled,
+      snapshot,
+      snapshotForCwd,
+      consumeResetCredit,
+      auth,
+      orchestrationAdapter,
+      textGeneration,
+      investigatesCheckout: true,
+    } satisfies ProviderInstance;
+  }),
 };

@@ -7,13 +7,15 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import type { Thread } from "../types";
-import { getLatestThreadForProject, sortThreads } from "./threadSort";
+import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
+import { getLatestThreadForProject, sortThreads } from "@t3tools/client-runtime/state/thread-sort";
+import { sortThreadsForSidebar } from "../components/Sidebar.logic";
 
 const LOCAL_ENVIRONMENT_ID = EnvironmentId.make("environment-local");
 const PROJECT_ID = ProjectId.make("project-1");
 
-function makeThread(overrides: Partial<Thread> = {}): Thread {
-  return {
+function makeThread(overrides: ThreadFixtureOverrides = {}): Thread {
+  return makeThreadFixture({
     id: ThreadId.make("thread-1"),
     environmentId: LOCAL_ENVIRONMENT_ID,
     projectId: PROJECT_ID,
@@ -21,7 +23,7 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     runtimeMode: DEFAULT_RUNTIME_MODE,
     interactionMode: "default",
-    session: null,
+    runtime: null,
     messages: [],
     proposedPlans: [],
     createdAt: "2026-03-09T10:00:00.000Z",
@@ -30,14 +32,11 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     settledAt: null,
     deletedAt: null,
     updatedAt: "2026-03-09T10:00:00.000Z",
-    latestTurn: null,
+    latestRun: null,
     branch: null,
     worktreePath: null,
-    checkpoints: [],
-    pullRequests: [],
-    activities: [],
     ...overrides,
-  };
+  });
 }
 
 describe("sortThreads", () => {
@@ -52,7 +51,7 @@ describe("sortThreads", () => {
               id: "message-1" as never,
               role: "user",
               text: "older",
-              turnId: null,
+              runId: null,
               createdAt: "2026-03-09T10:01:00.000Z",
               updatedAt: "2026-03-09T10:01:00.000Z",
               streaming: false,
@@ -68,7 +67,7 @@ describe("sortThreads", () => {
               id: "message-2" as never,
               role: "user",
               text: "newer",
-              turnId: null,
+              runId: null,
               createdAt: "2026-03-09T10:06:00.000Z",
               updatedAt: "2026-03-09T10:06:00.000Z",
               streaming: false,
@@ -85,7 +84,7 @@ describe("sortThreads", () => {
     ]);
   });
 
-  it("uses creation time when there is no user message", () => {
+  it("falls back to thread timestamps when there is no user message", () => {
     const sorted = sortThreads(
       [
         makeThread({
@@ -96,7 +95,7 @@ describe("sortThreads", () => {
               id: "message-1" as never,
               role: "assistant",
               text: "assistant only",
-              turnId: null,
+              runId: null,
               createdAt: "2026-03-09T10:02:00.000Z",
               updatedAt: "2026-03-09T10:02:00.000Z",
               streaming: false,
@@ -119,7 +118,7 @@ describe("sortThreads", () => {
     ]);
   });
 
-  it("ignores updatedAt when there is no user message", () => {
+  it("falls back to updatedAt and then createdAt when there is no user message", () => {
     const sorted = sortThreads(
       [
         makeThread({
@@ -139,8 +138,8 @@ describe("sortThreads", () => {
     );
 
     expect(sorted.map((thread) => thread.id)).toEqual([
-      ThreadId.make("thread-1"),
       ThreadId.make("thread-2"),
+      ThreadId.make("thread-1"),
     ]);
   });
 
@@ -192,7 +191,7 @@ describe("sortThreads", () => {
     ]);
   });
 
-  it("does not use updatedAt as a fallback for created_at sorting", () => {
+  it("uses updatedAt for created_at sorting only when createdAt is invalid", () => {
     const sorted = sortThreads(
       [
         makeThread({
@@ -210,8 +209,8 @@ describe("sortThreads", () => {
     );
 
     expect(sorted.map((thread) => thread.id)).toEqual([
-      ThreadId.make("thread-2"),
       ThreadId.make("thread-1"),
+      ThreadId.make("thread-2"),
     ]);
   });
 
@@ -242,5 +241,101 @@ describe("sortThreads", () => {
     );
 
     expect(latestThread?.id).toBe(ThreadId.make("thread-3"));
+  });
+});
+
+describe("sidebar last input sorting", () => {
+  it("ignores agent messages and wakes after the latest user-authored input", () => {
+    const threads = [
+      makeThread({
+        id: ThreadId.make("agent-updated"),
+        latestUserAuthoredMessageAt: "2026-03-09T10:05:00.000Z",
+        latestUserMessageAt: "2026-03-09T10:30:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("user-updated"),
+        latestUserAuthoredMessageAt: "2026-03-09T10:15:00.000Z",
+        latestUserMessageAt: "2026-03-09T10:15:00.000Z",
+      }),
+    ];
+
+    expect(sortThreadsForSidebar(threads, "last_input").map((thread) => thread.id)).toEqual([
+      ThreadId.make("user-updated"),
+      ThreadId.make("agent-updated"),
+    ]);
+
+    const afterUserInput = threads.map((thread) =>
+      thread.id === "agent-updated"
+        ? {
+            ...thread,
+            latestUserAuthoredMessageAt: "2026-03-09T10:35:00.000Z",
+            latestUserMessageAt: "2026-03-09T10:35:00.000Z",
+          }
+        : thread,
+    );
+
+    expect(sortThreadsForSidebar(afterUserInput, "last_input").map((thread) => thread.id)).toEqual([
+      ThreadId.make("agent-updated"),
+      ThreadId.make("user-updated"),
+    ]);
+  });
+
+  it("keeps agent-only threads ordered by creation when no user has sent input", () => {
+    const threads = [
+      makeThread({
+        id: ThreadId.make("agent-only"),
+        createdAt: "2026-03-09T09:00:00.000Z",
+        latestUserAuthoredMessageAt: null,
+        latestUserMessageAt: "2026-03-09T10:30:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("user-updated"),
+        latestUserAuthoredMessageAt: "2026-03-09T10:15:00.000Z",
+        latestUserMessageAt: "2026-03-09T10:15:00.000Z",
+      }),
+    ];
+
+    expect(sortThreadsForSidebar(threads, "last_input").map((thread) => thread.id)).toEqual([
+      ThreadId.make("user-updated"),
+      ThreadId.make("agent-only"),
+    ]);
+  });
+
+  it("uses the available user timestamp for older servers without authored-input timestamps", () => {
+    const threads = [
+      makeThread({
+        id: ThreadId.make("older-input"),
+        latestUserMessageAt: "2026-03-09T10:05:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("newer-input"),
+        latestUserMessageAt: "2026-03-09T10:15:00.000Z",
+      }),
+    ];
+
+    expect(sortThreadsForSidebar(threads, "last_input").map((thread) => thread.id)).toEqual([
+      ThreadId.make("newer-input"),
+      ThreadId.make("older-input"),
+    ]);
+  });
+
+  it("keeps creation order when threads without user input receive background updates", () => {
+    const threads = [
+      makeThread({
+        id: ThreadId.make("newer-created"),
+        createdAt: "2026-03-09T10:00:00.000Z",
+        updatedAt: "2026-03-09T10:00:00.000Z",
+      }),
+      makeThread({
+        id: ThreadId.make("older-created"),
+        createdAt: "2026-03-09T09:00:00.000Z",
+        updatedAt: "2026-03-09T11:30:00.000Z",
+      }),
+    ];
+
+    expect(sortThreadsForSidebar(threads, "last_input").map((thread) => thread.id)).toEqual([
+      ThreadId.make("newer-created"),
+      ThreadId.make("older-created"),
+    ]);
   });
 });

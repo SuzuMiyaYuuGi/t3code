@@ -1,16 +1,10 @@
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import { SecretProviderId, type ServerProviderModel } from "@t3tools/contracts";
 
 import {
   deriveProviderModelsForDisplay,
-  ProviderInstanceCard,
+  nextProviderEnvironmentWithFieldSecret,
+  nextProviderEnvironmentWithFieldValue,
   readConfigModelOverrides,
 } from "./ProviderInstanceCard";
 
@@ -71,7 +65,6 @@ describe("deriveProviderModelsForDisplay", () => {
       ],
     });
 
-    // A bare entry keeps the driver default the server filled in.
     expect(display[0]).toEqual({
       slug: "bare",
       name: "bare",
@@ -145,83 +138,56 @@ describe("deriveProviderModelsForDisplay", () => {
     expect(readConfigModelOverrides({ modelOverrides: [] })).toEqual({});
     expect(readConfigModelOverrides(undefined)).toEqual({});
   });
+});
 
-  it("shows a redacted provider email in the editor header status line", () => {
-    const instanceId = ProviderInstanceId.make("codex");
-    const driver = ProviderDriverKind.make("codex");
-    const liveProvider: ServerProvider = {
-      instanceId,
-      driver,
-      enabled: true,
-      installed: true,
-      version: "1.0.0",
-      status: "ready",
-      auth: { status: "authenticated", email: "developer@example.com" },
-      checkedAt: "2026-08-27T12:00:00.000Z",
-      models: [],
-      slashCommands: [],
-      skills: [],
-    };
+describe("provider environment helpers", () => {
+  const cursorApiKeyField = {
+    name: "CURSOR_API_KEY",
+    label: "Cursor API key",
+    sensitive: true,
+  };
 
-    const markup = renderToStaticMarkup(
-      createElement(ProviderInstanceCard, {
-        instanceId,
-        instance: { driver },
-        driverOption: undefined,
-        liveProvider,
-        mode: "editor",
-        onUpdate: () => undefined,
-        hiddenModels: [],
-        favoriteModels: [],
-        modelOrder: [],
-        onHiddenModelsChange: () => undefined,
-        onFavoriteModelsChange: () => undefined,
-        onModelOrderChange: () => undefined,
-      }),
-    );
-
-    expect(markup).toContain("Authenticated as");
-    expect(markup).toContain('aria-label="Toggle account email visibility"');
-    expect(markup).toContain("blur-[2px]");
-    expect(markup).not.toContain("developer@example.com");
+  it("writes dedicated provider secrets as sensitive environment variables", () => {
+    expect(
+      nextProviderEnvironmentWithFieldValue(
+        [{ name: "EXTRA_FLAG", value: "1", sensitive: false }],
+        cursorApiKeyField,
+        "  cursor-key  ",
+      ),
+    ).toEqual([
+      { name: "EXTRA_FLAG", value: "1", sensitive: false },
+      { name: "CURSOR_API_KEY", value: "cursor-key", sensitive: true },
+    ]);
   });
-  it("surfaces a failed probe message in both the list row and the editor", () => {
-    const instanceId = ProviderInstanceId.make("codex_work");
-    const driver = ProviderDriverKind.make("codex");
-    const message =
-      "Codex app-server provider probe failed: Cannot create Codex shadow home entry 'auth.json' because '/home/me/.codex-t3/work/auth.json' already exists and is not a symlink.";
-    const liveProvider: ServerProvider = {
-      instanceId,
-      driver,
-      enabled: true,
-      installed: true,
-      version: null,
-      status: "error",
-      auth: { status: "unknown" },
-      checkedAt: "2026-08-28T12:00:00.000Z",
-      models: [],
-      slashCommands: [],
-      skills: [],
-      message,
-    };
-    const props = {
-      instanceId,
-      instance: { driver },
-      driverOption: undefined,
-      liveProvider,
-      onUpdate: () => undefined,
-      hiddenModels: [],
-      favoriteModels: [],
-      modelOrder: [],
-      onHiddenModelsChange: () => undefined,
-      onFavoriteModelsChange: () => undefined,
-      onModelOrderChange: () => undefined,
-    } as const;
 
-    for (const mode of ["list", "editor"] as const) {
-      const markup = renderToStaticMarkup(createElement(ProviderInstanceCard, { ...props, mode }));
-      expect(markup).toContain("Unavailable");
-      expect(markup).toContain("is not a symlink");
-    }
+  it("replaces redacted provider secrets without preserving redaction markers", () => {
+    expect(
+      nextProviderEnvironmentWithFieldValue(
+        [
+          {
+            name: "CURSOR_API_KEY",
+            value: "",
+            sensitive: true,
+            valueRedacted: true,
+          },
+        ],
+        cursorApiKeyField,
+        "new-key",
+      ),
+    ).toEqual([{ name: "CURSOR_API_KEY", value: "new-key", sensitive: true }]);
+  });
+
+  it("points a stored provider secret at a secret provider and drops the stored value", () => {
+    const secret = {
+      provider: SecretProviderId.make("personal"),
+      reference: "op://Private/Cursor/credential",
+    };
+    const stored = [{ name: "CURSOR_API_KEY", value: "", sensitive: true, valueRedacted: true }];
+    const referenced = nextProviderEnvironmentWithFieldSecret(stored, cursorApiKeyField, secret);
+
+    expect(referenced).toEqual([{ name: "CURSOR_API_KEY", value: secret, sensitive: true }]);
+    expect(
+      nextProviderEnvironmentWithFieldSecret(referenced, cursorApiKeyField, undefined),
+    ).toEqual([]);
   });
 });

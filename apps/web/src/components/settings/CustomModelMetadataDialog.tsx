@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
+import { useState } from "react";
 import type { ModelMetadataOverride } from "@t3tools/contracts";
+
+import type { MessageResolver } from "../../i18n/messages";
 
 import { Button } from "../ui/button";
 import {
@@ -45,12 +48,16 @@ function draftFromOverride(value: ModelMetadataOverride | undefined): CustomMode
   };
 }
 
-function parsePositiveInteger(value: string, label: string): number | undefined {
+function parsePositiveInteger(
+  value: string,
+  label: string,
+  resolve: MessageResolver,
+): number | undefined {
   const trimmed = value.trim();
   if (!trimmed) return undefined;
   const parsed = Number(trimmed);
   if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new Error(`${label} must be a positive whole number.`);
+    throw new Error(resolve(msg`${{ label }} must be a positive whole number.`));
   }
   return parsed;
 }
@@ -66,17 +73,26 @@ function parseEfforts(value: string): ReadonlyArray<string> {
   ];
 }
 
-export function buildModelMetadataOverride(draft: CustomModelMetadataDraft): ModelMetadataOverride {
+export function buildModelMetadataOverride(
+  draft: CustomModelMetadataDraft,
+  resolve: MessageResolver = mSource,
+): ModelMetadataOverride {
   const displayName = draft.displayName.trim();
   const contextWindowTokens = parsePositiveInteger(
     draft.contextWindowTokens,
-    "Usable context window",
+    resolve(msg("Usable context window")),
+    resolve,
   );
   const maxContextWindowTokens = parsePositiveInteger(
     draft.maxContextWindowTokens,
-    "Maximum context window",
+    resolve(msg("Maximum context window")),
+    resolve,
   );
-  const maxOutputTokens = parsePositiveInteger(draft.maxOutputTokens, "Maximum output");
+  const maxOutputTokens = parsePositiveInteger(
+    draft.maxOutputTokens,
+    resolve(msg("Maximum output")),
+    resolve,
+  );
   const reasoningEfforts = parseEfforts(draft.reasoningEfforts);
   const defaultReasoningEffort = draft.defaultReasoningEffort.trim();
 
@@ -85,10 +101,14 @@ export function buildModelMetadataOverride(draft: CustomModelMetadataDraft): Mod
     maxContextWindowTokens !== undefined &&
     maxContextWindowTokens < contextWindowTokens
   ) {
-    throw new Error("Maximum context window cannot be smaller than usable context window.");
+    throw new Error(
+      resolve(msg("Maximum context window cannot be smaller than usable context window.")),
+    );
   }
   if (defaultReasoningEffort && !reasoningEfforts.includes(defaultReasoningEffort)) {
-    throw new Error("Default reasoning effort must appear in the supported effort list.");
+    throw new Error(
+      resolve(msg("Default reasoning effort must appear in the supported effort list.")),
+    );
   }
 
   return {
@@ -135,7 +155,7 @@ function MetadataTextField(props: {
         spellCheck={false}
       />
       {props.description ? (
-        <span className="text-[11px] leading-snug text-muted-foreground">{props.description}</span>
+        <span className="text-2xs leading-snug text-muted-foreground">{props.description}</span>
       ) : null}
     </label>
   );
@@ -149,16 +169,26 @@ export function CustomModelMetadataDialog({
   onOpenChange,
   onSave,
 }: CustomModelMetadataDialogProps) {
+  const gt = useGT();
+  const resolve = useMessages();
   const [draft, setDraft] = useState<CustomModelMetadataDraft>(() =>
     draftFromOverride(initialValue),
   );
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    setDraft(draftFromOverride(initialValue));
-    setError(null);
-  }, [initialValue, open, slug]);
+  // Each opening (or a different model or value while open) starts from the saved metadata.
+  const [resetInputs, setResetInputs] = useState({ initialValue, open, slug });
+  if (
+    resetInputs.initialValue !== initialValue ||
+    resetInputs.open !== open ||
+    resetInputs.slug !== slug
+  ) {
+    setResetInputs({ initialValue, open, slug });
+    if (open) {
+      setDraft(draftFromOverride(initialValue));
+      setError(null);
+    }
+  }
 
   const update = (patch: Partial<CustomModelMetadataDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
@@ -167,10 +197,10 @@ export function CustomModelMetadataDialog({
 
   const handleSave = () => {
     try {
-      onSave(buildModelMetadataOverride(draft));
+      onSave(buildModelMetadataOverride(draft, resolve));
       onOpenChange(false);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Check the model metadata values.");
+      setError(cause instanceof Error ? cause.message : gt`Check the model metadata values.`);
     }
   };
 
@@ -178,77 +208,85 @@ export function CustomModelMetadataDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogPopup className="max-w-lg">
         <DialogHeader>
-          <DialogTitle>{mode === "add" ? "Add custom model" : "Edit model metadata"}</DialogTitle>
+          <DialogTitle>
+            {mode === "add" ? <T>Add custom model</T> : <T>Edit model metadata</T>}
+          </DialogTitle>
           <DialogDescription>
-            <code className="text-foreground">{slug}</code>. Leave unknown values empty instead of
-            estimating them.
+            <T>
+              <code className="text-foreground">
+                <Var>{slug}</Var>
+              </code>
+              . Leave unknown values empty instead of estimating them.
+            </T>
           </DialogDescription>
         </DialogHeader>
-        <DialogPanel className="grid gap-4">
-          <MetadataTextField
-            id="custom-model-display-name"
-            label="Display name"
-            value={draft.displayName}
-            placeholder={slug}
-            onChange={(displayName) => update({ displayName })}
-          />
-          <div className="grid gap-4 sm:grid-cols-2">
+        <DialogPanel>
+          <div className="grid gap-4">
             <MetadataTextField
-              id="custom-model-context-window"
-              label="Usable context window"
-              description="Tokens this provider account can actually accept."
+              id="custom-model-display-name"
+              label={gt`Display name`}
+              value={draft.displayName}
+              placeholder={slug}
+              onChange={(displayName) => update({ displayName })}
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <MetadataTextField
+                id="custom-model-context-window"
+                label={gt`Usable context window`}
+                description={gt`Tokens this provider account can actually accept.`}
+                type="number"
+                value={draft.contextWindowTokens}
+                placeholder="200000"
+                onChange={(contextWindowTokens) => update({ contextWindowTokens })}
+              />
+              <MetadataTextField
+                id="custom-model-max-context-window"
+                label={gt`Maximum context window`}
+                description={gt`Optional theoretical model maximum.`}
+                type="number"
+                value={draft.maxContextWindowTokens}
+                placeholder="1000000"
+                onChange={(maxContextWindowTokens) => update({ maxContextWindowTokens })}
+              />
+            </div>
+            <MetadataTextField
+              id="custom-model-max-output"
+              label={gt`Maximum output`}
+              description={gt`Maximum output tokens reported by the gateway or provider.`}
               type="number"
-              value={draft.contextWindowTokens}
-              placeholder="200000"
-              onChange={(contextWindowTokens) => update({ contextWindowTokens })}
+              value={draft.maxOutputTokens}
+              placeholder="32768"
+              onChange={(maxOutputTokens) => update({ maxOutputTokens })}
             />
             <MetadataTextField
-              id="custom-model-max-context-window"
-              label="Maximum context window"
-              description="Optional theoretical model maximum."
-              type="number"
-              value={draft.maxContextWindowTokens}
-              placeholder="1000000"
-              onChange={(maxContextWindowTokens) => update({ maxContextWindowTokens })}
+              id="custom-model-reasoning-efforts"
+              label={gt`Supported reasoning efforts`}
+              description={gt`Comma-separated IDs passed to the provider, such as ${{ efforts: "low, medium, high" }}.`}
+              value={draft.reasoningEfforts}
+              placeholder={gt`${{ efforts: "low, medium, high" }}`}
+              onChange={(reasoningEfforts) => update({ reasoningEfforts })}
             />
+            <MetadataTextField
+              id="custom-model-default-reasoning-effort"
+              label={gt`Default reasoning effort`}
+              description={gt`Must match one of the supported effort IDs above.`}
+              value={draft.defaultReasoningEffort}
+              placeholder="medium"
+              onChange={(defaultReasoningEffort) => update({ defaultReasoningEffort })}
+            />
+            {error ? (
+              <p role="alert" className="text-xs text-destructive">
+                {error}
+              </p>
+            ) : null}
           </div>
-          <MetadataTextField
-            id="custom-model-max-output"
-            label="Maximum output"
-            description="Maximum output tokens reported by the gateway or provider."
-            type="number"
-            value={draft.maxOutputTokens}
-            placeholder="32768"
-            onChange={(maxOutputTokens) => update({ maxOutputTokens })}
-          />
-          <MetadataTextField
-            id="custom-model-reasoning-efforts"
-            label="Supported reasoning efforts"
-            description="Comma-separated IDs passed to the provider, such as low, medium, high."
-            value={draft.reasoningEfforts}
-            placeholder="low, medium, high"
-            onChange={(reasoningEfforts) => update({ reasoningEfforts })}
-          />
-          <MetadataTextField
-            id="custom-model-default-reasoning-effort"
-            label="Default reasoning effort"
-            description="Must match one of the supported effort IDs above."
-            value={draft.defaultReasoningEffort}
-            placeholder="medium"
-            onChange={(defaultReasoningEffort) => update({ defaultReasoningEffort })}
-          />
-          {error ? (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          ) : null}
         </DialogPanel>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-            Cancel
+            <T>Cancel</T>
           </Button>
           <Button type="button" onClick={handleSave}>
-            {mode === "add" ? "Add model" : "Save changes"}
+            {mode === "add" ? <T>Add model</T> : <T>Save changes</T>}
           </Button>
         </DialogFooter>
       </DialogPopup>

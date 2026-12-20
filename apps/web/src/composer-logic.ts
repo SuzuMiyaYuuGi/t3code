@@ -4,6 +4,7 @@ import {
   serializeAssistantCitation,
   withAssistantCitationComment,
 } from "@t3tools/shared/assistantCitations";
+import { detectComposerTrigger, type ComposerTrigger } from "@t3tools/shared/composerTrigger";
 import {
   splitPromptIntoComposerSegments,
   type ComposerPromptSegment,
@@ -83,57 +84,182 @@ export function resolveCheckpointNavigationDisabledReason(input: {
 }
 export type ComposerSubmissionIntent = "foreground" | "background" | "alternate";
 
-export interface ComposerTrigger {
-  kind: ComposerTriggerKind;
-  query: string;
-  rangeStart: number;
-  rangeEnd: number;
+export {
+  detectComposerTrigger,
+  type ComposerTrigger,
+  type ComposerTriggerKind,
+} from "@t3tools/shared/composerTrigger";
+export type ComposerSlashCommand = "model" | "undo" | "redo" | "side" | "btw" | "clear";
+export type CheckpointNavigationCommand = "undo" | "redo" | "jump";
+
+export function checkpointNavigationConfirmationMessage(input: {
+  command: CheckpointNavigationCommand;
+  capability: OrchestrationV2CheckpointNavigationState["capability"];
+  turnCount?: number;
+}): string | null {
+  if (input.command === "redo") return null;
+  if (input.capability !== "branching") {
+    const target =
+      input.command === "jump"
+        ? `checkpoint ${input.turnCount ?? "selected"}`
+        : "the previous checkpoint";
+    return [
+      `Restore workspace files from ${target}?`,
+      "Only workspace files will be restored. Chat history will NOT be reverted.",
+      "The provider may still remember the later conversation and changes.",
+    ].join("\n");
+  }
+  if (input.command === "jump") {
+    return [
+      `Revert this thread to checkpoint ${input.turnCount}?`,
+      "Newer messages and turn diffs will be hidden until you redo them.",
+    ].join("\n");
+  }
+  return null;
+}
+
+export function resolveCheckpointNavigationDisabledReason(
+  input: {
+    command: CheckpointNavigationCommand;
+    threadCreated: boolean;
+    reconnectLabel: string | null;
+    busy: boolean;
+    locallyNavigating: boolean;
+    navigation: OrchestrationV2CheckpointNavigationState | undefined;
+  },
+  resolve: MessageResolver,
+): string | null {
+  const { command } = input;
+  if (!input.threadCreated)
+    return resolve(msg("Checkpoint navigation is available after the thread is created."));
+  if (input.reconnectLabel !== null)
+    return resolve(msg`Reconnect ${{ label: input.reconnectLabel }} before using /${{ command }}.`);
+  if (input.navigation?.isNavigating || input.locallyNavigating)
+    return resolve(msg("Checkpoint navigation is already in progress."));
+  if (input.busy) return resolve(msg("Interrupt the current turn before navigating checkpoints."));
+  if (!input.navigation)
+    return resolve(msg("Checkpoint navigation availability has not loaded yet."));
+  if (input.navigation.latestCheckpointBlockingStatus === "pending")
+    return resolve(msg("The latest checkpoint is still pending."));
+  if (input.navigation.latestCheckpointBlockingStatus === "contended")
+    return resolve(
+      msg("The latest checkpoint could not be captured because the workspace changed."),
+    );
+  if (command === "redo" && input.navigation.capability !== "branching")
+    return resolve(msg("This provider cannot preserve conversation branches for redo."));
+  if (
+    command !== "jump" &&
+    !(command === "undo" ? input.navigation.canUndo : input.navigation.canRedo)
+  )
+    return resolve(msg`No ready checkpoint is available to ${{ command }}.`);
+  return null;
+}
+export type ComposerSubmissionIntent = "foreground" | "background" | "next" | "alternate";
+
+export function isPathSuggestionCurrent(
+  searchTarget: ComposerPathSearchTarget,
+  trigger: ComposerTrigger | null,
+  environmentId: EnvironmentId | null,
+  cwd: string | null,
+) {
+  return (
+    trigger?.kind === "path" &&
+    searchTarget.environmentId === environmentId &&
+    searchTarget.cwd === cwd &&
+    searchTarget.query === trigger.query.trim()
+  );
 }
 
 export function formatAssistantCitationForComposer(citation: AssistantCitation, comment = "") {
   return `${serializeAssistantCitation(withAssistantCitationComment(citation, comment))} `;
 }
 
-export function composerSubmissionIntentForEnter(input: {
-  isMobileViewport: boolean;
-  shiftKey: boolean;
-  modifierKey: boolean;
+export function composerRequiresModifier(
+  sendShortcut: ClientSettings["sendShortcut"] | undefined,
+  prompt: string,
+) {
+  return (
+    sendShortcut === "mod-enter" ||
+    (sendShortcut === "mod-enter-multiline" && /[\r\n]/.test(prompt))
+  );
+}
+
+export function composerSubmissionIntentForKey(input: {
+  event: ShortcutEventLike & { isComposing?: boolean; keyCode?: number; repeat?: boolean };
+  keybindings: ResolvedKeybindingsConfig;
+  /** The when-clause context ChatView's shortcut listeners see, so both resolve Enter alike. */
+  context: Partial<ShortcutMatchContext> | (() => Partial<ShortcutMatchContext>);
+  platform?: string;
+  isSoftwareKeyboardOpen: boolean;
+  /** Whether the client can show a software keyboard at all, open or not. */
+  hasSoftwareKeyboard: boolean;
   isDraftThread: boolean;
   isRunning?: boolean;
   sendShortcut?: ClientSettings["sendShortcut"];
   prompt?: string;
 }): ComposerSubmissionIntent | null {
-  const requiresModifier =
-    input.sendShortcut === "mod-enter" ||
-    (input.sendShortcut === "mod-enter-multiline" && /[\r\n]/.test(input.prompt ?? ""));
-  if (input.isMobileViewport || (requiresModifier && !input.modifierKey)) return null;
-  if (input.shiftKey && !(requiresModifier && input.modifierKey && input.isRunning)) return null;
-  if (input.isRunning && input.modifierKey && (!requiresModifier || input.shiftKey)) {
-    return "alternate";
-  }
-  return input.modifierKey && input.isDraftThread ? "background" : "foreground";
+  const { event } = input;
+  if (event.isComposing || event.keyCode === 229 || event.repeat) return null;
+  // A software keyboard's Enter has no physical key behind it, so its `code` is empty. Android
+  // resizes both viewports for the keyboard, which the viewport check reads as a window resize.
+  // Dictation and macro tools on a computer inject Enter with an empty `code` too, and theirs sends.
+  const isSoftwareKeyboardEnter =
+    input.isSoftwareKeyboardOpen || (input.hasSoftwareKeyboard && event.code === "");
+  if (isSoftwareKeyboardEnter && event.key === "Enter" && !event.metaKey && !event.ctrlKey)
+    return null;
+  const command = resolveShortcutCommand(event, input.keybindings, {
+    ...(input.platform === undefined ? {} : { platform: input.platform }),
+    ...(event.key === "Enter"
+      ? {}
+      : {
+          matchCommand: (candidate) =>
+            candidate === "composer.sendAlternate" ||
+            candidate === "composer.sendBackground" ||
+            candidate === "composer.sendAndNewThread" ||
+            candidate === "composer.sendAndNextThread",
+        }),
+    readContext: () => ({
+      ...(typeof input.context === "function" ? input.context() : input.context),
+      composerFocus: true,
+      editableFocus: true,
+      draftThreadRoute: input.isDraftThread,
+      turnRunning: input.isRunning === true,
+      composerRequiresModifier: composerRequiresModifier(input.sendShortcut, input.prompt ?? ""),
+    }),
+  });
+  if (command === "composer.sendAlternate" && input.isRunning) return "alternate";
+  if (command === "composer.sendBackground" && input.isDraftThread) return "background";
+  if (command === "composer.sendAndNewThread" && !input.isDraftThread) return "background";
+  if (command === "composer.sendAndNextThread" && !input.isDraftThread) return "next";
+  // `useChatShortcuts` consumes `thread.steerQueuedMessage` whenever a queued message exists,
+  // so reaching here means the queue is empty.
+  if (
+    (command !== null && command !== "thread.steerQueuedMessage") ||
+    event.key !== "Enter" ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return null;
+  if (
+    composerRequiresModifier(input.sendShortcut, input.prompt ?? "") &&
+    !event.metaKey &&
+    !event.ctrlKey
+  )
+    return null;
+  return "foreground";
 }
-
-const isInlineTokenSegment = (segment: ComposerPromptSegment): boolean => segment.type !== "text";
 
 function clampCursor(text: string, cursor: number): number {
   if (!Number.isFinite(cursor)) return text.length;
   return Math.max(0, Math.min(text.length, Math.floor(cursor)));
 }
 
-function isWhitespace(char: string): boolean {
-  return char === " " || char === "\n" || char === "\t" || char === "\r";
-}
-
-function tokenStartForCursor(text: string, cursor: number): number {
-  let index = cursor - 1;
-  while (index >= 0 && !isWhitespace(text[index] ?? "")) {
-    index -= 1;
-  }
-  return index + 1;
-}
-
-export function expandCollapsedComposerCursor(text: string, cursorInput: number): number {
+export function expandCollapsedComposerCursor(
+  text: string,
+  cursorInput: number,
+  literalText = false,
+): number {
+  if (literalText) return clampCursor(text, cursorInput);
   const collapsedCursor = clampCursor(text, cursorInput);
   const segments = splitPromptIntoComposerSegments(text);
   if (segments.length === 0) {
@@ -157,7 +283,7 @@ export function expandCollapsedComposerCursor(text: string, cursorInput: number)
       expandedCursor += expandedLength;
       continue;
     }
-    if (segment.type === "skill") {
+    if (segment.type === "skill" || segment.type === "model") {
       const expandedLength = segment.source.length;
       if (remaining <= 1) {
         return expandedCursor + (remaining === 0 ? 0 : expandedLength);
@@ -207,14 +333,24 @@ function clampCollapsedComposerCursorForSegments(
   return Math.max(0, Math.min(collapsedLength, Math.floor(cursorInput)));
 }
 
-export function clampCollapsedComposerCursor(text: string, cursorInput: number): number {
+export function clampCollapsedComposerCursor(
+  text: string,
+  cursorInput: number,
+  literalText = false,
+): number {
+  if (literalText) return clampCursor(text, cursorInput);
   return clampCollapsedComposerCursorForSegments(
     splitPromptIntoComposerSegments(text),
     cursorInput,
   );
 }
 
-export function collapseExpandedComposerCursor(text: string, cursorInput: number): number {
+export function collapseExpandedComposerCursor(
+  text: string,
+  cursorInput: number,
+  literalText = false,
+): number {
+  if (literalText) return clampCursor(text, cursorInput);
   const expandedCursor = clampCursor(text, cursorInput);
   const segments = splitPromptIntoComposerSegments(text);
   if (segments.length === 0) {
@@ -241,7 +377,7 @@ export function collapseExpandedComposerCursor(text: string, cursorInput: number
       collapsedCursor += 1;
       continue;
     }
-    if (segment.type === "skill") {
+    if (segment.type === "skill" || segment.type === "model") {
       const expandedLength = segment.source.length;
       if (remaining === 0) {
         return collapsedCursor;
@@ -272,7 +408,17 @@ export function collapseExpandedComposerCursor(text: string, cursorInput: number
   return collapsedCursor;
 }
 
-export function isCollapsedCursorAdjacentToInlineToken(
+export function pastedPathQueryLength(
+  lineBefore: string,
+  pasted: string,
+  pathQueryActive = true,
+): number {
+  if (!pathQueryActive) return 0;
+  if (detectComposerTrigger(lineBefore, lineBefore.length)?.kind !== "path") return 0;
+  return /^\S*/.exec(pasted)![0].length;
+}
+
+export function composerStateAtPromptEnd(
   text: string,
   cursorInput: number,
   direction: "left" | "right",
@@ -349,10 +495,10 @@ export function composerStateAtPromptEnd(text: string): {
   cursor: number;
   trigger: ComposerTrigger | null;
 } {
-  const cursor = collapseExpandedComposerCursor(text, text.length);
+  const cursor = collapseExpandedComposerCursor(text, text.length, literalText);
   return {
     cursor,
-    trigger: detectComposerTrigger(text, expandCollapsedComposerCursor(text, cursor)),
+    trigger: literalText ? null : detectComposerTrigger(text, text.length),
   };
 }
 
@@ -370,14 +516,19 @@ export function parseStandaloneComposerSlashCommand(
   return "redo";
 }
 
-export function replaceTextRange(
+/**
+ * A replacement ending in a space swallows one space already after the range, so inserting
+ * `@file ` before existing text does not leave a double space.
+ */
+export function extendReplacementRangeForTrailingSpace(
   text: string,
-  rangeStart: number,
   rangeEnd: number,
   replacement: string,
-): { text: string; cursor: number } {
-  const safeStart = Math.max(0, Math.min(text.length, rangeStart));
-  const safeEnd = Math.max(safeStart, Math.min(text.length, rangeEnd));
-  const nextText = `${text.slice(0, safeStart)}${replacement}${text.slice(safeEnd)}`;
-  return { text: nextText, cursor: safeStart + replacement.length };
+): number {
+  if (!replacement.endsWith(" ")) {
+    return rangeEnd;
+  }
+  return text[rangeEnd] === " " ? rangeEnd + 1 : rangeEnd;
 }
+
+export { replaceTextRange } from "@t3tools/shared/composerTrigger";

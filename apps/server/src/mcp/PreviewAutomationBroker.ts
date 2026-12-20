@@ -2,7 +2,9 @@ import {
   PREVIEW_AUTOMATION_V1_OPERATIONS,
   PreviewAutomationClientDisconnectedError,
   PreviewAutomationControlInterruptedError,
+  PreviewAutomationControlReason,
   PreviewAutomationExecutionError,
+  SERVER_BROWSER_AUTOMATION_CLIENT_ID,
   PreviewAutomationInvalidSelectorError,
   PreviewAutomationMalformedResponseError,
   PreviewAutomationNoAvailableHostError,
@@ -16,11 +18,9 @@ import {
   PreviewAutomationTabNotFoundError,
   PreviewAutomationTargetNotEditableError,
   PreviewAutomationTimeoutError,
+  PreviewAutomationTimeoutDetail,
   PreviewAutomationUnsupportedClientError,
-  PreviewAutomationUnavailableError,
   PreviewTabId,
-  ProviderInstanceId,
-  ThreadId,
   type PreviewAutomationError,
   type PreviewAutomationOperation,
   type PreviewAutomationHost,
@@ -29,9 +29,8 @@ import {
   type PreviewAutomationStreamEvent,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as Clock from "effect/Clock";
 import type * as Cause from "effect/Cause";
-import * as Crypto from "effect/Crypto";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -43,16 +42,21 @@ import * as SynchronizedRef from "effect/SynchronizedRef";
 
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 
+const HOST_RESPONSE_GRACE_MS = 1_000;
+
 export interface PreviewAutomationInvokeInput {
-  readonly scope: McpInvocationContext.McpInvocationScope;
+  readonly scope: McpInvocationContext.McpThreadInvocationScope;
   readonly operation: PreviewAutomationOperation;
   readonly input: unknown;
   readonly tabId?: PreviewTabId;
   readonly timeoutMs?: number;
   /** Background metadata reads must not change the agent's current tab. */
   readonly updateCurrentTab?: boolean;
-  /** Capture the routed tab before another request changes the current assignment. */
   readonly onTargetTab?: (tabId: PreviewTabId | undefined) => void;
+}
+
+export interface PreviewAutomationConnectOptions {
+  readonly preferred?: boolean;
 }
 
 export class PreviewAutomationBroker extends Context.Service<
@@ -60,6 +64,7 @@ export class PreviewAutomationBroker extends Context.Service<
   {
     readonly connect: (
       host: PreviewAutomationHost,
+      options?: PreviewAutomationConnectOptions,
     ) => Effect.Effect<Stream.Stream<PreviewAutomationStreamEvent>>;
     readonly focusHost: (host: PreviewAutomationHostFocus) => Effect.Effect<void>;
     readonly respond: (
@@ -77,8 +82,9 @@ interface ClientConnection {
   readonly environmentId: PreviewAutomationHost["environmentId"];
   readonly supportedOperations: ReadonlySet<PreviewAutomationOperation>;
   readonly focused: boolean;
+  readonly preferred: boolean;
+  readonly liveTabs: NonNullable<PreviewAutomationHostFocus["liveTabs"]>;
   readonly focusOrder: number;
-  readonly unhealthyUntil: number;
   readonly queue: Queue.Queue<PreviewAutomationStreamEvent, Cause.Done>;
 }
 
@@ -88,14 +94,7 @@ interface PendingRequest {
   readonly context: PreviewAutomationRequestErrorContext;
 }
 
-/**
- * A lease pinning one provider session to one desktop runtime. It lives exactly
- * as long as the connection it names: `connectionId`/`queue` identity is what
- * makes a lease valid, so a disconnected or replaced host is dropped on the next
- * lookup. The lease deliberately has no clock of its own — it used to inherit
- * the MCP credential's expiry, which coupled host stickiness to an unrelated
- * auth deadline and could migrate a live session to another runtime mid-flow.
- */
+/** A lease belongs to this exact connectionId/queue; replacing the host invalidates it. */
 interface HostAssignment {
   readonly clientId: ClientConnection["clientId"];
   readonly connectionId: ClientConnection["connectionId"];
@@ -107,9 +106,9 @@ interface HostAssignment {
 interface PreviewAutomationRequestErrorContext {
   readonly operation: PreviewAutomationOperation;
   readonly environmentId: McpInvocationContext.McpInvocationScope["environmentId"];
-  readonly threadId: ThreadId;
+  readonly threadId: McpInvocationContext.McpThreadCaller["threadId"];
   readonly providerSessionId: string;
-  readonly providerInstanceId: ProviderInstanceId;
+  readonly providerInstanceId: McpInvocationContext.McpThreadCaller["providerInstanceId"];
   readonly clientId: string;
   readonly connectionId: ClientConnection["connectionId"];
   readonly requestId: string;
@@ -126,14 +125,6 @@ interface BrokerState {
   readonly requestSequence: number;
   readonly focusSequence: number;
 }
-
-const HOST_TIMEOUT_QUARANTINE_MS = 30_000;
-
-const providerPreviewFallback = {
-  threadId: ThreadId.make("mcp-management-key"),
-  providerSessionId: "mcp-management-key",
-  providerInstanceId: ProviderInstanceId.make("mcp-management-key"),
-} as const;
 
 const removeConnectionFromState = (
   current: BrokerState,
@@ -172,33 +163,12 @@ const selectorDiagnosticsFromInput = (
   return {};
 };
 
-const hostAssignmentKey = (scope: McpInvocationContext.McpInvocationScope): string =>
-  `${scope.environmentId}\u0000${
-    scope.principal?.type === "provider-session"
-      ? scope.principal.providerSessionId
-      : scope.principal?.type === "management-key"
-        ? `management-key:${scope.principal.keyId}`
-        : (scope.providerSessionId ?? "legacy")
-  }`;
-
-const providerPreviewContext = (scope: McpInvocationContext.McpInvocationScope) =>
-  scope.principal?.type === "provider-session"
-    ? {
-        threadId: scope.principal.threadId,
-        providerSessionId: scope.principal.providerSessionId,
-        providerInstanceId: scope.principal.providerInstanceId,
-      }
-    : scope.threadId !== undefined &&
-        scope.providerSessionId !== undefined &&
-        scope.providerInstanceId !== undefined
-      ? {
-          threadId: scope.threadId,
-          providerSessionId: scope.providerSessionId,
-          providerInstanceId: scope.providerInstanceId,
-        }
-      : providerPreviewFallback;
+/** Codex/OpenCode share sessions across threads; include thread id to isolate tabs and ownership. */
+const hostAssignmentKey = (scope: McpInvocationContext.McpThreadInvocationScope): string =>
+  `${scope.environmentId}\u0000${scope.thread.providerSessionId}\u0000${scope.thread.threadId}`;
 
 const isPreviewTabId = Schema.is(PreviewTabId);
+const decodeControlReason = Schema.decodeUnknownOption(PreviewAutomationControlReason);
 
 const readResultTabId = (result: unknown): PreviewTabId | null | undefined => {
   if (typeof result !== "object" || result === null || !("tabId" in result)) return undefined;
@@ -227,6 +197,32 @@ function remoteDetailKind(detail: unknown): RemoteDetailKind {
       return "object";
   }
 }
+
+const readRemoteTimeoutMs = (detail: unknown): number | undefined => {
+  if (typeof detail !== "object" || detail === null || !("timeoutMs" in detail)) return undefined;
+  const timeoutMs = detail.timeoutMs;
+  return typeof timeoutMs === "number" && Number.isInteger(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : undefined;
+};
+
+const readRemoteReason = (detail: unknown): string | undefined =>
+  typeof detail === "object" &&
+  detail !== null &&
+  "reason" in detail &&
+  typeof detail.reason === "string"
+    ? detail.reason
+    : undefined;
+
+const MAX_REASON_CHARS = 500;
+
+const truncateReason = (reason: string): string => {
+  const last = reason.charCodeAt(MAX_REASON_CHARS - 1);
+  const next = reason.charCodeAt(MAX_REASON_CHARS);
+  const splitsPair = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return reason.slice(0, splitsPair ? MAX_REASON_CHARS - 1 : MAX_REASON_CHARS);
+};
+const decodeTimeoutDetail = Schema.decodeUnknownOption(PreviewAutomationTimeoutDetail);
 
 const classifyResponseError = (
   context: PreviewAutomationRequestErrorContext,
@@ -274,20 +270,40 @@ const classifyResponseError = (
         ...context,
         ...remoteDiagnostics,
       });
-    case "PreviewAutomationTimeoutError":
+    case "PreviewAutomationTimeoutError": {
+      const remoteTimeoutMs = readRemoteTimeoutMs(error.detail);
+      const detail = decodeTimeoutDetail(error.detail);
+      const remoteReason = readRemoteReason(error.detail);
       return new PreviewAutomationTimeoutError({
         ...context,
         ...remoteDiagnostics,
+        ...(context.clientId === SERVER_BROWSER_AUTOMATION_CLIENT_ID && remoteReason !== undefined
+          ? { reason: truncateReason(remoteReason) }
+          : {}),
+        ...(remoteTimeoutMs === undefined
+          ? {}
+          : { timeoutMs: Math.min(context.timeoutMs, remoteTimeoutMs) }),
+        ...(Option.isSome(detail) ? { pendingStages: detail.value.pendingStages } : {}),
       });
-    case "PreviewAutomationControlInterruptedError":
+    }
+    case "PreviewAutomationControlInterruptedError": {
+      const reason = decodeControlReason(error.detail);
       return new PreviewAutomationControlInterruptedError({
         ...context,
         ...remoteDiagnostics,
+        ...(Option.isSome(reason) ? { reason: reason.value } : {}),
       });
+    }
     case "PreviewAutomationInvalidSelectorError": {
+      const staleRef =
+        typeof error.detail === "object" &&
+        error.detail !== null &&
+        "staleRef" in error.detail &&
+        error.detail.staleRef === true;
       return new PreviewAutomationInvalidSelectorError({
         ...context,
         ...remoteDiagnostics,
+        ...(staleRef ? { staleRef } : {}),
       });
     }
     case "PreviewAutomationTargetNotEditableError": {
@@ -346,12 +362,15 @@ const classifyResponseError = (
       return new PreviewAutomationExecutionError({
         ...context,
         ...remoteDiagnostics,
+        ...(context.clientId === SERVER_BROWSER_AUTOMATION_CLIENT_ID
+          ? { reason: truncateReason(error.message) }
+          : {}),
       });
   }
 };
 
 export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
-  const crypto = yield* Crypto.Crypto;
+  const random = yield* SecureRandom.SecureRandom;
   const state = yield* SynchronizedRef.make<BrokerState>({
     clients: new Map(),
     assignments: new Map(),
@@ -364,41 +383,51 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     queue: ClientConnection["queue"],
     disconnected: ReadonlyArray<PendingRequest>,
   ) {
+    yield* Queue.shutdown(queue);
     yield* Effect.forEach(
       disconnected,
       ({ deferred, context }) =>
         Deferred.fail(deferred, new PreviewAutomationClientDisconnectedError(context)),
       { discard: true },
     );
-    yield* Queue.shutdown(queue);
   });
 
   const disconnect = Effect.fn("PreviewAutomationBroker.disconnect")(function* (
     clientId: string,
     queue: ClientConnection["queue"],
   ) {
-    const disconnected = yield* SynchronizedRef.modify(state, (current) => {
+    yield* SynchronizedRef.modifyEffect(state, (current) => {
+      if (current.clients.get(clientId)?.queue !== queue) {
+        return Effect.succeed([undefined, current] as const);
+      }
       const removed = removeConnectionFromState(current, clientId, queue);
-      return [removed.disconnected, removed.state] as const;
+      return closeConnection(queue, removed.disconnected).pipe(
+        Effect.as([undefined, removed.state] as const),
+      );
     });
-    yield* closeConnection(queue, disconnected);
   });
 
   const acquireConnection = Effect.fn("PreviewAutomationBroker.acquireConnection")(function* (
     host: PreviewAutomationHost,
+    options: PreviewAutomationConnectOptions | undefined,
   ) {
     const clientId = host.clientId;
     const queue = yield* Queue.unbounded<PreviewAutomationStreamEvent, Cause.Done>();
-    const connectionId = yield* crypto.randomUUIDv4.pipe(Effect.orDie);
-    yield* Queue.offer(queue, { type: "connected", connectionId });
+    const connectionId = yield* random.uuidV4();
+    yield* Queue.offer(queue, {
+      type: "connected",
+      connectionId,
+      supportsRequestAcknowledgement: true,
+    });
     const connection: ClientConnection = {
       clientId,
       connectionId,
       environmentId: host.environmentId,
       supportedOperations: new Set(host.supportedOperations ?? PREVIEW_AUTOMATION_V1_OPERATIONS),
       focused: false,
+      preferred: options?.preferred ?? false,
+      liveTabs: [],
       focusOrder: 0,
-      unhealthyUntil: 0,
       queue,
     };
     const registration = yield* SynchronizedRef.modify(state, (current) => {
@@ -427,10 +456,10 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
 
   const connect: PreviewAutomationBroker["Service"]["connect"] = Effect.fn(
     "PreviewAutomationBroker.connect",
-  )((host) =>
+  )((host, options) =>
     Effect.succeed(
       Stream.unwrap(
-        Effect.acquireRelease(acquireConnection(host), (connection) =>
+        Effect.acquireRelease(acquireConnection(host, options), (connection) =>
           disconnect(connection.clientId, connection.queue),
         ).pipe(Effect.map((connection) => Stream.fromQueue(connection.queue))),
       ),
@@ -454,64 +483,29 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       clients.set(host.clientId, {
         ...currentHost,
         focused: host.focused,
-        unhealthyUntil: 0,
+        liveTabs: host.liveTabs ?? currentHost.liveTabs,
         focusOrder: host.focused ? focusSequence : currentHost.focusOrder,
       });
       return { ...current, clients, focusSequence };
     });
   });
 
-  const quarantineTimedOutConnection = Effect.fn(
-    "PreviewAutomationBroker.quarantineTimedOutConnection",
-  )(function* (connection: ClientConnection) {
-    const now = yield* Clock.currentTimeMillis;
-    yield* SynchronizedRef.update(state, (current) => {
-      const active = current.clients.get(connection.clientId);
-      if (active?.connectionId !== connection.connectionId || active.queue !== connection.queue) {
-        return current;
-      }
-      const clients = new Map(current.clients);
-      clients.set(connection.clientId, {
-        ...active,
-        focused: false,
-        unhealthyUntil: now + HOST_TIMEOUT_QUARANTINE_MS,
-      });
-      const assignments = new Map(
-        Array.from(current.assignments).filter(
-          ([, assignment]) => assignment.queue !== active.queue,
-        ),
-      );
-      return { ...current, clients, assignments };
-    });
-  });
-
   const respond: PreviewAutomationBroker["Service"]["respond"] = Effect.fn(
     "PreviewAutomationBroker.respond",
   )(function* (response) {
+    if (response.phase === "started") return;
     const pending = yield* SynchronizedRef.modify(state, (current) => {
-      const responseClient = current.clients.get(response.clientId);
-      const responseIsFromActiveConnection = responseClient?.connectionId === response.connectionId;
-      const clients =
-        responseIsFromActiveConnection && responseClient.unhealthyUntil !== 0
-          ? new Map(current.clients).set(response.clientId, {
-              ...responseClient,
-              unhealthyUntil: 0,
-            })
-          : current.clients;
       const entry = current.pending.get(response.requestId);
       if (
         !entry ||
         entry.context.clientId !== response.clientId ||
         entry.context.connectionId !== response.connectionId
       ) {
-        return [
-          undefined,
-          clients === current.clients ? current : { ...current, clients },
-        ] as const;
+        return [undefined, current] as const;
       }
       const next = new Map(current.pending);
       next.delete(response.requestId);
-      return [entry, { ...current, clients, pending: next }] as const;
+      return [entry, { ...current, pending: next }] as const;
     });
     if (!pending) return;
     if (response.ok) {
@@ -529,34 +523,29 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
   const invoke = Effect.fn("PreviewAutomationBroker.invoke")(function* <A = unknown>(
     input: Parameters<PreviewAutomationBroker["Service"]["invoke"]>[0],
   ): Effect.fn.Return<A, PreviewAutomationError> {
-    const timeoutMs = input.timeoutMs ?? 15_000;
     const deferred = yield* Deferred.make<unknown, PreviewAutomationError>();
-    const now = yield* Clock.currentTimeMillis;
     const route = yield* SynchronizedRef.modify(state, (current) => {
       const assignments = new Map(
         Array.from(current.assignments).filter(([, assignment]) => {
           const connection = current.clients.get(assignment.clientId);
           return (
             connection?.connectionId === assignment.connectionId &&
-            connection.queue === assignment.queue &&
-            connection.unhealthyUntil <= now
+            connection.queue === assignment.queue
           );
         }),
       );
       const assignmentKey = hostAssignmentKey(input.scope);
-      const provider = providerPreviewContext(input.scope);
-      if (!provider) {
-        return [undefined, { ...current, assignments }] as const;
-      }
       const assigned = assignments.get(assignmentKey);
       const assignedConnection = assigned ? current.clients.get(assigned.clientId) : undefined;
       const hasLiveAssignment = assignedConnection?.environmentId === input.scope.environmentId;
-      // Keep one provider session on one physical desktop runtime so a
-      // multi-step browser interaction cannot jump between independent
-      // Electron cookie/DOM state. A live assignment that predates an
-      // operation is not silently moved to a newer client: the caller gets a
-      // capability failure and can deliberately start a fresh provider
-      // session. A dead lease is pruned above and may fail over.
+      // Pin interactions to one desktop runtime so cookie/DOM state cannot jump between hosts.
+      const ownsTargetTab = (host: ClientConnection, visibleOnly = false) =>
+        host.liveTabs.some(
+          (tab) =>
+            tab.threadId === input.scope.thread.threadId &&
+            (!visibleOnly || tab.visible === true) &&
+            (input.tabId === undefined || tab.tabId === input.tabId),
+        );
       const connection =
         hasLiveAssignment && supportsOperation(assignedConnection, input.operation)
           ? assignedConnection
@@ -566,12 +555,15 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
                 .filter(
                   (host) =>
                     host.environmentId === input.scope.environmentId &&
-                    host.unhealthyUntil <= now &&
                     supportsOperation(host, input.operation),
                 )
                 .sort(
                   (left, right) =>
-                    right.supportedOperations.size - left.supportedOperations.size ||
+                    Number(input.tabId !== undefined && ownsTargetTab(right)) -
+                      Number(input.tabId !== undefined && ownsTargetTab(left)) ||
+                    Number(right.preferred) - Number(left.preferred) ||
+                    Number(ownsTargetTab(right, true)) - Number(ownsTargetTab(left, true)) ||
+                    Number(ownsTargetTab(right)) - Number(ownsTargetTab(left)) ||
                     Number(right.focused) - Number(left.focused) ||
                     right.focusOrder - left.focusOrder,
                 )[0];
@@ -579,6 +571,9 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         if (!hasLiveAssignment) assignments.delete(assignmentKey);
         return [undefined, { ...current, assignments }] as const;
       }
+      // First open may install Chromium for ten minutes; keep it alive without replaying effects.
+      const timeoutMs =
+        input.timeoutMs ?? (input.operation === "open" && connection.preferred ? 660_000 : 15_000);
       const canReuseAssignedTab =
         assigned !== undefined &&
         assigned.connectionId === connection.connectionId &&
@@ -600,7 +595,9 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       const context: PreviewAutomationRequestErrorContext = {
         operation: input.operation,
         environmentId: input.scope.environmentId,
-        ...provider,
+        threadId: input.scope.thread.threadId,
+        providerSessionId: input.scope.thread.providerSessionId,
+        providerInstanceId: input.scope.thread.providerInstanceId,
         clientId: connection.clientId,
         connectionId: connection.connectionId,
         requestId,
@@ -616,23 +613,16 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
       ] as const;
     });
     if (!route) {
-      const provider = providerPreviewContext(input.scope);
-      if (!provider) {
-        return yield* new PreviewAutomationUnavailableError({
-          capability: "preview",
-          environmentId: input.scope.environmentId,
-          // This branch is defensive: normal preview MCP handlers reject
-          // management principals before entering the broker.
-          ...providerPreviewFallback,
-        });
-      }
       return yield* new PreviewAutomationNoAvailableHostError({
         operation: input.operation,
         environmentId: input.scope.environmentId,
-        ...provider,
+        threadId: input.scope.thread.threadId,
+        providerSessionId: input.scope.thread.providerSessionId,
+        providerInstanceId: input.scope.thread.providerInstanceId,
       });
     }
     const { connection, requestId, requestContext, requestSequence } = route;
+    const { timeoutMs } = requestContext;
     input.onTargetTab?.(requestContext.tabId);
     const removePending = SynchronizedRef.update(state, (next) => {
       if (!next.pending.has(requestId)) return next;
@@ -642,7 +632,7 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
     });
     const awaitResponse = Effect.fn("PreviewAutomationBroker.awaitResponse")(function* () {
       const offered = yield* SynchronizedRef.modifyEffect(state, (current) => {
-        // Serialize the live-generation check and queue offer with queue closure.
+        // Serialize generation checks and offers with queue closure; routes can outlive eviction.
         if (
           current.clients.get(connection.clientId)?.queue !== connection.queue ||
           !current.pending.has(requestId)
@@ -652,11 +642,13 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         return Queue.offer(connection.queue, {
           type: "request",
           connectionId: connection.connectionId,
+          supportsRequestAcknowledgement: true,
           request: {
             requestId,
-            threadId: providerPreviewContext(input.scope)!.threadId,
+            threadId: input.scope.thread.threadId,
             tabId: requestContext.tabId,
             tabIdExplicit: input.tabId !== undefined,
+            agentSessionId: hostAssignmentKey(input.scope),
             operation: input.operation,
             input: input.input,
             timeoutMs,
@@ -670,51 +662,65 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
         }
         return yield* new PreviewAutomationRequestQueueClosedError(requestContext);
       }
-      const result = yield* Deferred.await(deferred).pipe(Effect.timeoutOption(timeoutMs));
+      // The browser timer starts on delivery; allow its timeout response before evicting the host.
+      const responseTimeoutMs =
+        input.updateCurrentTab === false ? timeoutMs : timeoutMs + HOST_RESPONSE_GRACE_MS;
+      const result = yield* Deferred.await(deferred).pipe(Effect.timeoutOption(responseTimeoutMs));
       return yield* Option.match(result, {
-        // A connected host that misses the response contract is not safe to
-        // keep routing through. In particular, renderer reloads can leave an
-        // old focused request stream looking live until its transport notices
-        // the disconnect. Quarantine it and release its assignments so the
-        // next request can select a healthy replacement. Keep the stream open:
-        // a late response or focus report proves recovery without requiring a
-        // full environment reconnect.
-        onNone: () =>
-          quarantineTimedOutConnection(connection).pipe(
-            Effect.andThen(Effect.fail(new PreviewAutomationTimeoutError(requestContext))),
-          ),
+        onNone: () => Effect.fail(new PreviewAutomationTimeoutError(requestContext)),
         onSome: (value) => Effect.succeed(value as A),
       });
     });
-    const result = yield* awaitResponse().pipe(Effect.ensuring(removePending));
-    if (input.updateCurrentTab === false) return result;
-    const responseTabId = readResultTabId(result);
-    const resultTabId = responseTabId === undefined ? input.tabId : responseTabId;
-    if (resultTabId === undefined) return result;
     const assignmentKey = hostAssignmentKey(input.scope);
-    yield* SynchronizedRef.update(state, (current) => {
-      const assignment = current.assignments.get(assignmentKey);
-      if (
-        !assignment ||
-        assignment.connectionId !== connection.connectionId ||
-        assignment.queue !== connection.queue ||
-        (assignment.tabSequence ?? -1) > requestSequence
-      ) {
-        return current;
-      }
-      const assignments = new Map(current.assignments);
-      if (resultTabId === null) {
+    const rememberCurrentTab = (tabId: PreviewTabId | null, replacing?: PreviewTabId) =>
+      SynchronizedRef.update(state, (current) => {
+        const assignment = current.assignments.get(assignmentKey);
+        if (
+          !assignment ||
+          assignment.connectionId !== connection.connectionId ||
+          assignment.queue !== connection.queue ||
+          (assignment.tabSequence ?? -1) > requestSequence ||
+          (replacing !== undefined && assignment.tabId !== replacing)
+        ) {
+          return current;
+        }
         const { tabId: _tabId, ...withoutTabId } = assignment;
-        assignments.set(assignmentKey, { ...withoutTabId, tabSequence: requestSequence });
-      } else {
+        const assignments = new Map(current.assignments);
         assignments.set(assignmentKey, {
-          ...assignment,
-          ...(resultTabId === undefined ? {} : { tabId: resultTabId }),
+          ...withoutTabId,
+          ...(tabId === null ? {} : { tabId }),
           tabSequence: requestSequence,
         });
-      }
-      return { ...current, assignments };
-    });
+        return { ...current, assignments };
+      });
+    const result = yield* awaitResponse().pipe(
+      Effect.ensuring(removePending),
+      Effect.catchTags({
+        PreviewAutomationTabNotFoundError: (error) => {
+          if (input.tabId !== undefined || error.tabId === undefined) return Effect.fail(error);
+          // The tab came from the assignment, so neither name it nor keep targeting it.
+          const { tabId: _tabId, ...fields } = error;
+          const implicitError = new PreviewAutomationTabNotFoundError({
+            ...fields,
+            cause: error.cause,
+          });
+          return input.updateCurrentTab === false
+            ? Effect.fail(implicitError)
+            : rememberCurrentTab(null, error.tabId).pipe(
+                Effect.andThen(Effect.fail(implicitError)),
+              );
+        },
+      }),
+    );
+    if (input.updateCurrentTab === false) return result;
+    if (input.operation === "close") {
+      // A closed tab never becomes current; closing the current one leaves none.
+      if (requestContext.tabId !== undefined) yield* rememberCurrentTab(null, requestContext.tabId);
+      return result;
+    }
+    const responseTabId = readResultTabId(result);
+    const resultTabId = responseTabId === undefined ? input.tabId : responseTabId;
+    if (resultTabId !== undefined) yield* rememberCurrentTab(resultTabId);
     return result;
   });
 

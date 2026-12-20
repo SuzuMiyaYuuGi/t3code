@@ -1,65 +1,33 @@
 name: Fork macOS Release
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       version:
-        description: "Release version, for example 0.0.38 or v0.0.38"
         required: true
         type: string
-
-concurrency:
-  group: fork-macos-release-${{ inputs.version }}
-  cancel-in-progress: false
+      fleet:
+        required: false
+        default: false
+        type: boolean
+      bundle-artifact:
+        required: false
+        default: ""
+        type: string
+      # Fork E2E Artifacts builds with no update feed, so installed apps never update to a test build.
+      test-build:
+        required: false
+        default: false
+        type: boolean
 
 permissions:
+  actions: read
   contents: read
-  id-token: none
 
 jobs:
-  preflight:
-    name: Resolve release version
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    outputs:
-      version: ${{ steps.release.outputs.version }}
-      tag: ${{ steps.release.outputs.tag }}
-      release_name: ${{ steps.release.outputs.release_name }}
-      is_prerelease: ${{ steps.release.outputs.is_prerelease }}
-      make_latest: ${{ steps.release.outputs.make_latest }}
-      ref: ${{ github.sha }}
-    steps:
-      - name: Validate version
-        id: release
-        shell: bash
-        env:
-          RELEASE_VERSION_INPUT: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-
-          version="${RELEASE_VERSION_INPUT#v}"
-          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release version: $RELEASE_VERSION_INPUT" >&2
-            exit 1
-          fi
-
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "release_name=T3 Code v$version" >> "$GITHUB_OUTPUT"
-          if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
-            echo "make_latest=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
-          fi
-
   build_macos:
     name: Build macOS ${{ matrix.arch }}
-    needs: [preflight]
-    # Both arches build on the Apple Silicon runner; electron-builder and the
-    # Rust toolchain cross-target x64 the same way upstream's release does.
-    runs-on: macos-15
+    runs-on: ${{ inputs.fleet && fromJSON('["self-hosted","macOS","ARM64"]') || 'macos-26' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -67,24 +35,52 @@ jobs:
         include:
           - arch: arm64
             rust_target: aarch64-apple-darwin
+            cli_archive: true
+          # Both architectures share the runner above; x64 runs under Rosetta (see its install step).
           - arch: x64
             rust_target: x86_64-apple-darwin
+            cli_archive: false
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
-          ref: ${{ needs.preflight.outputs.ref }}
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
 
       - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
         with:
           node-version-file: package.json
-          cache: true
+          cache: false
           run-install: false
+
+      - name: Resolve package cache path
+        if: inputs.fleet != true
+        id: package_cache_path
+        shell: bash
+        run: echo "path=$(vp pm cache dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore packages
+        # The fleet runners keep their package store between jobs. Restoring the multi-GB
+        # GitHub archive takes longer than installing from that local store.
+        if: inputs.fleet != true
+        id: packages_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.package_cache_path.outputs.path }}
+          key: fork-macos-release-packages-v1-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            fork-macos-release-packages-v1-${{ runner.arch }}-
+            vite-plus-macOS-arm64-pnpm-
+
+      - name: Save packages
+        if: inputs.fleet != true && github.ref == 'refs/heads/main' && steps.packages_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.package_cache_path.outputs.path }}
+          key: fork-macos-release-packages-v1-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
 
       - name: Install desktop dependencies
         run: vp install --filter=@t3tools/desktop... --filter=t3... --filter=@t3tools/scripts...
@@ -103,22 +99,161 @@ jobs:
           targets: ${{ matrix.rust_target }}
 
       - name: Align package versions to release version
-        run: node scripts/update-release-package-versions.ts "${{ needs.preflight.outputs.version }}"
+        run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
 
-      # No --signed: the build script disables CSC auto-discovery and scrubs
-      # Apple signing variables, so the DMG is unsigned and not notarized.
-      - name: Build unsigned desktop artifact
+      - name: Configure public T3 Connect identifiers
+        run: cp .env.example .env
+
+      - name: Wait for shared bundle artifact
+        if: inputs.bundle-artifact != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.bundle-artifact }}
+        run: |
+          set -euo pipefail
+          for attempt in {1..120}; do
+            response="$(curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts")"
+            artifact_id="$(node -e 'const data=JSON.parse(process.argv[1]); const name=process.argv[2]; const a=data.artifacts.find((item) => item.name === name && !item.expired); if (a) process.stdout.write(String(a.id));' "$response" "$ARTIFACT")"
+            if [[ -n "$artifact_id" ]]; then
+              echo "artifact_id=$artifact_id" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "Timed out waiting for $ARTIFACT" >&2
+          exit 1
+
+      - name: Download shared desktop bundles
+        if: inputs.bundle-artifact != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT: ${{ inputs.bundle-artifact }}
+        run: |
+          set -euo pipefail
+          curl -fsSL \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" \
+            -o "$RUNNER_TEMP/$ARTIFACT.zip"
+          unzip -q "$RUNNER_TEMP/$ARTIFACT.zip" -d .
+
+      - name: Unpack shared desktop bundles
+        if: inputs.bundle-artifact != ''
+        run: tar -xzf desktop-bundles.tar.gz
+
+      - name: Build web client for the CLI archive
+        if: matrix.cli_archive && inputs.bundle-artifact == ''
+        run: vp run --filter=@t3tools/web build
+
+      - name: Build CLI single-executable
+        if: matrix.cli_archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${{ inputs.bundle-artifact }}" ]]; then
+            node apps/server/scripts/cli.ts build
+          fi
+          node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Build and smoke-test CLI archive
+        if: matrix.cli_archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          monitor="native/resource-monitor/target/${{ matrix.rust_target }}/release/t3-resource-monitor"
+          [[ -f "$monitor" ]] || cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust_target }}"
+          resource_monitor_dir="$RUNNER_TEMP/cli-resource-monitor"
+          mkdir -p "$resource_monitor_dir"
+          cp "$monitor" "$resource_monitor_dir/"
+          node scripts/build-cli-archive.ts \
+            --platform mac \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ inputs.version }}" \
+            --resource-monitor-dir "$resource_monitor_dir" \
+            --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
+
+      - name: Upload CLI archive
+        if: matrix.cli_archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: cli-mac-${{ matrix.arch }}
+          path: release-cli/*
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Ensure Rosetta for macOS x64 bytecode generation
+        if: matrix.arch == 'x64'
+        shell: bash
+        run: |
+          if [[ "$(uname -m)" == "arm64" ]] && ! /usr/bin/arch -x86_64 /usr/bin/true; then
+            sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
+          fi
+
+      - name: Trust macOS signing certificate
+        if: runner.environment != 'self-hosted'
         shell: bash
         env:
-          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ steps.resource_monitor_cache.outputs.cache-hit == 'true' }}
-          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
+          MACOS_CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          MACOS_CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
         run: |
-          vp run dist:desktop:artifact \
+          set -euo pipefail
+          if [[ -z "$MACOS_CSC_LINK" ]]; then
+            echo "::error::MACOS_CSC_LINK is required for macOS signing."
+            exit 1
+          fi
+          cert_dir="$(mktemp -d "$RUNNER_TEMP/macos-cert.XXXXXX")"
+          trap 'rm -rf "$cert_dir"' EXIT
+          printf '%s' "$MACOS_CSC_LINK" | base64 --decode > "$cert_dir/cert.p12"
+          if ! openssl pkcs12 -in "$cert_dir/cert.p12" -nokeys -passin env:MACOS_CSC_KEY_PASSWORD > "$cert_dir/chain.pem"; then
+            openssl pkcs12 -legacy -in "$cert_dir/cert.p12" -nokeys -passin env:MACOS_CSC_KEY_PASSWORD > "$cert_dir/chain.pem"
+          fi
+          openssl x509 -in "$cert_dir/chain.pem" -out "$cert_dir/cert.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+            -k /Library/Keychains/System.keychain "$cert_dir/cert.pem"
+
+      # Self-signed builds support Squirrel updates but are not notarized.
+      - name: Build self-signed desktop artifact
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: ${{ steps.resource_monitor_cache.outputs.cache-hit == 'true' || matrix.cli_archive }}
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ !inputs.test-build && github.repository || '' }}
+        run: |
+          # The build falls back to GITHUB_REPOSITORY for its update feed; only the variable above may set one.
+          unset GITHUB_REPOSITORY
+          build_args=(dist:desktop:artifact \
             --platform mac \
             --target dmg \
             --arch "${{ matrix.arch }}" \
-            --build-version "${{ needs.preflight.outputs.version }}" \
-            --verbose
+            --build-version "${{ inputs.version }}" \
+            --self-signed)
+          [[ -z "${{ inputs.bundle-artifact }}" ]] || build_args+=(--skip-build)
+          vp run "${build_args[@]}" --verbose
+
+      - name: Verify application signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          verify_dir="$(mktemp -d "$RUNNER_TEMP/macos-verify.XXXXXX")"
+          trap 'rm -rf "$verify_dir"' EXIT
+          shopt -s nullglob
+          archives=(release/*.zip)
+          [[ ${#archives[@]} -eq 1 ]] || { echo "::error::Expected one macOS ZIP"; exit 1; }
+          ditto -x -k "${archives[0]}" "$verify_dir"
+          apps=("$verify_dir"/*.app)
+          [[ ${#apps[@]} -eq 1 ]] || { echo "::error::Expected one application in ZIP"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "${apps[0]}"
+          requirement="$(codesign -d -r- "${apps[0]}" 2>&1)"
+          printf '%s\n' "$requirement"
+          if ! grep -Eq 'certificate (leaf|root) = H"' <<< "$requirement"; then
+            echo "::error::Application lacks a certificate-based designated requirement."
+            exit 1
+          fi
 
       - name: Collect release assets
         shell: bash
@@ -127,9 +262,10 @@ jobs:
           mkdir -p release-publish
 
           shopt -s nullglob
-          for pattern in "release/*.dmg" "release/*.zip" "release/*.blockmap" "release/*.yml"; do
+          for pattern in "release/*.dmg" "release/*.zip" "release/*.blockmap" "release/latest-mac.yml" "release/nightly-mac.yml"; do
+            # Literal manifest names survive nullglob, so skip the channel this build did not emit.
             for file in $pattern; do
-              cp "$file" release-publish/
+              if [[ -e "$file" ]]; then cp "$file" release-publish/; fi
             done
           done
 
@@ -147,73 +283,3 @@ jobs:
           name: desktop-mac-${{ matrix.arch }}
           path: release-publish/*
           if-no-files-found: error
-
-  release:
-    name: Publish GitHub Release
-    needs: [preflight, build_macos]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      id-token: none
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.preflight.outputs.ref }}
-          sparse-checkout: |
-            /*
-            !/.repos/
-          sparse-checkout-cone-mode: false
-
-      - name: Setup Vite+
-        uses: voidzero-dev/setup-vp@v1
-        with:
-          node-version-file: package.json
-          cache: true
-          run-install: |
-            args:
-              - --filter=@t3tools/scripts...
-
-      - name: Download macOS release assets
-        uses: actions/download-artifact@v8
-        with:
-          pattern: desktop-mac-*
-          merge-multiple: true
-          path: release-assets
-
-      - name: Merge macOS updater manifests
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          for x64_manifest in release-assets/*-mac-x64.yml; do
-            arm64_manifest="${x64_manifest%-x64.yml}.yml"
-            if [[ -f "$arm64_manifest" ]]; then
-              node scripts/merge-update-manifests.ts --platform mac "$arm64_manifest" "$x64_manifest"
-              rm -f "$x64_manifest"
-            fi
-          done
-
-      - name: Publish release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.preflight.outputs.tag }}
-          target_commitish: ${{ needs.preflight.outputs.ref }}
-          name: ${{ needs.preflight.outputs.release_name }}
-          body: |
-            macOS (Apple Silicon and Intel) build from the Type-Delta fork.
-
-            The app is not code-signed or notarized. macOS will block it on first launch; either right-click the app and choose Open, or run `xattr -dr com.apple.quarantine "/Applications/T3 Code.app"`. In-app auto-update requires a signed app and is unavailable on this build.
-
-            This workflow does not publish a matching `t3` package. The bundled local server works, but remote server self-update to this version is unavailable.
-          generate_release_notes: true
-          prerelease: ${{ needs.preflight.outputs.is_prerelease }}
-          make_latest: ${{ needs.preflight.outputs.make_latest }}
-          files: |
-            release-assets/*.dmg
-            release-assets/*.zip
-            release-assets/*.blockmap
-            release-assets/*.yml
-          fail_on_unmatched_files: true
-          token: ${{ github.token }}

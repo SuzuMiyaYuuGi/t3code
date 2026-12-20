@@ -2,7 +2,7 @@ import { ApiGatewaySettings } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
-import { codexLaunchArgv } from "../Layers/codexLaunchArgs.ts";
+import { codexLaunchArgv } from "../codexLaunchArgs.ts";
 import { syncCodexGatewayLaunchArgs, withCodexGatewayInventoryAuthority } from "./CodexDriver.ts";
 
 const decodeGatewaySettings = Schema.decodeSync(ApiGatewaySettings);
@@ -101,5 +101,53 @@ describe("Codex gateway launch arguments", () => {
     });
 
     expect(environment["T3CODE_CODEX_LAUNCH_ARGS"]).not.toContain("model_catalog_json");
+  });
+
+  it("does not pass the generated catalog file when Codex owns discovery", () => {
+    const apiGateway = decodeGatewaySettings({
+      enabled: true,
+      baseUrl: "https://gateway.example/v1",
+      catalogFormat: "codex",
+      authMode: "bearer",
+      useCodexCatalog: true,
+    });
+    const environment: NodeJS.ProcessEnv = {};
+
+    syncCodexGatewayLaunchArgs({
+      environment,
+      baseLaunchArgs: "",
+      apiGateway,
+      catalog: {
+        source: "network",
+        models: [{ slug: "gateway-model", name: "Gateway model" }],
+        codexCatalogPath: "/tmp/generated-codex-models.json",
+      },
+    });
+
+    expect(environment["T3CODE_CODEX_LAUNCH_ARGS"]).not.toContain("model_catalog_json");
+    expect(environment["T3CODE_CODEX_LAUNCH_ARGS"]).toContain("model_catalog_url");
+  });
+
+  it("removes the generated image capability header when the option is turned off", () => {
+    const apiGateway = decodeGatewaySettings({
+      enabled: true,
+      baseUrl: "https://gateway.example/v1",
+      codexImageGeneration: true,
+    });
+    const environment: NodeJS.ProcessEnv = {};
+    const input = {
+      environment,
+      baseLaunchArgs: "--strict-config",
+      apiGateway,
+      catalog: { source: "none", models: [] } as const,
+    };
+    syncCodexGatewayLaunchArgs(input);
+    expect(environment["T3CODE_CODEX_LAUNCH_ARGS"]).toContain("x-openai-actor-authorization");
+    syncCodexGatewayLaunchArgs({
+      ...input,
+      apiGateway: { ...apiGateway, codexImageGeneration: false },
+    });
+    expect(environment["T3CODE_CODEX_LAUNCH_ARGS"]).not.toContain("x-openai-actor-authorization");
+    expect(environment["T3CODE_CODEX_LAUNCH_ARGS"]).toContain("--strict-config");
   });
 });

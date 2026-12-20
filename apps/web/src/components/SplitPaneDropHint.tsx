@@ -1,3 +1,4 @@
+import { T } from "gt-react";
 import type { CSSProperties } from "react";
 
 import { cn } from "~/lib/utils";
@@ -12,6 +13,9 @@ export function SplitPaneDropHint(props: {
   const { className, position, style } = props;
   const isBelow = position === "below";
   const isLeft = position === "before";
+  const isAbove = position === "above";
+  const isBelow = position === "below";
+  const isVertical = isAbove || isBelow;
 
   return (
     <div

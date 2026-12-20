@@ -1,7 +1,17 @@
-import type { EnvironmentId, UsageSummaryInput } from "@t3tools/contracts";
+import {
+  UsageProviderKind,
+  type EnvironmentId,
+  type UsageModelFilter,
+  type UsageSummary,
+  type UsageSummaryInput,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Schema from "effect/Schema";
-import type { AtomRegistry } from "effect/unstable/reactivity";
+import type { AtomRegistry } from "effect/reactivity";
+import { mSource, msg } from "gt-i18n";
+import type { M } from "gt-i18n";
 
+import { errorDisplayMessage } from "../errors/translatable.ts";
 import { EnvironmentRpcUnavailableError } from "../rpc/client.ts";
 import type { createEnvironmentPresentationAtoms } from "./presentation.ts";
 import { executeAtomQuery, runAtomCommand, squashAtomCommandFailure } from "./runtime.ts";
@@ -9,8 +19,72 @@ import type { createServerEnvironmentAtoms } from "./server.ts";
 
 const isEnvironmentRpcUnavailable = Schema.is(EnvironmentRpcUnavailableError);
 
+/** The Usage tab asks each environment with that environment's configured model filter. */
+export function usageSummaryInput(
+  input: UsageSummaryInput,
+  modelFilter: UsageModelFilter | undefined,
+): UsageSummaryInput {
+  return modelFilter === undefined ? input : { ...input, modelFilter };
+}
+
+export function withoutUsageProviders<E extends { readonly summary: UsageSummary | null }>(
+  environments: readonly E[],
+  hiddenProviders: ReadonlySet<UsageProviderKind>,
+): readonly E[] {
+  if (hiddenProviders.size === 0) return environments;
+  return environments.map((environment) =>
+    environment.summary === null
+      ? environment
+      : {
+          ...environment,
+          summary: {
+            ...environment.summary,
+            buckets: environment.summary.buckets.filter(
+              (bucket) => !hiddenProviders.has(bucket.provider),
+            ),
+            sources: environment.summary.sources.filter(
+              (source) => !hiddenProviders.has(source.fingerprint.provider),
+            ),
+          },
+        },
+  );
+}
+
+export function toggleUsageProvider(
+  hidden: ReadonlySet<UsageProviderKind>,
+  provider: UsageProviderKind | null,
+) {
+  if (provider === null) return new Set(hidden.size === 0 ? UsageProviderKind.literals : []);
+  const next = new Set(hidden);
+  if (next.has(provider)) next.delete(provider);
+  else next.add(provider);
+  return next;
+}
+
+/** The server's reason a reset credit could not be used, or a generic line when it gave none. */
+export function resetCreditFailureText(
+  result: { readonly cause: Cause.Cause<unknown> },
+  resolve: M = mSource,
+): string {
+  // Squashing an interrupt-only cause invents Effect's own "All fibers interrupted" text.
+  const failed = Cause.hasFails(result.cause) || Cause.hasDies(result.cause);
+  return (
+    (failed ? errorDisplayMessage(squashAtomCommandFailure(result), resolve) : null) ??
+    resolve(msg("Could not use the reset credit."))
+  );
+}
+
+/** One key per environment selection; JSON keeps an id containing a comma whole. */
+export function environmentIdsKey(environmentIds: Iterable<EnvironmentId>): string {
+  const sorted = [...environmentIds].sort();
+  return sorted.length === 0 ? "" : JSON.stringify(sorted);
+}
+
 const limitsRefreshAfter = new Map<EnvironmentId, number>();
-const limitsRefreshes = new Map<EnvironmentId, Promise<unknown>>();
+const limitsRefreshes = new Map<
+  EnvironmentId,
+  { readonly done: Promise<unknown>; readonly automatic: boolean }
+>();
 
 export async function refreshUsageLimits<A>(
   environmentId: EnvironmentId,
@@ -18,25 +92,27 @@ export async function refreshUsageLimits<A>(
   automatic = false,
 ): Promise<A | undefined> {
   const pending = limitsRefreshes.get(environmentId);
-  if (pending !== undefined) {
-    // Manual refresh waits for the current check; automatic refresh does not repeat it.
-    return automatic ? undefined : ((await pending) as A);
+  if (pending !== undefined && (automatic || !pending.automatic)) {
+    return automatic ? undefined : ((await pending.done) as A);
   }
   const refreshAfter = limitsRefreshAfter.get(environmentId) ?? 0;
-  // @effect-diagnostics-next-line globalDate:off
+  // oxlint-disable-next-line effecttsgo/global-date -- plain async function that throttles automatic refreshes against a wall-clock cooldown
   if (automatic && Date.now() < refreshAfter) return;
-  const current = Promise.resolve()
-    .then(refresh)
-    .finally(() => {
-      limitsRefreshes.delete(environmentId);
-      // @effect-diagnostics-next-line globalDate:off
-      limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
-    });
-  limitsRefreshes.set(environmentId, current);
-  return await current;
+  // A manual refresh asks providers to read again, so it runs after an automatic one, not with it.
+  const entry = {
+    done: (pending?.done.catch(() => undefined) ?? Promise.resolve()).then(refresh),
+    automatic,
+  };
+  limitsRefreshes.set(environmentId, entry);
+  try {
+    return await entry.done;
+  } finally {
+    if (limitsRefreshes.get(environmentId) === entry) limitsRefreshes.delete(environmentId);
+    // oxlint-disable-next-line effecttsgo/global-date -- plain async function that stamps the next allowed automatic refresh
+    limitsRefreshAfter.set(environmentId, Date.now() + 5 * 60_000);
+  }
 }
 
-/** Refresh pricing, then await each selected environment's rescan while it remains connected. */
 export async function refreshUsage({
   registry,
   server,
@@ -47,7 +123,7 @@ export async function refreshUsage({
   registry: AtomRegistry.AtomRegistry;
   server: Pick<
     ReturnType<typeof createServerEnvironmentAtoms>,
-    "usageSummary" | "refreshUsageRates"
+    "usageSummary" | "refreshUsageRates" | "usageModelFilterAtom"
   >;
   presentations: Pick<ReturnType<typeof createEnvironmentPresentationAtoms>, "presentationAtom">;
   environmentIds: readonly EnvironmentId[];
@@ -55,7 +131,10 @@ export async function refreshUsage({
 }): Promise<void> {
   await Promise.all(
     environmentIds.map(async (environmentId) => {
-      const query = server.usageSummary({ environmentId, input });
+      const query = server.usageSummary({
+        environmentId,
+        input: usageSummaryInput(input, registry.get(server.usageModelFilterAtom(environmentId))),
+      });
       const presentation = presentations.presentationAtom(environmentId);
       const controller = new AbortController();
       const abortWhenDisconnected = () => {
@@ -73,7 +152,6 @@ export async function refreshUsage({
         const sessionUnavailable =
           ratesResult._tag === "Failure" &&
           isEnvironmentRpcUnavailable(squashAtomCommandFailure(ratesResult));
-        // Invalidate even on failure so reconnects cannot reuse the old summary.
         registry.refresh(query);
         if (sessionUnavailable || controller.signal.aborted) return;
         await executeAtomQuery(registry, query, {

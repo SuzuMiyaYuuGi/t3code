@@ -1,70 +1,54 @@
 import {
+  CheckpointId,
   CheckpointRef,
-  EnvironmentId,
-  ProjectId,
-  ProviderInstanceId,
-  ThreadId,
-  TurnId,
+  CheckpointScopeId,
+  NodeId,
+  RunId,
+  type OrchestrationV2Checkpoint,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { Thread } from "../types";
+import { makeThreadProjectionFixture } from "../test-fixtures";
 import { selectLoadableTurnDiffSummaries } from "./useTurnDiffSummaries";
 
-function makeThread(): Thread {
+function checkpoint(
+  ordinal: number,
+  status: OrchestrationV2Checkpoint["status"],
+  path: string,
+): OrchestrationV2Checkpoint {
+  const projection = makeThreadProjectionFixture();
   return {
-    id: ThreadId.make("thread-1"),
-    environmentId: EnvironmentId.make("local"),
-    projectId: ProjectId.make("project-1"),
-    title: "Thread",
-    modelSelection: {
-      instanceId: ProviderInstanceId.make("codex"),
-      model: "gpt-5",
-    },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    branch: null,
-    worktreePath: null,
-    latestTurn: null,
-    session: null,
-    messages: [],
-    activities: [],
-    proposedPlans: [],
-    pullRequests: [],
-    checkpoints: [
-      {
-        turnId: TurnId.make("turn-stale"),
-        checkpointTurnCount: 1,
-        checkpointRef: CheckpointRef.make("provider-file-change:stale"),
-        status: "missing",
-        files: [{ path: "unrelated.txt", kind: "modified", additions: 1, deletions: 0 }],
-        assistantMessageId: null,
-        completedAt: "2026-07-22T00:00:00.000Z",
-      },
-      {
-        turnId: TurnId.make("turn-ready"),
-        checkpointTurnCount: 2,
-        checkpointRef: CheckpointRef.make("sidecar:ready"),
-        status: "ready",
-        files: [{ path: "actual.txt", kind: "modified", additions: 1, deletions: 0 }],
-        assistantMessageId: null,
-        completedAt: "2026-07-22T00:01:00.000Z",
-      },
-    ],
-    createdAt: "2026-07-22T00:00:00.000Z",
-    updatedAt: "2026-07-22T00:01:00.000Z",
-    archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    deletedAt: null,
+    id: CheckpointId.make(`checkpoint-${ordinal}`),
+    threadId: projection.thread.id,
+    scopeId: CheckpointScopeId.make("scope-root"),
+    runId: RunId.make(`run-${ordinal}`),
+    nodeId: NodeId.make(`node-${ordinal}`),
+    parentCheckpointId: null,
+    ordinalWithinScope: ordinal,
+    appRunOrdinal: ordinal,
+    ref: CheckpointRef.make(`t3-sidecar:v1:${status}-${ordinal}`),
+    status,
+    files: [{ path, kind: "modified", additions: 1, deletions: 0 }],
+    capturedAt: DateTime.makeUnsafe("2026-10-15T00:00:00.000Z"),
   };
 }
 
-describe("useTurnDiffSummaries", () => {
+describe("selectLoadableTurnDiffSummaries", () => {
   it("exposes only ready checkpoints with loadable diffs", () => {
-    const thread = makeThread();
-    const summaries = selectLoadableTurnDiffSummaries(thread);
+    const projection = {
+      ...makeThreadProjectionFixture(),
+      checkpoints: [
+        checkpoint(1, "missing", "unrelated.txt"),
+        checkpoint(2, "ready", "actual.txt"),
+        checkpoint(3, "error", "failed.txt"),
+      ],
+    };
 
-    expect(summaries.map((checkpoint) => checkpoint.turnId)).toEqual([TurnId.make("turn-ready")]);
+    const summaries = selectLoadableTurnDiffSummaries(projection);
+
+    expect(
+      summaries.map((summary) => [summary.checkpointTurnCount, summary.files[0]?.path]),
+    ).toEqual([[2, "actual.txt"]]);
   });
 });

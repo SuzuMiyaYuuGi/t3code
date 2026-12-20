@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as SqlClient from "effect/sql/SqlClient";
 
 /** Durable, path-free journal for restartable legacy checkpoint migration. */
 export default Effect.gen(function* () {
@@ -8,7 +8,8 @@ export default Effect.gen(function* () {
   yield* sql`
     CREATE TABLE IF NOT EXISTS checkpoint_legacy_migrations (
       candidate_id TEXT PRIMARY KEY,
-      projection_turn_row_id INTEGER NOT NULL UNIQUE REFERENCES projection_turns(row_id),
+      -- No foreign key: upstream migration 063 drops projection_turns.
+      projection_turn_row_id INTEGER NOT NULL UNIQUE,
       thread_id TEXT NOT NULL,
       turn_id TEXT NOT NULL,
       legacy_ref TEXT NOT NULL UNIQUE,

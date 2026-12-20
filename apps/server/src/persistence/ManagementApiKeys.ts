@@ -3,8 +3,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/unstable/sql/SqlClient";
-import * as SqlSchema from "effect/unstable/sql/SqlSchema";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlSchema from "effect/sql/SqlSchema";
 
 import { ManagementApiKeyId, ManagementApiKeyScopes } from "@t3tools/contracts";
 
@@ -268,11 +268,9 @@ export const make = Effect.gen(function* () {
       ),
       Effect.flatMap((rowOption) =>
         Option.match(rowOption, {
-          onNone: () => Effect.succeed(Option.none()),
+          onNone: () => Effect.succeedNone,
           onSome: (row) =>
-            decode(row, "ManagementApiKeyRepository.getById:decodeRow").pipe(
-              Effect.map(Option.some),
-            ),
+            decode(row, "ManagementApiKeyRepository.getById:decodeRow").pipe(Effect.asSome),
         }),
       ),
     );
@@ -301,11 +299,9 @@ export const make = Effect.gen(function* () {
       ),
       Effect.flatMap((rowOption) =>
         Option.match(rowOption, {
-          onNone: () => Effect.succeed(Option.none()),
+          onNone: () => Effect.succeedNone,
           onSome: (row) =>
-            decode(row, "ManagementApiKeyRepository.replaceSecret:decodeRow").pipe(
-              Effect.map(Option.some),
-            ),
+            decode(row, "ManagementApiKeyRepository.replaceSecret:decodeRow").pipe(Effect.asSome),
         }),
       ),
     );

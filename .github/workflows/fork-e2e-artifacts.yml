@@ -1,0 +1,158 @@
+name: Fork E2E Artifacts
+
+on:
+  # GitHub dispatches only workflows that exist on the default branch, so a branch can also start
+  # this by pushing an `e2e-X.Y.Z-test.N` tag. Tags create no release; no updater reads them.
+  push:
+    tags:
+      - "e2e-*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Test artifact version (X.Y.Z-test.N)"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  preflight:
+    name: Validate test artifact version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Validate version
+        id: version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${VERSION#e2e-}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-test\.[0-9]+$ ]]; then
+            echo "::error::Invalid version '$VERSION'. Use X.Y.Z-test.N."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  # The release builds themselves, with no update feed packaged.
+  windows:
+    needs: preflight
+    uses: ./.github/workflows/fork-windows-release.yml
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      test-build: true
+      bundle-artifact: fork-desktop-bundles
+
+  macos:
+    needs: [preflight, macos_runner]
+    uses: ./.github/workflows/fork-macos-release.yml
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      test-build: true
+      bundle-artifact: fork-desktop-bundles
+      fleet: ${{ needs.macos_runner.outputs.fleet == 'true' }}
+    secrets: inherit
+
+  macos_runner:
+    needs: preflight
+    uses: ./.github/workflows/fork-macos-runner.yml
+    secrets: inherit
+
+  linux:
+    needs: preflight
+    uses: ./.github/workflows/fork-linux-release.yml
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      test-build: true
+      bundle-artifact: fork-desktop-bundles
+
+  bundles:
+    needs: preflight
+    uses: ./.github/workflows/fork-desktop-bundles.yml
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+
+  collect:
+    name: Collect E2E artifacts
+    needs: [preflight, windows, macos, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Download desktop assets
+        uses: actions/download-artifact@v8
+        with:
+          pattern: desktop-*
+          merge-multiple: true
+          path: e2e-assets
+
+      - name: Download CLI archives
+        uses: actions/download-artifact@v8
+        with:
+          pattern: cli-*
+          merge-multiple: true
+          path: e2e-assets
+
+      - name: Validate files and write checksums
+        shell: bash
+        env:
+          VERSION: ${{ needs.preflight.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd e2e-assets
+          expected=(
+            "T3-Code-${VERSION}-x64.exe"
+            "T3-Code-${VERSION}-arm64.dmg"
+            "T3-Code-${VERSION}-arm64.zip"
+            "T3-Code-${VERSION}-x64.dmg"
+            "T3-Code-${VERSION}-x64.zip"
+            "T3-Code-${VERSION}-amd64.deb"
+            "t3-${VERSION}-darwin-arm64.tar.gz"
+            "t3-${VERSION}-linux-x64.tar.gz"
+            "t3-${VERSION}-win32-x64.zip"
+          )
+          for file in "${expected[@]}"; do
+            [[ -s "$file" ]] || { echo "::error::Missing E2E artifact: $file"; exit 1; }
+          done
+          shopt -s nullglob
+          appimages=(*.AppImage)
+          [[ ${#appimages[@]} -eq 1 ]] || { echo "::error::Expected one Linux AppImage"; exit 1; }
+
+          feeds=(*.yml)
+          if (( ${#feeds[@]} > 0 )); then
+            printf '%s\n' "${feeds[@]}"
+            echo "::error::E2E artifacts contain an update feed."
+            exit 1
+          fi
+          feed_pattern='(app-update|dev-app-update|latest[^[:space:]/\\]*|nightly[^[:space:]/\\]*)\.yml'
+          for archive in "T3-Code-${VERSION}-arm64.zip" "T3-Code-${VERSION}-x64.zip"; do
+            if unzip -Z1 "$archive" | grep -Eiq "$feed_pattern"; then
+              echo "::error::$archive contains an update feed."
+              exit 1
+            fi
+          done
+          if 7z l -ba "T3-Code-${VERSION}-x64.exe" | grep -Eiq "$feed_pattern"; then
+            echo "::error::The Windows desktop installer contains an update feed."
+            exit 1
+          fi
+          if dpkg-deb -c "T3-Code-${VERSION}-amd64.deb" | grep -Eiq "$feed_pattern"; then
+            echo "::error::The Linux desktop package contains an update feed."
+            exit 1
+          fi
+
+          files=(*)
+          sha256sum -- "${files[@]}" > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Upload combined E2E artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: fork-e2e-${{ needs.preflight.outputs.version }}
+          path: e2e-assets/*
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0

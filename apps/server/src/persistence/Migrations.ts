@@ -1,15 +1,29 @@
-/**
- * Migration runner with an inline loader.
- *
- * Uses Migrator.make with fromRecord to define migrations inline.
- * All migrations are statically imported - no dynamic file system loading.
- *
- * `runMigrations` is called by the SQLite persistence layer at startup, so the
- * schema is always up to date before the application starts.
- */
-
-import * as Migrator from "effect/unstable/sql/Migrator";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as SqlError from "effect/sql/SqlError";
+import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
+import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
+import {
+  DATABASE_MIGRATIONS_FINISHED_MESSAGE,
+  DATABASE_MIGRATIONS_STARTED_MESSAGE,
+  formatDatabaseMigrationProgress,
+} from "@t3tools/shared/databaseMigrationLog";
+import {
+  reconciledV2PreviewHistory,
+  reconcileV2PreviewMigration,
+} from "./reconcileV2PreviewMigration.ts";
+import {
+  backupMigrationHistory,
+  hasPendingForkMigrations,
+  migrationHistoryDivergence,
+  reconcileForkMigrationHistory,
+  reconciledForkUpstreamHistory,
+  runMissingUpstreamMigrations,
+  runForkMigrations,
+} from "./ForkMigrations.ts";
 
 // Import all migrations statically
 import Migration0001 from "./Migrations/001_OrchestrationEvents.ts";
@@ -160,42 +174,238 @@ const migrationEntries = [
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
-const makeMigrationLoader = (throughId?: number) =>
-  Migrator.fromRecord(
-    Object.fromEntries(
-      migrationEntries
-        .filter(([id]) => throughId === undefined || id <= throughId)
-        .map(([id, name, migration]) => [`${id}_${name}`, migration]),
-    ),
+// Each of these scans or rewrites every turn item, event, or message: 139 took 38s on a 10 GB
+// database while the rest took milliseconds. Startup screens warn before these, so tag new ones.
+const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
+  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139, 149,
+]);
+
+const makeMigrationLoader = (throughId?: number): Migrator.Loader<never> =>
+  Effect.succeed(
+    migrationEntries
+      .filter(([id]) => throughId === undefined || id <= throughId)
+      .map(([id, name, load]) => [id, name, Effect.promise(load)] as const),
   );
 
-/**
- * Migrator run function - no schema dumping needed
- * Uses the base Migrator.make without platform dependencies
- */
+const FIRST_V2_MIGRATION_ID = 55;
+const manifestNames = new Map<number, string>(migrationManifest);
+export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
+type MigrationRow = { readonly id: number; readonly name: string };
+
+// A track switch is safe only when this build knows the recorded V2 history. Older
+// databases can have site-local migrations before V2, so those remain warnings.
+export function checkMigrationHistory(
+  recorded: ReadonlyArray<MigrationRow>,
+  throughId = BUILD_MIGRATION_HEAD,
+) {
+  const previewHistory =
+    throughId < FIRST_V2_MIGRATION_ID
+      ? recorded
+      : reconciledV2PreviewHistory(recorded, migrationManifest);
+  if (previewHistory === null) {
+    return {
+      reason:
+        "Cannot upgrade V2 preview with unexpected later migrations. Start the build that wrote this database.",
+    };
+  }
+  const history = reconciledForkUpstreamHistory(previewHistory, migrationManifest);
+  const unknown = history.find(({ id }) => id >= FIRST_V2_MIGRATION_ID && !manifestNames.has(id));
+  if (unknown) {
+    return {
+      reason: `This T3 Code build does not support database migration ${unknown.id}_${unknown.name}. Its latest migration is ${BUILD_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
+    };
+  }
+  const latest = Math.max(0, ...history.map(({ id }) => id));
+  const names = new Map(history.map(({ id, name }) => [id, name]));
+  for (const [id, name] of migrationManifest) {
+    if (id < FIRST_V2_MIGRATION_ID || id > latest || id > throughId) continue;
+    const actual = names.get(id);
+    if (actual !== undefined && actual !== name) {
+      return {
+        reason: `This database's migration history would skip ${id}_${name} (recorded: ${actual}). Start the build that wrote it, or report this migration history so an upgrade path can be added.`,
+      };
+    }
+  }
+  return { history, latest, preview: previewHistory !== recorded };
+}
+
+export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId?: number) {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return { latest: 0, preview: false };
+  const recorded = yield* sql<MigrationRow>`
+    SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
+  `;
+  const result = checkMigrationHistory(recorded, throughId);
+  if (result.reason !== undefined) {
+    return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
+  }
+  return { latest: result.latest, preview: result.preview };
+});
+
+// Reconciliation also fills old upstream gaps and repairs fork-only schema outside the high-water mark.
+export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const tables = yield* sql`
+    SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
+  `;
+  if (tables.length === 0) return true;
+  const rows = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+    SELECT migration_id, name FROM effect_sql_migrations
+  `;
+  const recorded = new Map(rows.map((row) => [row.migration_id, row.name]));
+  if (migrationManifest.some(([id, name]) => recorded.get(id) !== name)) return true;
+  return yield* hasPendingForkMigrations(migrationManifest);
+});
+
+export const isDatabaseBusy = (cause: unknown) =>
+  SqlError.isSqlError(cause) && cause.reason._tag === "LockTimeoutError";
+
+// Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
+export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
+  filename: string,
+  options?: {
+    readonly writerWorker?: boolean;
+    readonly sqliteClientLayer?: typeof NodeSqliteClient.layer;
+  },
+) {
+  const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
+  yield* checkMigrations().pipe(
+    Effect.provide(
+      clientLayer({
+        ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
+        filename,
+        readonly: true,
+      }),
+    ),
+  );
+});
+
 const run = Migrator.make({});
+
+/** Rebuild legacy checkpoint metadata before upstream drops projection_turns.
+ * Its old foreign key blocks the drop and later writes; V2 no longer reads the
+ * referenced turn id. Fresh databases already omit the key. */
+const dropLegacyCheckpointTurnForeignKey = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const keys = yield* sql<{ readonly table: string }>`
+    SELECT "table" FROM pragma_foreign_key_list('checkpoint_legacy_migrations')
+    WHERE "table" = 'projection_turns'`;
+  if (keys.length === 0) return;
+  yield* sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`CREATE TABLE checkpoint_legacy_migrations_rebuild (
+        candidate_id TEXT PRIMARY KEY,
+        projection_turn_row_id INTEGER NOT NULL UNIQUE,
+        thread_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        legacy_ref TEXT NOT NULL UNIQUE,
+        snapshot_id TEXT NOT NULL UNIQUE REFERENCES checkpoint_snapshots(snapshot_id),
+        repository_key TEXT NOT NULL REFERENCES checkpoint_repositories(repository_key),
+        worktree_key TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN (
+          'pending',
+          'importing',
+          'verified',
+          'cleanup-pending',
+          'cleaned',
+          'error'
+        )),
+        failure_code TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        verified_at TEXT,
+        cleanup_after TEXT,
+        cleaned_at TEXT
+      )`;
+      yield* sql`INSERT INTO checkpoint_legacy_migrations_rebuild (
+          candidate_id, projection_turn_row_id, thread_id, turn_id, legacy_ref, snapshot_id,
+          repository_key, worktree_key, state, failure_code, created_at, updated_at,
+          verified_at, cleanup_after, cleaned_at)
+        SELECT candidate_id, projection_turn_row_id, thread_id, turn_id, legacy_ref, snapshot_id,
+          repository_key, worktree_key, state, failure_code, created_at, updated_at,
+          verified_at, cleanup_after, cleaned_at
+        FROM checkpoint_legacy_migrations`;
+      yield* sql`DROP TABLE checkpoint_legacy_migrations`;
+      yield* sql`ALTER TABLE checkpoint_legacy_migrations_rebuild
+        RENAME TO checkpoint_legacy_migrations`;
+      yield* sql`CREATE INDEX IF NOT EXISTS checkpoint_legacy_migrations_work_idx
+        ON checkpoint_legacy_migrations (state, updated_at)`;
+      yield* sql`CREATE INDEX IF NOT EXISTS checkpoint_legacy_migrations_cleanup_idx
+        ON checkpoint_legacy_migrations (cleanup_after, state)`;
+    }),
+  );
+});
 
 export interface RunMigrationsOptions {
   readonly toMigrationInclusive?: number | undefined;
 }
 
-/**
- * Run all pending migrations.
- *
- * Creates the migrations tracking table (effect_sql_migrations) if it doesn't exist,
- * then runs any migrations with ID greater than the latest recorded migration.
- *
- * Returns array of [id, name] tuples for migrations that were run.
- *
- * @returns Effect containing array of executed migrations
- */
 export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
-  const executedMigrations = yield* run({ loader: makeMigrationLoader(toMigrationInclusive) });
+  const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
+  // The desktop waits past its readiness budget until the finished line follows this one.
+  const hasPending = yield* hasPendingMigrations();
+  if (hasPending) yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
+  const includesV2 =
+    toMigrationInclusive === undefined || toMigrationInclusive >= FIRST_V2_MIGRATION_ID;
+  if (hasPending) yield* backupMigrationHistory(migrationManifest);
+  const previewMigrations =
+    includesV2 && hasPending ? yield* reconcileV2PreviewMigration(migrationManifest) : [];
+  if (hasPending) yield* reconcileForkMigrationHistory(migrationManifest);
+  const { latest: latestRecordedId } = yield* checkMigrations(toMigrationInclusive);
+  yield* dropLegacyCheckpointTurnForeignKey;
+  const reconciledMigrations = yield* runMissingUpstreamMigrations(
+    migrationEntries,
+    toMigrationInclusive,
+  );
+  const executedMigrations: Array<readonly [number, string]> = [
+    ...previewMigrations,
+    ...reconciledMigrations,
+  ];
+  const pending = migrationEntries.filter(
+    ([id]) =>
+      id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
+  );
+  // One transaction per migration: an index build on a large database can take minutes, and a
+  // restart then resumes after the last finished migration instead of rolling all of them back.
+  yield* Effect.gen(function* () {
+    for (const [index, [id, name]] of pending.entries()) {
+      const step = {
+        current: index + 1,
+        total: pending.length,
+        ...(LONG_MIGRATION_IDS.has(id) ? { long: true } : {}),
+      };
+      if (Option.isSome(progress)) {
+        yield* Ref.set(progress.value.current, step);
+      }
+      if (latestRecordedId > 0) {
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
+          Effect.annotateLogs({
+            migration: `${id}_${name}`,
+            progress: `${index + 1} of ${pending.length}`,
+          }),
+        );
+      }
+      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+    }
+    if (toMigrationInclusive === undefined && hasPending) yield* runForkMigrations();
+  }).pipe(
+    Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
+  );
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
-  yield* migrations.length === 0
+  yield* !hasPending
     ? Effect.logDebug("Database schema is current")
-    : Effect.log("Migrations ran successfully").pipe(Effect.annotateLogs({ migrations }));
+    : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
+
+  const divergent = yield* migrationHistoryDivergence(migrationManifest);
+  if (divergent.length > 0) {
+    yield* Effect.logWarning(
+      "Database migration history diverges from this build; known records were reconciled by migration name.",
+    ).pipe(Effect.annotateLogs({ divergent }));
+  }
   return executedMigrations;
 });

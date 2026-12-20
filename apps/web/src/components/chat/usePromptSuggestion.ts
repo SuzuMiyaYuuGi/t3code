@@ -1,78 +1,99 @@
-import type { MessageId, ThreadId } from "@t3tools/contracts";
-import { useCallback, useEffect, useRef } from "react";
-
-import type { ComposerTrigger } from "../../composer-logic";
 import {
-  createPromptSuggestionKey,
-  resolveDismissedPromptSuggestionKey,
-  shouldShowPromptSuggestion,
-} from "../../promptSuggestion.logic";
+  type EnvironmentId,
+  isDelegatedAppThread,
+  type OrchestrationV2Run,
+  type RunId,
+} from "@t3tools/contracts";
+import { useSyncExternalStore } from "react";
 
-interface PromptSuggestionMessage {
-  readonly id: MessageId;
-  readonly role: string;
-  readonly streaming: boolean;
-  readonly suggestion?: string | undefined;
+import type { Thread } from "../../types";
+import { getClientSettings, useClientSettings } from "../../hooks/useSettings";
+import { promptSuggestionPreference } from "../../promptSuggestion.logic";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
+import { useServerConfigs } from "../../state/entities";
+import { orchestrationEnvironment } from "../../state/orchestration";
+import { useEnvironmentQuery } from "../../state/query";
+import { environmentServerConfigsAtom } from "../../state/server";
+import {
+  offeredPromptSuggestion,
+  type PromptSuggestionCandidate,
+} from "@t3tools/client-runtime/state/thread-activity-announcement";
+
+// Dismissed suggestions, keyed by environment and run, shared by every mounted composer and kept
+// across remounts. Run ids derive from thread ids, which can repeat across environments.
+let dismissedKeys: ReadonlySet<string> = new Set();
+const listeners = new Set<() => void>();
+const subscribeDismissed = (listener: () => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
+const readDismissed = () => dismissedKeys;
+const dismissKey = (environmentId: EnvironmentId, runId: RunId) => `${environmentId}\u0000${runId}`;
+
+/** The suggestion preference for a turn sent now to `environmentId`. */
+export function readPromptSuggestionPreference(environmentId: EnvironmentId) {
+  return promptSuggestionPreference(
+    getClientSettings(),
+    appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.settings,
+  );
 }
 
 /**
- * Surfaces the suggestion the server attached to the settled assistant reply as
- * composer ghost text. Nothing is requested here: the text already arrived with
- * the message, so this only decides whether it is still relevant.
+ * The suggestion to insert when Tab or the hint accepts it. The hint unmounts a render after
+ * typing starts, so a late accept must not prepend the suggestion to a draft that has text.
+ */
+export function promptSuggestionToAccept(suggestion: string | null, draft: string): string | null {
+  return draft.length === 0 ? suggestion : null;
+}
+
+/**
+ * The agent's predicted next prompt while the run that produced it is the thread's latest
+ * completed run and Escape has not dismissed it. Claude's native prediction arrives over an
+ * unpersisted subscription; the reply's tagged suggestion is the durable fallback, so older
+ * servers, Codex, and reloads still offer one. Threads another agent drives never show one.
  */
 export function usePromptSuggestion(input: {
-  enabled: boolean;
-  disabled: boolean;
-  threadIdle: boolean;
-  threadId: ThreadId | null;
-  lastMessage: PromptSuggestionMessage | null;
-  prompt: string;
-  trigger: ComposerTrigger | null;
-}): { ghostText: string | null; accept: () => string | null } {
-  const dismissedKeyRef = useRef<string | null>(null);
-
-  const key =
-    input.threadId && input.lastMessage
-      ? createPromptSuggestionKey({
-          threadId: input.threadId,
-          lastMessageId: input.lastMessage.id,
+  readonly environmentId: EnvironmentId;
+  readonly thread: Thread | undefined;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly tagged: PromptSuggestionCandidate | null;
+  /** The thread runs on Claude, the only provider with native suggestions. */
+  readonly claudeThread: boolean;
+}): { readonly suggestion: string | null; readonly dismiss: () => void } {
+  const { environmentId, thread, runs } = input;
+  const claudeNative = useClientSettings((settings) => settings.claudeNativePromptSuggestions);
+  const serverConfig = useServerConfigs().get(environmentId);
+  const nativeSupported = serverConfig?.environment.capabilities.promptSuggestions === true;
+  // Older servers decode the missing setting as false.
+  const enabled =
+    serverConfig?.settings.promptSuggestionsEnabled === true &&
+    thread !== undefined &&
+    !isDelegatedAppThread({
+      lineage: thread.lineage,
+      delegatedFrom: thread.delegatedFrom ?? undefined,
+    });
+  const native = enabled && claudeNative && input.claudeThread && nativeSupported;
+  const { data } = useEnvironmentQuery(
+    // A local draft has no run, and so no suggestion, until its first send.
+    native && thread?.latestRun
+      ? orchestrationEnvironment.v2.promptSuggestion({
+          environmentId,
+          input: { threadId: thread.id },
         })
-      : null;
-
-  // The dismissal is a ref rather than state: every input that can change it
-  // already re-renders the composer, so tracking it separately would only add
-  // a render.
-  useEffect(() => {
-    dismissedKeyRef.current = resolveDismissedPromptSuggestionKey({
-      currentKey: key,
-      dismissedKey: dismissedKeyRef.current,
-      prompt: input.prompt,
-    });
-  }, [key, input.prompt]);
-
-  const settledAssistantMessage =
-    input.lastMessage?.role === "assistant" && !input.lastMessage.streaming
-      ? input.lastMessage
-      : null;
-  const suggestion = settledAssistantMessage?.suggestion?.trim() || null;
-
-  const visible =
-    key !== null &&
-    suggestion !== null &&
-    dismissedKeyRef.current !== key &&
-    shouldShowPromptSuggestion({
-      enabled: input.enabled,
-      disabled: input.disabled,
-      threadIdle: input.threadIdle,
-      prompt: input.prompt,
-      trigger: input.trigger,
-    });
-
-  const accept = useCallback((): string | null => {
-    if (!visible || key === null || suggestion === null) return null;
-    dismissedKeyRef.current = key;
-    return suggestion;
-  }, [visible, key, suggestion]);
-
-  return { ghostText: visible ? suggestion : null, accept };
+      : null,
+  );
+  const dismissed = useSyncExternalStore(subscribeDismissed, readDismissed);
+  const offered = enabled
+    ? (offeredPromptSuggestion(native ? data : null, thread?.latestRun, runs) ??
+      offeredPromptSuggestion(input.tagged, thread?.latestRun, runs))
+    : null;
+  return {
+    suggestion:
+      offered && !dismissed.has(dismissKey(environmentId, offered.runId)) ? offered.text : null,
+    dismiss: () => {
+      if (offered === null) return;
+      dismissedKeys = new Set(dismissedKeys).add(dismissKey(environmentId, offered.runId));
+      for (const listener of listeners) listener();
+    },
+  };
 }
