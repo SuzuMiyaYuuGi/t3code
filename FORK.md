@@ -28,10 +28,11 @@ scope instead of replacing it.
 
 **Implementation evidence:** `apps/web/src/components/sidebar/SidebarEnvironmentScope.tsx`,
 `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`,
-`apps/web/src/hooks/useHandleNewThread.ts`, and `apps/web/src/uiStateStore.ts` with their focused
+`apps/web/src/components/CommandPalette.tsx`, `apps/web/src/hooks/useHandleNewThread.ts`,
+`apps/web/src/sidebarEnvironmentScope.ts`, and `apps/web/src/uiStateStore.ts` with their focused
 tests.
 
-**Recorded validation:** focused web format, lint, type checks, and 73 unit tests pass. The web
+**Recorded validation:** focused web format, lint, type checks, and 62 unit tests pass. The web
 bundle and Linux AppImage `0.1.16` were built. The AppImage was built for this host with
 `T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true` and a temporary glibc ceiling of `2.42` because the
 NixOS host has no glibc `2.39` toolchain. It is installed at `/home/yuugi/.local/bin/t3code-fork`
