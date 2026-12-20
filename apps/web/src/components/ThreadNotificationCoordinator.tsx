@@ -53,6 +53,7 @@ import {
   resolveSidebarProjectScope,
   scopeSidebarProjectGroupsToEnvironment,
 } from "../sidebarProjectGrouping";
+import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -529,10 +530,12 @@ export function startThreadNotifications(
       keys: useUiStateStore.getState().sidebarProjectScopeKeys,
       settings,
     });
-    const selectedGroups = scopeSidebarProjectGroupsToEnvironment(
-      scope.projectGroups,
-      environmentScopeId,
-      registry.get(primaryEnvironmentIdAtom),
+    const selectedGroups = pickableProjectGroups(
+      scopeSidebarProjectGroupsToEnvironment(
+        scope.projectGroups,
+        environmentScopeId,
+        registry.get(primaryEnvironmentIdAtom),
+      ),
     );
     // Machine scope is enforced separately so it remains active while project snapshots load.
     scopedProjectKeys =

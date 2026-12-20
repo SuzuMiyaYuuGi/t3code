@@ -31,8 +31,11 @@ scoped sidebar until the machine selector changes.
 
 **Implementation evidence:** `apps/web/src/components/sidebar/SidebarEnvironmentScope.tsx`,
 `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`,
+`apps/web/src/components/sidebar/SidebarProjectScopeMenu.tsx`,
+`apps/web/src/components/sidebar/SidebarProjectFolderHeader.tsx`,
 `apps/web/src/components/CommandPalette.tsx`, `apps/web/src/components/CommandPaletteThreadItems.tsx`,
-`apps/web/src/hooks/useHandleNewThread.ts`, `apps/web/src/sidebarEnvironmentScope.ts`,
+`apps/web/src/hooks/useHandleNewThread.ts`, `apps/web/src/hooks/useScratchProject.ts`,
+`apps/web/src/lib/chatThreadActions.ts`, `apps/web/src/sidebarEnvironmentScope.ts`,
 `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/web/src/shortcuts/chatRouteCommands.ts`,
 `apps/web/src/uiStateStore.ts`, `apps/web/src/sidebarProjectGrouping.ts`, and the vendored
 `apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`. Focused tests are
@@ -41,7 +44,7 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/shortcuts/chatRouteCommands.test.ts`, and
 `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts`.
 
-**Recorded validation:** 27 focused tests pass across project grouping, new-thread, sidebar logic,
+**Recorded validation:** 78 focused tests pass across project grouping, new-thread, sidebar logic,
 UI state, and notification logic. The notification test is pure logic and does not exercise the
 coordinator's live subscriptions. The changed web files pass the targeted type-aware check, and the
 web production bundle builds successfully from the vendored Words

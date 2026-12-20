@@ -1,10 +1,12 @@
 import {
+  parseScopedProjectKey,
   scopedProjectKey,
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type ScopedProjectRef,
   type T3ProjectFile,
   type ThreadGroup,
@@ -465,11 +467,7 @@ export function resolveDefaultProjectRef(
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
   const lastUsedProjectIsInSelectedEnvironment =
     environmentScopeId === null ||
-    projects.some(
-      (project) =>
-        project.environmentId === environmentScopeId &&
-        scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
-    );
+    parseScopedProjectKey(lastUsedProjectKey ?? "")?.environmentId === environmentScopeId;
   if (!fallbackReady && lastUsedProjectIsInSelectedEnvironment) return null;
   const liveProjects = projects.filter((project) => project.archivedAt == null);
   const orderedLiveProjects = orderItemsByPreferredIds({
@@ -535,22 +533,11 @@ export function useHandleNewThread() {
     sidebarEnvironmentScopeId,
   );
 
-  const scopedActiveThread =
-    activeThread !== null &&
-    sidebarEnvironmentScopeId !== null &&
-    activeThread.environmentId !== sidebarEnvironmentScopeId
-      ? null
-      : activeThread;
-  const scopedActiveDraftThread =
-    activeDraftThread !== null &&
-    sidebarEnvironmentScopeId !== null &&
-    activeDraftThread.environmentId !== sidebarEnvironmentScopeId
-      ? null
-      : activeDraftThread;
-
   return {
-    activeDraftThread: scopedActiveDraftThread,
-    activeThread: scopedActiveThread,
+    activeDraftThread,
+    activeThread,
+    environmentScopeId:
+      sidebarEnvironmentScopeId === null ? null : EnvironmentId.make(sidebarEnvironmentScopeId),
     defaultProjectRef,
     defaultProjectFallbackReady,
     handleNewThread,

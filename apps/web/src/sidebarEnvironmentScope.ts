@@ -38,6 +38,11 @@ export function pickScopedAddProjectEnvironmentId<
   T extends { readonly environmentId: string; readonly isConnected: boolean },
 >(options: readonly T[], environmentId: string | null): T["environmentId"] | null {
   const connected = options.filter((option) => option.isConnected);
+  if (environmentId !== null) {
+    return (
+      connected.find((option) => option.environmentId === environmentId)?.environmentId ?? null
+    );
+  }
   return (
     (connected.find((option) => option.environmentId === environmentId) ?? connected[0])
       ?.environmentId ?? null

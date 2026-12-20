@@ -809,7 +809,11 @@ function OpenCommandPaletteDialog(props: {
   const rowOrderKey = (prefix: string) => (item: CommandPaletteActionItem) =>
     projectGroupByTargetKey.get(item.value.slice(prefix.length + 1))?.projectKey ?? item.value;
   const projectPin = (project: CommandPaletteProject) => {
-    const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
+    const scopedGroup = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
+    const group = scopedGroup
+      ? (projectGroups.find((candidate) => candidate.projectKey === scopedGroup.projectKey) ??
+        scopedGroup)
+      : undefined;
     return group && canPinProjectGroup(group)
       ? {
           name: group.displayName,
@@ -833,7 +837,11 @@ function OpenCommandPaletteDialog(props: {
   };
   const addProjectEnvironmentOptions = (() => {
     const options = environments
-      .filter((environment) => canCreateProjectInEnvironment(environment.connection.phase))
+      .filter(
+        (environment) =>
+          canCreateProjectInEnvironment(environment.connection.phase) &&
+          (environmentScopeId === null || environment.environmentId === environmentScopeId),
+      )
       .map((environment): AddProjectEnvironmentOption => {
         const isPrimary = environment.entry.target._tag === "PrimaryConnectionTarget";
         return {
@@ -879,7 +887,8 @@ function OpenCommandPaletteDialog(props: {
           (candidate) => candidate.environmentId === option.environmentId,
         );
         return environment
-          ? desktopLocalBackendId(environment.entry.target)?.startsWith("wsl:") === true
+          ? desktopLocalBackendId(environment.entry.target)?.startsWith("wsl:") === true &&
+              (environmentScopeId === null || environment.environmentId === environmentScopeId)
           : false;
       })
       .toSorted(compareAddProjectEnvironmentBaseOrder)[0] ?? null;
@@ -2159,19 +2168,23 @@ function OpenCommandPaletteDialog(props: {
           ),
         )
       : null) ?? null;
-  if (currentProjectGroup && canPinProjectGroup(currentProjectGroup)) {
+  const currentProjectPinGroup = currentProjectGroup
+    ? (projectGroups.find((group) => group.projectKey === currentProjectGroup.projectKey) ??
+      currentProjectGroup)
+    : null;
+  if (currentProjectPinGroup && canPinProjectGroup(currentProjectPinGroup)) {
     actionItems.push({
       kind: "action",
       value: "action:project-pin",
       searchTerms: ["pin", "unpin", "project", "favorite"],
-      title: currentProjectGroup.pinned ? gt`Unpin project` : gt`Pin project`,
-      description: currentProjectGroup.displayName,
-      icon: currentProjectGroup.pinned ? (
+      title: currentProjectPinGroup.pinned ? gt`Unpin project` : gt`Pin project`,
+      description: currentProjectPinGroup.displayName,
+      icon: currentProjectPinGroup.pinned ? (
         <PinOffIcon className={ITEM_ICON_CLASS} />
       ) : (
         <PinIcon className={ITEM_ICON_CLASS} />
       ),
-      run: async () => toggleProjectGroupPin(currentProjectGroup),
+      run: async () => toggleProjectGroupPin(currentProjectPinGroup),
     });
   }
   const contextualProjectGroup = currentProjectGroup ?? machineScopedProjectGroups[0] ?? null;

@@ -65,6 +65,7 @@ function ProjectScopeRowIcon(props: {
 }
 
 export interface SidebarProjectScopeMenuProps {
+  readonly allProjectGroups: readonly SidebarProjectSnapshot[];
   readonly scopeGroups: readonly SidebarProjectSnapshot[];
   readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
   readonly projectScopeKeys: readonly string[];
@@ -84,6 +85,7 @@ export interface SidebarProjectScopeMenuProps {
  */
 export function SidebarProjectScopeMenu({
   scopeGroups,
+  allProjectGroups,
   scopedProjectGroups,
   projectScopeKeys,
   showProjectEnvironments,
@@ -118,6 +120,8 @@ export function SidebarProjectScopeMenu({
   const projectGroupByScopeKey: ReadonlyMap<string, SidebarProjectSnapshot> = hasPopupContent
     ? new Map(scopeGroups.map((project) => [project.projectKey, project] as const))
     : EMPTY_PROJECT_GROUP_MAP;
+  const groupForPin = (project: SidebarProjectSnapshot) =>
+    allProjectGroups.find((group) => group.projectKey === project.projectKey) ?? project;
 
   // Pinning from a row keeps rows in place while the menu is open.
   const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);
@@ -305,12 +309,12 @@ export function SidebarProjectScopeMenu({
             // The thread pin shortcut pins the highlighted project here.
             if (
               project &&
-              canPinProjectGroup(project) &&
+              canPinProjectGroup(groupForPin(project)) &&
               isProjectPinShortcut(event, keybindings)
             ) {
               event.preventDefault();
               event.stopPropagation();
-              toggleProjectGroupPin(project);
+              toggleProjectGroupPin(groupForPin(project));
               return;
             }
             if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -409,12 +413,12 @@ export function SidebarProjectScopeMenu({
                 {project ? (
                   <ProjectRowActions
                     pin={
-                      canPinProjectGroup(project) ? (
+                      canPinProjectGroup(groupForPin(project)) ? (
                         <ProjectPinButton
                           name={project.displayName}
-                          pinned={project.pinned}
+                          pinned={groupForPin(project).pinned}
                           shortcutLabel={pinShortcutLabel}
-                          onToggle={() => toggleProjectGroupPin(project)}
+                          onToggle={() => toggleProjectGroupPin(groupForPin(project))}
                         />
                       ) : null
                     }

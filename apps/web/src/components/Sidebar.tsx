@@ -1050,6 +1050,16 @@ function useSidebarLookups() {
   const serverConfigs = useServerConfigs();
   const providerEntriesByEnvironment = useAtomValue(sidebarProviderEntriesAtom);
   const projectGroups = useSidebarProjectGroups();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentScopeId = resolveSidebarEnvironmentScope(
+    useUiStateStore((state) => state.sidebarEnvironmentScopeId),
+    environments.map((environment) => environment.environmentId),
+  );
+  const displayedProjectGroups = scopeSidebarProjectGroupsToEnvironment(
+    projectGroups,
+    environmentScopeId,
+    primaryEnvironmentId,
+  );
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectIconFallbacksByKey = useAtomValue(projectIconFallbacksByKeyAtom(groupingSettings));
   const environmentLabelById = new Map(
@@ -1059,7 +1069,7 @@ function useSidebarLookups() {
     projects.map((project) => [`${project.environmentId}:${project.id}`, project] as const),
   );
   const projectDisplayNameByKey = new Map(
-    projectGroups.flatMap((group) =>
+    displayedProjectGroups.flatMap((group) =>
       group.memberProjectRefs.map((ref) => {
         const key = `${ref.environmentId}:${ref.projectId}` as const;
         const project = projectByKey.get(key);
@@ -1375,11 +1385,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     settings: projectGroupingSettings,
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   });
-  const scopedProjectGroupsForMachine = scopeSidebarProjectGroupsToEnvironment(
-    chosenProjectGroups,
-    environmentScopeId,
-    primaryEnvironmentId,
-  ).filter((group) => group.memberProjectRefs.length > 0);
+  const scopedProjectGroupsForMachine = pickableProjectGroups(
+    scopeSidebarProjectGroupsToEnvironment(
+      chosenProjectGroups,
+      environmentScopeId,
+      primaryEnvironmentId,
+    ),
+  );
   const hasMachineProjectScope =
     chosenProjectGroups.length === 0 || scopedProjectGroupsForMachine.length > 0;
   const scopedProjectGroups = hasMachineProjectScope ? scopedProjectGroupsForMachine : [];
@@ -1450,16 +1462,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : [...projectScopeKeys, key],
     ),
   );
-  // The widened scope outlives the reveal, so it is written back to the persisted
-  // scope. Route changes arrive from history, links and the palette, and only this
-  // component holds the project groups that decide a widening, so no single
-  // navigation handler can make the write.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- writes a route reveal's widened project scope back to the persisted sidebar scope and clears selection
-  useEffect(() => {
-    if (!revealWidensScope) return;
-    clearSelection();
-    setPersistedProjectScopeKeys([]);
-  }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
   const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
@@ -1468,24 +1470,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const departRouteThread = (threadKey: string) => setDepartingThreadKey(threadKey);
   const stayOnRouteThread = (threadKey: string) =>
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
-  const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
+  const showProjectEnvironments = projectGroupsSpanEnvironments(machineScopedProjectGroups);
   const rowLayout = resolveCachedSidebarRowLayout(storedRowLayout);
   const visibleProjectGroups = revealWidensScope ? [] : scopedProjectGroups;
   const scopedProjectRefs = visibleProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? machineProjectKeys : projectScopeKeysForMachine;
+  const searchEnvironmentIds =
+    environmentScopeId === null
+      ? connectedEnvironmentIds
+      : connectedEnvironmentIds.filter((id) => id === environmentScopeId);
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
       ? Object.fromEntries(
-          connectedEnvironmentIds.flatMap((environmentId) => {
+          searchEnvironmentIds.flatMap((environmentId) => {
             const label = environmentLabelById.get(environmentId);
             return label === undefined ? [] : [[environmentId, label]];
           }),
         )
       : undefined;
-  const searchEnvironmentIds =
-    environmentScopeId === null
-      ? connectedEnvironmentIds
-      : connectedEnvironmentIds.filter((id) => id === environmentScopeId);
   const threadSearch = useThreadSearch(searchEnvironmentIds, threadSearchQuery, {
     ...(visibleProjectGroups.length === 0
       ? {}
@@ -1549,13 +1551,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
+      const pinGroup =
+        projectGroups.find((candidate) => candidate.projectKey === group.projectKey) ?? group;
       void (async () => {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             [
               { id: "new-thread", label: gt`New thread` },
               { id: "copy-path", label: gt`Copy path` },
-              ...(canPinProject(group)
+              ...(canPinProject(pinGroup)
                 ? [
                     group.pinned
                       ? { id: "unpin", label: gt`Unpin project`, icon: "pin-off" }
@@ -1578,7 +1582,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "pin":
           case "unpin":
-            setProjectGroupPinned(group, clicked.value === "pin");
+            setProjectGroupPinned(pinGroup, clicked.value === "pin");
             return;
           case "project-settings":
             openProjectSettings(group);
@@ -4200,6 +4204,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               hasProjects={machineScopedProjectGroups.length > 0}
               projectScope={
                 <SidebarProjectScopeMenu
+                  allProjectGroups={projectGroups}
                   scopeGroups={scopeGroups}
                   scopedProjectGroups={scopedProjectGroups}
                   projectScopeKeys={projectScopeKeys}
