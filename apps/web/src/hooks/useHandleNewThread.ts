@@ -451,15 +451,21 @@ export function resolveDefaultProjectRef(
   lastUsedProjectKey: string | null,
   fallbackReady = true,
   groupingSettings?: ProjectGroupingSettings,
+  environmentScopeId: string | null = null,
 ): ScopedProjectRef | null {
   const lastUsed = projects.find(
     (project) =>
       project.archivedAt == null &&
+      (environmentScopeId === null || project.environmentId === environmentScopeId) &&
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
   if (!fallbackReady) return null;
-  const liveProjects = projects.filter((project) => project.archivedAt == null);
+  const liveProjects = projects.filter(
+    (project) =>
+      project.archivedAt == null &&
+      (environmentScopeId === null || project.environmentId === environmentScopeId),
+  );
   const [firstProject] = orderItemsByPreferredIds({
     items: liveProjects,
     preferredIds: projectOrder,
@@ -478,6 +484,7 @@ export function resolveDefaultProjectRef(
 
 export function useHandleNewThread() {
   const projectOrder = useUiStateStore((store) => store.projectOrder);
+  const sidebarEnvironmentScopeId = useUiStateStore((store) => store.sidebarEnvironmentScopeId);
   const [lastUsedProjectKey] = useLocalStorage(
     LAST_USED_PROJECT_STORAGE_KEY,
     null,
@@ -507,6 +514,7 @@ export function useHandleNewThread() {
     lastUsedProjectKey,
     defaultProjectFallbackReady,
     groupingSettings,
+    sidebarEnvironmentScopeId,
   );
 
   return {

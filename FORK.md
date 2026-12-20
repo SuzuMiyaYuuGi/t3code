@@ -18,6 +18,30 @@ The rules:
 - When an ID conflicts from merges, renumber the IDs as needed.
 - A change that does not alter how the fork differs from upstream (formatting, or an edit to this file) needs no entry.
 
+### DL088 — Sidebar machine scope follows the fork's selected environment
+
+When two or more environments are saved, the web sidebar exposes a persisted machine selector.
+It narrows the thread and project views, keeps search within that machine, and becomes the default
+target for context-free new threads. Removing the selected environment or leaving only one
+environment safely falls back to all machines. The selector composes with the existing project
+scope instead of replacing it.
+
+**Implementation evidence:** `apps/web/src/components/sidebar/SidebarEnvironmentScope.tsx`,
+`apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`,
+`apps/web/src/hooks/useHandleNewThread.ts`, and `apps/web/src/uiStateStore.ts` with their focused
+tests.
+
+**Recorded validation:** focused web format, lint, type checks, and 73 unit tests pass. The web
+bundle and Linux AppImage `0.1.16` were built. The AppImage was built for this host with
+`T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true` and a temporary glibc ceiling of `2.42` because the
+NixOS host has no glibc `2.39` toolchain. It is installed at `/home/yuugi/.local/bin/t3code-fork`
+and must not be treated as a portable Linux release. The live `~/.t3/userdata` was backed up to
+`/mnt/yuugi-shared/T3/backups/t3code-fork-20261221-035024`. Browser verification is pending
+because this machine has no Playwright Chromium headless shell. Repository-wide `vp run check`
+remains blocked by pre-existing mobile-nitro, mobile, and server type errors outside this change.
+
+**Last updated:** 2026-12-21
+
 ### DL086 — Pull request target selection and CI watch guidance
 
 The MCP pull request creation tool accepts an optional `repository` target and defaults to the
@@ -1214,12 +1238,26 @@ surviving fork split-drag behavior in `apps/web/src/components/Sidebar.pointer.t
 sensor keeps its native pointer capture and cancels cleanly when search unmounts the drag context,
 while split destinations continue to receive the release position.
 
-**Implementation evidence:** `apps/web/src/components/Sidebar.pointer.ts`.
+**Implementation evidence:** `apps/web/src/components/Sidebar.pointer.ts`,
+`apps/web/src/components/sidebar/SidebarEnvironmentScope.tsx`,
+`apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`,
+`apps/web/src/hooks/useHandleNewThread.ts`, and `apps/web/src/uiStateStore.ts`.
 
-**Recorded validation:** `effect-tsgo vp check apps/web/src/components/Sidebar.pointer.ts`,
-`vp test run apps/web/src/components/Sidebar.drag.test.ts` (21 tests), and `git diff --check` pass.
-The browser test also executed its 21 assertions, but its Playwright browser process reported a
-missing Chromium headless shell on this machine.
+**Commit disposition:** the 18 commits that were absent from the rejected corrective tip were
+reviewed individually. The six `chore(sync)` commits (`bde09fe968`, `a7af9efe2d`,
+`b0765871cb`, `62e50eb1c9`, `ee87ebeda9`, `419da55625`) are superseded by the newer
+Type-Delta `origin/main` base. `11e2f164d6` is superseded by the current V2 orchestration and
+provider implementations. `4473259836`, `cad1560188`, `17e92ef97d`, `da673c2ccc`,
+`915605a8ae`, and `a7692bab73` are covered by current upstream composer, timeline-rewind, and
+thread relationship behavior. The unique machine-selection behavior from `6cd3f3adcd` was
+ported as DL088. `d4a3150f34` and `316bccbf2f` were not copied because their old drag-start path
+was broken in Electron. The current pointer sensor from Type-Delta is authoritative. `606c28c9cb`
+is superseded by the current V2 composer and projection paths. No fork-only behavior is silently
+dropped without a recorded disposition.
+
+**Recorded validation:** focused `effect-tsgo vp run check` passes for the changed web files and
+the focused unit suite passes 60 tests. The browser drag suite could not launch because this
+machine has no Playwright Chromium headless shell. `git diff --check` passes.
 
 **Last updated:** 2026-12-21
 

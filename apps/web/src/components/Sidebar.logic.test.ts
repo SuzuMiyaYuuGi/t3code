@@ -35,6 +35,7 @@ import {
   groupSidebarThreadsByProject,
   threadGroupDestinations,
   withoutRemovedCheckout,
+  resolveSidebarEnvironmentScope,
 } from "./Sidebar.logic";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import {
@@ -53,6 +54,15 @@ import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures
 import { resolveSidebarRouteReveal } from "./sidebar/routeReveal";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
+
+describe("resolveSidebarEnvironmentScope", () => {
+  it("keeps a valid choice only when multiple environments are present", () => {
+    expect(resolveSidebarEnvironmentScope("second", ["first", "second"])).toBe("second");
+    expect(resolveSidebarEnvironmentScope("missing", ["first", "second"])).toBeNull();
+    expect(resolveSidebarEnvironmentScope("first", ["first"])).toBeNull();
+    expect(resolveSidebarEnvironmentScope(null, ["first", "second"])).toBeNull();
+  });
+});
 
 describe("deleteSelectedThreadEntries", () => {
   const entries = [{ threadKey: "one" }, { threadKey: "two" }, { threadKey: "three" }] as const;

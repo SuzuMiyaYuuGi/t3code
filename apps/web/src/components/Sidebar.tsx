@@ -137,6 +137,10 @@ import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
 import { SidebarFolderDrop } from "./sidebar/SidebarFolderDrop";
 import {
+  SidebarEnvironmentScope,
+  type SidebarEnvironmentScopeOption,
+} from "./sidebar/SidebarEnvironmentScope";
+import {
   isSubfolderOfRepositoryGroup,
   pickableProjectGroups,
   selectProjectGroupingSettings,
@@ -253,6 +257,7 @@ import {
   useSnoozeWakeClock,
   threadShortcutContext,
   useThreadJumpHintsVisible,
+  resolveSidebarEnvironmentScope,
   type SidebarListItem,
   type SidebarSection,
 } from "./Sidebar.logic";
@@ -1068,6 +1073,7 @@ function useSidebarLookups() {
   );
   return {
     projects,
+    environments,
     serverConfigs,
     projectGroups,
     environmentLabelById,
@@ -1127,6 +1133,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const messages = useMessages();
   const {
     projects,
+    environments,
     serverConfigs,
     projectGroups,
     environmentLabelById,
@@ -1239,6 +1246,30 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeTarget?.kind === "draft" ? store.getPromotedDraftRedirect(routeTarget.draftId) : null,
   );
   const environmentMachineById = useEnvironmentMachines();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const environmentScopeSetting = useUiStateStore((store) => store.sidebarEnvironmentScopeId);
+  const setEnvironmentScopeId = useUiStateStore((store) => store.setSidebarEnvironmentScopeId);
+  const environmentScopeId = resolveSidebarEnvironmentScope(
+    environmentScopeSetting,
+    environments.map((environment) => environment.environmentId),
+  );
+  const environmentScopeOptions: readonly SidebarEnvironmentScopeOption[] = environments.map(
+    (environment) => ({
+      environmentId: environment.environmentId,
+      label: environment.label,
+      machine: environmentMachineById.get(environment.environmentId) ?? "server",
+      isConnected: connectedEnvironmentIds.includes(environment.environmentId),
+      isPrimary: environment.environmentId === primaryEnvironmentId,
+    }),
+  );
+  const machineProjectKeys =
+    environmentScopeId === null
+      ? null
+      : new Set(
+          projects
+            .filter((project) => project.environmentId === environmentScopeId)
+            .map((project) => `${project.environmentId}:${project.id}`),
+        );
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
@@ -1251,7 +1282,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const [scrollActiveSearchResult, setScrollActiveSearchResult] = useState(true);
   const [isKeyboardSearchHighlight, setIsKeyboardSearchHighlight] = useState(false);
-  const connectedEnvironmentIds = useConnectedEnvironmentIds();
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
@@ -1328,7 +1358,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // A scope whose project is gone reads as all projects once every snapshot has
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
-  const scopeGroups = pickableProjectGroups(projectGroups);
+  const machineScopedProjectGroups =
+    environmentScopeId === null
+      ? projectGroups
+      : projectGroups.filter((group) =>
+          group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
+        );
+  const scopeGroups = pickableProjectGroups(machineScopedProjectGroups);
   const {
     projectScopeKeys: chosenProjectScopeKeys,
     projectGroups: chosenProjectGroups,
@@ -1414,9 +1450,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveCachedSidebarRowLayout(storedRowLayout);
-  const scopedProjectGroups = revealWidensScope ? [] : chosenProjectGroups;
+  const scopedProjectGroups = revealWidensScope
+    ? []
+    : chosenProjectGroups.filter(
+        (group) =>
+          environmentScopeId === null ||
+          group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
+      );
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
-  const scopedProjectKeys = revealWidensScope ? null : chosenScopeProjectKeys;
+  const projectScopeKeysForMachine =
+    machineProjectKeys === null
+      ? chosenScopeProjectKeys
+      : chosenScopeProjectKeys === null
+        ? machineProjectKeys
+        : new Set([...chosenScopeProjectKeys].filter((key) => machineProjectKeys.has(key)));
+  const scopedProjectKeys = revealWidensScope ? machineProjectKeys : projectScopeKeysForMachine;
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
       ? Object.fromEntries(
@@ -4119,6 +4167,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         onDrop={handleSplitThreadDrop}
         fixedHeader={
           <SidebarGroup className="z-[1]">
+            {environmentScopeOptions.length > 1 ? (
+              <div className="px-2 pb-1">
+                <SidebarEnvironmentScope
+                  options={environmentScopeOptions}
+                  environmentId={environmentScopeId}
+                  onEnvironmentChange={(next) => {
+                    clearSelection();
+                    setEnvironmentScopeId(next);
+                    scrollSidebarToTop(sidebarContentRef.current);
+                  }}
+                />
+              </div>
+            ) : null}
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
               projectScope={
