@@ -1,4 +1,4 @@
-import { type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { type PointerEvent as ReactPointerEvent, type RefObject, useLayoutEffect } from "react";
 import { flushSync } from "react-dom";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { attachSidebarTree } from "../lib/sidebarTree";
@@ -6,6 +6,14 @@ import { createSidebarListMotion } from "./Sidebar.motion";
 import { createSidebarShiftGuard } from "./Sidebar.shiftGuard";
 import { type SensorProps } from "@dnd-kit/core";
 import { getOwnerDocument, getWindow } from "@dnd-kit/utilities";
+
+// Search can unmount the drag context while the sidebar stays mounted.
+export function SidebarDragLifecycle({ onUnmount }: { onUnmount: () => void }) {
+  // Keep the sensor lifecycle aligned with the drag context unmount.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels the native sensor when search unmounts the context.
+  useLayoutEffect(() => onUnmount, [onUnmount]);
+  return null;
+}
 
 type Options = {
   distance: number;
