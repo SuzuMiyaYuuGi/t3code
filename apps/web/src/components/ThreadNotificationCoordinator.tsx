@@ -540,7 +540,18 @@ export function startThreadNotifications(
       keys: useUiStateStore.getState().sidebarProjectScopeKeys,
       settings,
     });
-    scopedProjectKeys = scope.scopedProjectKeys;
+    // A machine selection is itself a scope. `resolveSidebarProjectScope` returns
+    // null when no project filter is selected, which would otherwise let
+    // notifications from every environment through.
+    scopedProjectKeys =
+      scope.scopedProjectKeys ??
+      (environmentScopeId === null
+        ? null
+        : new Set(
+            machineScopedGroups.flatMap((group) =>
+              group.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
+            ),
+          ));
     closeHiddenPending();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {
@@ -564,6 +575,7 @@ export function startThreadNotifications(
     environmentSummaries.environmentIdsAtom,
     () => {
       pruneRemovedEnvironments();
+      syncProjectScope();
       syncEnvironments();
     },
   );

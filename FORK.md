@@ -37,15 +37,14 @@ scoped sidebar until the machine selector changes.
 with their focused tests.
 
 **Recorded validation:** focused web format, lint, type checks, and 66 unit tests pass across
-`Sidebar.logic.test.ts`, `useHandleNewThread.test.ts`, and `uiStateStore.test.ts`. The web
-bundle builds from the vendored Words archive without a `node_modules` patch. Linux AppImage
-`0.1.16` was built from the current commit. The AppImage was built for this host with
-`T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true` and a temporary glibc ceiling of `2.42` because the
-NixOS host has no glibc `2.39` toolchain. It is installed at `/home/yuugi/.local/bin/t3code-fork`
-and must not be treated as a portable Linux release. The live `~/.t3/userdata` was backed up to
-`/mnt/yuugi-shared/T3/backups/t3code-fork-20261221-035024`. Browser verification is pending
-because this machine has no Playwright Chromium headless shell. Repository-wide `vp run check`
-remains blocked by pre-existing mobile-nitro, mobile, and server type errors outside this change.
+`Sidebar.logic.test.ts`, `useHandleNewThread.test.ts`, and `uiStateStore.test.ts`. The changed
+notification coordinator also passes the targeted type-aware check. A clean Linux desktop build
+could not run on this host because the required Rust target and `libsecret` development headers
+are unavailable. The existing host-specific AppImage in `release/` was built with
+`T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true`, so it is not a release artifact and is not evidence of a
+portable or cut-over installation. Browser verification and the repository-wide `vp run check`
+remain outstanding. The latter currently reports pre-existing mobile-nitro, mobile, and server
+type errors outside this change.
 
 **Last updated:** 2026-12-21
 
