@@ -2237,7 +2237,9 @@ function OpenCommandPaletteDialog(props: {
                   : (currentView?.groups ?? rootGroups);
 
   const isLinkedThreadSearch =
-    linkedThreadSearch?.linkedThreads !== undefined && deferredQuery === linkedThreadSearch.query;
+    linkedThreadSearch?.linkedThreads !== undefined &&
+    deferredQuery === linkedThreadSearch.query &&
+    (environmentScopeId === null || linkedEnvironmentId === environmentScopeId);
   const searchedGroups = filterCommandPaletteGroups(
     {
       activeGroups,
