@@ -74,6 +74,30 @@ export interface SidebarProjectPickerEntry {
   isPreferred: boolean;
 }
 
+export function scopeSidebarProjectGroupsToEnvironment(
+  groups: ReadonlyArray<SidebarProjectSnapshot>,
+  environmentId: string | null,
+): SidebarProjectSnapshot[] {
+  if (environmentId === null) return [...groups];
+  return groups
+    .filter((group) => group.memberProjectRefs.some((ref) => ref.environmentId === environmentId))
+    .map((group) => {
+      const memberProjectRefs = group.memberProjectRefs.filter(
+        (ref) => ref.environmentId === environmentId,
+      );
+      const memberProjects = group.memberProjects.filter(
+        (project) => project.environmentId === environmentId,
+      );
+      return {
+        ...group,
+        ...(memberProjectRefs[0] ? { environmentId: memberProjectRefs[0].environmentId } : {}),
+        memberProjectRefs,
+        memberProjects,
+        archived: memberProjects.every((project) => !isPickableProjectMember(project)),
+      };
+    });
+}
+
 export function getSidebarProjectSettingsKey(
   group: SidebarProjectSnapshot,
   settings: ProjectGroupingSettings,

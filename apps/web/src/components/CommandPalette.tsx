@@ -304,7 +304,10 @@ import {
   isPickableProjectMember,
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
-import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
+import {
+  buildSidebarProjectPickerEntries,
+  scopeSidebarProjectGroupsToEnvironment,
+} from "../sidebarProjectGrouping";
 import { resolveSidebarEnvironmentScope } from "./Sidebar.logic";
 import { useUiStateStore } from "../uiStateStore";
 import { pickScopedAddProjectEnvironmentId } from "../sidebarEnvironmentScope";
@@ -775,22 +778,10 @@ function OpenCommandPaletteDialog(props: {
     sidebarEnvironmentScopeSetting,
     environments.map((environment) => environment.environmentId),
   );
-  const machineScopedProjectGroups =
-    environmentScopeId === null
-      ? projectGroups
-      : projectGroups
-          .filter((group) =>
-            group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
-          )
-          .map((group) => ({
-            ...group,
-            memberProjectRefs: group.memberProjectRefs.filter(
-              (ref) => ref.environmentId === environmentScopeId,
-            ),
-            memberProjects: group.memberProjects.filter(
-              (project) => project.environmentId === environmentScopeId,
-            ),
-          }));
+  const machineScopedProjectGroups = scopeSidebarProjectGroupsToEnvironment(
+    projectGroups,
+    environmentScopeId,
+  );
   const contextualProjectRef = resolveThreadActionProjectRef({
     activeDraftThread,
     activeThread: activeThread ?? undefined,

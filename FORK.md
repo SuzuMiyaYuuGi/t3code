@@ -34,19 +34,23 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/components/CommandPalette.tsx`, `apps/web/src/components/CommandPaletteThreadItems.tsx`,
 `apps/web/src/hooks/useHandleNewThread.ts`, `apps/web/src/sidebarEnvironmentScope.ts`,
 `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/web/src/uiStateStore.ts`, and the
-vendored `apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`.
+vendored `apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`. Focused tests are
+`apps/web/src/components/Sidebar.logic.test.ts`, `apps/web/src/hooks/useHandleNewThread.test.ts`,
+and `apps/web/src/uiStateStore.test.ts`.
 
 **Recorded validation:** focused web format, lint, type checks, and 66 unit tests pass across
 `Sidebar.logic.test.ts`, `useHandleNewThread.test.ts`, and `uiStateStore.test.ts`. These tests do
-not directly exercise the notification coordinator. The changed notification coordinator also
-passes the targeted type-aware check, and the web production bundle builds successfully from the
-vendored Words archive. A clean Linux desktop build
+not directly exercise the notification coordinator. The changed web files pass the targeted
+type-aware check, and the web production bundle builds successfully from the vendored Words
+archive. A clean Linux desktop build
 could not run on this host because the required Rust target and `libsecret` development headers
 are unavailable. The existing host-specific AppImage in `release/` was built with
 `T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true`, so it is not a release artifact and is not evidence of a
 portable or cut-over installation. Browser verification and the repository-wide `vp run check`
 remain outstanding. The latter currently reports pre-existing mobile-nitro, mobile, and server
-type errors outside this change.
+type errors outside this change. The existing `release/T3-Code-x86_64.AppImage` and
+`release/T3-Code-0.1.16-amd64.deb` are older host-specific untrusted artifacts and do not contain
+the latest notification-scope commit. They are not release evidence.
 
 **Last updated:** 2026-12-21
 

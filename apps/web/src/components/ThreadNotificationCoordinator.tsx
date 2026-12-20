@@ -51,8 +51,8 @@ import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/pro
 import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScope,
+  scopeSidebarProjectGroupsToEnvironment,
 } from "../sidebarProjectGrouping";
-import { isPickableProjectMember } from "@t3tools/client-runtime/state/project-grouping";
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -523,36 +523,14 @@ export function startThreadNotifications(
       useUiStateStore.getState().sidebarEnvironmentScopeId,
       registry.get(environmentSummaries.environmentIdsAtom),
     );
-    const machineScopedGroups =
-      environmentScopeId === null
-        ? groups
-        : groups
-            .filter((group) =>
-              group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
-            )
-            .map((group) => {
-              const memberProjectRefs = group.memberProjectRefs.filter(
-                (ref) => ref.environmentId === environmentScopeId,
-              );
-              const memberProjects = group.memberProjects.filter(
-                (project) => project.environmentId === environmentScopeId,
-              );
-              return {
-                ...group,
-                memberProjectRefs,
-                memberProjects,
-                archived: memberProjects.every((project) => !isPickableProjectMember(project)),
-              };
-            });
+    const machineScopedGroups = scopeSidebarProjectGroupsToEnvironment(groups, environmentScopeId);
     scopedEnvironmentId = environmentScopeId;
     const scope = resolveSidebarProjectScope({
       groups: machineScopedGroups,
       keys: useUiStateStore.getState().sidebarProjectScopeKeys,
       settings,
     });
-    // A machine selection is itself a scope. `resolveSidebarProjectScope` returns
-    // null when no project filter is selected, which would otherwise let
-    // notifications from every environment through.
+    // Machine scope is enforced separately so it remains active while project snapshots load.
     scopedProjectKeys = scope.scopedProjectKeys;
     closeHiddenPending();
   };

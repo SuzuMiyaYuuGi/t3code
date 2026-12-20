@@ -150,6 +150,7 @@ import {
   projectGroupsSpanEnvironments,
   resolveSidebarProjectScope,
   getSidebarProjectSettingsKey,
+  scopeSidebarProjectGroupsToEnvironment,
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
@@ -1358,12 +1359,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // A scope whose project is gone reads as all projects once every snapshot has
   // loaded. The stored keys are left alone, so the scope returns with its project.
   // An archived project's scope reads as all projects, matching the menu.
-  const machineScopedProjectGroups =
-    environmentScopeId === null
-      ? projectGroups
-      : projectGroups.filter((group) =>
-          group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
-        );
+  const machineScopedProjectGroups = scopeSidebarProjectGroupsToEnvironment(
+    projectGroups,
+    environmentScopeId,
+  );
   const scopeGroups = pickableProjectGroups(machineScopedProjectGroups);
   const {
     projectScopeKeys: chosenProjectScopeKeys,
@@ -1375,23 +1374,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     settings: projectGroupingSettings,
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   });
-  const scopedProjectGroups = chosenProjectGroups
-    .map((group) => {
-      if (environmentScopeId === null) return group;
-      const memberProjectRefs = group.memberProjectRefs.filter(
-        (ref) => ref.environmentId === environmentScopeId,
-      );
-      const memberProjects = group.memberProjects.filter(
-        (project) => project.environmentId === environmentScopeId,
-      );
-      return {
-        ...group,
-        ...(memberProjectRefs[0] ? { environmentId: memberProjectRefs[0].environmentId } : {}),
-        memberProjectRefs,
-        memberProjects,
-      };
-    })
-    .filter((group) => group.memberProjectRefs.length > 0);
+  const scopedProjectGroups = scopeSidebarProjectGroupsToEnvironment(
+    chosenProjectGroups,
+    environmentScopeId,
+  ).filter((group) => group.memberProjectRefs.length > 0);
   const projectScopeKeysForMachine =
     machineProjectKeys === null
       ? chosenScopeProjectKeys
