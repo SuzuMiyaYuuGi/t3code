@@ -305,6 +305,8 @@ import {
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
 import { buildSidebarProjectPickerEntries } from "../sidebarProjectGrouping";
+import { resolveSidebarEnvironmentScope } from "./Sidebar.logic";
+import { useUiStateStore } from "../uiStateStore";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
@@ -765,6 +767,29 @@ function OpenCommandPaletteDialog(props: {
   const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
   const { environmentLabelById, projectEnvironmentLocationById } = useEnvironmentLookups();
   const projectGroups = useSortedProjectGroups(environmentLabelById);
+  const sidebarEnvironmentScopeSetting = useUiStateStore(
+    (store) => store.sidebarEnvironmentScopeId,
+  );
+  const environmentScopeId = resolveSidebarEnvironmentScope(
+    sidebarEnvironmentScopeSetting,
+    environments.map((environment) => environment.environmentId),
+  );
+  const machineScopedProjectGroups =
+    environmentScopeId === null
+      ? projectGroups
+      : projectGroups
+          .filter((group) =>
+            group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
+          )
+          .map((group) => ({
+            ...group,
+            memberProjectRefs: group.memberProjectRefs.filter(
+              (ref) => ref.environmentId === environmentScopeId,
+            ),
+            memberProjects: group.memberProjects.filter(
+              (project) => project.environmentId === environmentScopeId,
+            ),
+          }));
   const contextualProjectRef = resolveThreadActionProjectRef({
     activeDraftThread,
     activeThread: activeThread ?? undefined,
@@ -772,7 +797,7 @@ function OpenCommandPaletteDialog(props: {
     handleNewThread,
   });
   const projectPickerEntries = buildSidebarProjectPickerEntries({
-    groups: pickableProjectGroups(projectGroups),
+    groups: pickableProjectGroups(machineScopedProjectGroups),
     preferredProjectRef: contextualProjectRef,
   });
   const pickerProjects = projectPickerEntries.map(({ group, targetProject }) => ({
@@ -848,9 +873,13 @@ function OpenCommandPaletteDialog(props: {
     return options;
   })();
   const defaultAddProjectEnvironmentId =
+    addProjectEnvironmentOptions.find(
+      (option) => option.isConnected && option.environmentId === environmentScopeId,
+    )?.environmentId ??
     addProjectEnvironmentOptions
       .filter((option) => option.isConnected)
-      .toSorted(compareAddProjectEnvironmentBaseOrder)[0]?.environmentId ?? null;
+      .toSorted(compareAddProjectEnvironmentBaseOrder)[0]?.environmentId ??
+    null;
   const wslAddProjectEnvironmentOption =
     addProjectEnvironmentOptions
       .filter((option) => {

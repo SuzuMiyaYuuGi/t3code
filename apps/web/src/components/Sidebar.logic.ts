@@ -1216,6 +1216,7 @@ export function resolveScopedNewThreadProjectRef<
   return (
     (input.viewed && memberAt(input.viewed.environmentId, input.viewed.projectId)) ??
     memberAt(group.environmentId, group.id) ??
+    group.memberProjectRefs[0] ??
     null
   );
 }
@@ -1841,11 +1842,4 @@ export function threadGroupDestinations(input: {
   }));
 }
 
-/** A saved machine scope is valid only while at least two environments exist. */
-export function resolveSidebarEnvironmentScope(
-  scope: string | null,
-  environmentIds: readonly string[],
-): string | null {
-  if (scope === null || environmentIds.length < 2) return null;
-  return environmentIds.includes(scope) ? scope : null;
-}
+export { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";

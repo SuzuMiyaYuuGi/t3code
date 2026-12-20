@@ -1370,11 +1370,34 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroups: chosenProjectGroups,
     scopedProjectKeys: chosenScopeProjectKeys,
   } = resolveSidebarProjectScope({
-    groups: projectGroups,
+    groups: machineScopedProjectGroups,
     keys: persistedProjectScopeKeys,
     settings: projectGroupingSettings,
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
   });
+  const scopedProjectGroups = chosenProjectGroups
+    .map((group) => {
+      if (environmentScopeId === null) return group;
+      const memberProjectRefs = group.memberProjectRefs.filter(
+        (ref) => ref.environmentId === environmentScopeId,
+      );
+      const memberProjects = group.memberProjects.filter(
+        (project) => project.environmentId === environmentScopeId,
+      );
+      return {
+        ...group,
+        ...(memberProjectRefs[0] ? { environmentId: memberProjectRefs[0].environmentId } : {}),
+        memberProjectRefs,
+        memberProjects,
+      };
+    })
+    .filter((group) => group.memberProjectRefs.length > 0);
+  const projectScopeKeysForMachine =
+    machineProjectKeys === null
+      ? chosenScopeProjectKeys
+      : chosenScopeProjectKeys === null
+        ? machineProjectKeys
+        : new Set([...chosenScopeProjectKeys].filter((key) => machineProjectKeys.has(key)));
   const isSearchingThreads = threadSearchQuery.trim().length > 0;
   const threads = useQuietThreadShells(isSearchingThreads);
   const promotingDraftThreadKeys = usePromotingDraftThreadKeys();
@@ -1413,7 +1436,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeKey: routeRevealKey,
     routeKeyInPlace,
     isSearching: isSearchingThreads,
-    scopedProjectKeys: chosenScopeProjectKeys,
+    scopedProjectKeys: projectScopeKeysForMachine,
     delegatedUnderParent,
     // An unsent draft's key names no thread, so it never scans the list.
     findThread: (key) =>
@@ -1450,20 +1473,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
   const rowLayout = resolveCachedSidebarRowLayout(storedRowLayout);
-  const scopedProjectGroups = revealWidensScope
-    ? []
-    : chosenProjectGroups.filter(
-        (group) =>
-          environmentScopeId === null ||
-          group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
-      );
-  const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
-  const projectScopeKeysForMachine =
-    machineProjectKeys === null
-      ? chosenScopeProjectKeys
-      : chosenScopeProjectKeys === null
-        ? machineProjectKeys
-        : new Set([...chosenScopeProjectKeys].filter((key) => machineProjectKeys.has(key)));
+  const visibleProjectGroups = revealWidensScope ? [] : scopedProjectGroups;
+  const scopedProjectRefs = visibleProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? machineProjectKeys : projectScopeKeysForMachine;
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
@@ -1474,8 +1485,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           }),
         )
       : undefined;
-  const threadSearch = useThreadSearch(connectedEnvironmentIds, threadSearchQuery, {
-    ...(scopedProjectGroups.length === 0
+  const searchEnvironmentIds =
+    environmentScopeId === null
+      ? connectedEnvironmentIds
+      : connectedEnvironmentIds.filter((id) => id === environmentScopeId);
+  const threadSearch = useThreadSearch(searchEnvironmentIds, threadSearchQuery, {
+    ...(visibleProjectGroups.length === 0
       ? {}
       : { projectIdsByEnvironment: groupProjectIdsByEnvironment(scopedProjectRefs) }),
     ...(searchEnvironmentLabels === undefined
@@ -1629,13 +1644,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     routeRowThreadKey,
     departingThreadKey,
     folderGroups: boringSidebarEnabled
-      ? scopedProjectGroups.length === 0
+      ? visibleProjectGroups.length === 0
         ? // An archived project keeps a folder for its active threads, below the rest.
-          [...scopeGroups, ...projectGroups.filter((project) => project.archived)]
-        : scopedProjectGroups
+          [...scopeGroups, ...machineScopedProjectGroups.filter((project) => project.archived)]
+        : visibleProjectGroups
       : null,
     keepEmptyFolders: (group) =>
-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
+      visibleProjectGroups.length > 0 || (group.pinned && !group.archived),
   });
 
   const splitPaneRefs = useSplitViewStore(selectSplitPaneRefs);
@@ -4075,7 +4090,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       shouldCreateNewThreadInCurrentProject(
         event?.shiftKey ?? false,
         scopeGroups.length,
-        projectGroups.length,
+        machineScopedProjectGroups.length,
       )
     ) {
       if (isMobile) setOpenMobile(false);
@@ -4096,7 +4111,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const newThreadShortcutLabel =
     shortcutLabelForCommand(keybindings, "chat.new") ??
-    (shouldCreateNewThreadInCurrentProject(false, scopeGroups.length, projectGroups.length)
+    (shouldCreateNewThreadInCurrentProject(
+      false,
+      scopeGroups.length,
+      machineScopedProjectGroups.length,
+    )
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
@@ -4175,13 +4194,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   onEnvironmentChange={(next) => {
                     clearSelection();
                     setEnvironmentScopeId(next);
+                    const nextMachineProjectGroups =
+                      next === null
+                        ? projectGroups
+                        : projectGroups.filter((group) =>
+                            group.memberProjectRefs.some((ref) => ref.environmentId === next),
+                          );
+                    const nextProjectScopeKeys = resolveSidebarProjectScope({
+                      groups: nextMachineProjectGroups,
+                      keys: persistedProjectScopeKeys,
+                      settings: projectGroupingSettings,
+                      canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
+                    }).projectScopeKeys;
+                    setPersistedProjectScopeKeys(nextProjectScopeKeys);
                     scrollSidebarToTop(sidebarContentRef.current);
                   }}
                 />
               </div>
             ) : null}
             <SidebarThreadHeader
-              hasProjects={projectGroups.length > 0}
+              hasProjects={machineScopedProjectGroups.length > 0}
               projectScope={
                 <SidebarProjectScopeMenu
                   scopeGroups={scopeGroups}
@@ -4198,14 +4230,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 />
               }
               onNewThread={handleNewThreadClick}
-              newThreadDisabled={projects.length === 0}
+              newThreadDisabled={machineScopedProjectGroups.length === 0}
               newThreadShortcutLabel={newThreadShortcutLabel}
               newThreadInProjectShortcutLabel={newThreadInProjectShortcutLabel}
               showNewThreadInProjectHint={
                 !shouldCreateNewThreadInCurrentProject(
                   false,
                   scopeGroups.length,
-                  projectGroups.length,
+                  machineScopedProjectGroups.length,
                 )
               }
               searchInputRef={threadSearchInputRef}

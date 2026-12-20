@@ -238,6 +238,7 @@ vi.mock("../lib/t3ProjectFileDefaults", () => ({
 vi.mock("../lib/utils", () => ({
   newDraftId: () => "draft-delayed",
   newThreadId: () => "thread-delayed",
+  randomUUID: () => "test-uuid",
 }));
 vi.mock("@t3tools/client-runtime/state/project-grouping", () => ({
   deriveLogicalProjectKeyFromSettings: () => "remote-project",
@@ -405,6 +406,22 @@ describe("default project selection", () => {
         [],
         "last-used:project",
       ),
+    ).toEqual({ environmentId: "first", projectId: "project" });
+  });
+
+  it("drops a stale selected environment before choosing a default project", () => {
+    const project = {
+      id: "project" as ProjectId,
+      environmentId: "first" as EnvironmentId,
+      workspaceRoot: "/first",
+      title: "first",
+      defaultModelSelection: null,
+      scripts: [],
+      createdAt: "2026-11-09T00:00:00.000Z",
+      updatedAt: "2026-11-09T00:00:00.000Z",
+    };
+    expect(
+      resolveDefaultProjectRef([project], [], "missing:project", true, undefined, null),
     ).toEqual({ environmentId: "first", projectId: "project" });
   });
 });

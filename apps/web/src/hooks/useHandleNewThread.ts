@@ -60,6 +60,8 @@ import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { useEnvironments } from "../state/environments";
+import { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
 
 export const LAST_USED_PROJECT_STORAGE_KEY = "t3code:last-used-project:v1";
 export const lastUsedProjectKeySchema = Schema.NullOr(Schema.String);
@@ -484,7 +486,9 @@ export function resolveDefaultProjectRef(
 
 export function useHandleNewThread() {
   const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const sidebarEnvironmentScopeId = useUiStateStore((store) => store.sidebarEnvironmentScopeId);
+  const sidebarEnvironmentScopeSetting = useUiStateStore(
+    (store) => store.sidebarEnvironmentScopeId,
+  );
   const [lastUsedProjectKey] = useLocalStorage(
     LAST_USED_PROJECT_STORAGE_KEY,
     null,
@@ -506,8 +510,13 @@ export function useHandleNewThread() {
       : null,
   );
   const projects = useProjects();
+  const { environments } = useEnvironments();
   const handleNewThread = useNewThreadHandler();
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const sidebarEnvironmentScopeId = resolveSidebarEnvironmentScope(
+    sidebarEnvironmentScopeSetting,
+    environments.map((environment) => environment.environmentId),
+  );
   const defaultProjectRef = resolveDefaultProjectRef(
     projects,
     projectOrder,

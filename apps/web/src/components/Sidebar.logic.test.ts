@@ -1123,6 +1123,21 @@ describe("resolveScopedNewThreadProjectRef", () => {
       }),
     ).toBe(remote);
   });
+
+  it("falls back to the scoped member when the grouped representative is elsewhere", () => {
+    const grouped = {
+      environmentId: "env-primary",
+      id: "api-primary",
+      memberProjectRefs: [remote],
+    };
+    expect(
+      resolveScopedNewThreadProjectRef({
+        shiftKey: false,
+        scopedProjectGroups: [grouped],
+        viewed: null,
+      }),
+    ).toBe(remote);
+  });
 });
 
 describe("applySidebarThreadDrop", () => {
