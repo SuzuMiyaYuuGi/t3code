@@ -31,14 +31,16 @@ scoped sidebar until the machine selector changes.
 
 **Implementation evidence:** `apps/web/src/components/sidebar/SidebarEnvironmentScope.tsx`,
 `apps/web/src/components/Sidebar.tsx`, `apps/web/src/components/Sidebar.logic.ts`,
-`apps/web/src/components/CommandPalette.tsx`, `apps/web/src/hooks/useHandleNewThread.ts`,
-`apps/web/src/sidebarEnvironmentScope.ts`, `apps/web/src/components/ThreadNotificationCoordinator.tsx`,
-`apps/web/src/uiStateStore.ts`, and the vendored `apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`
-with their focused tests.
+`apps/web/src/components/CommandPalette.tsx`, `apps/web/src/components/CommandPaletteThreadItems.tsx`,
+`apps/web/src/hooks/useHandleNewThread.ts`, `apps/web/src/sidebarEnvironmentScope.ts`,
+`apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/web/src/uiStateStore.ts`, and the
+vendored `apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`.
 
 **Recorded validation:** focused web format, lint, type checks, and 66 unit tests pass across
-`Sidebar.logic.test.ts`, `useHandleNewThread.test.ts`, and `uiStateStore.test.ts`. The changed
-notification coordinator also passes the targeted type-aware check. A clean Linux desktop build
+`Sidebar.logic.test.ts`, `useHandleNewThread.test.ts`, and `uiStateStore.test.ts`. These tests do
+not directly exercise the notification coordinator. The changed notification coordinator also
+passes the targeted type-aware check, and the web production bundle builds successfully from the
+vendored Words archive. A clean Linux desktop build
 could not run on this host because the required Rust target and `libsecret` development headers
 are unavailable. The existing host-specific AppImage in `release/` was built with
 `T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true`, so it is not a release artifact and is not evidence of a

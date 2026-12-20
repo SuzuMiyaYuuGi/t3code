@@ -52,6 +52,7 @@ import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScope,
 } from "../sidebarProjectGrouping";
+import { isPickableProjectMember } from "@t3tools/client-runtime/state/project-grouping";
 import { useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
@@ -93,8 +94,10 @@ export function startThreadNotifications(
   const watched = new Map<EnvironmentId, WatchedEnvironment>();
   let notificationSequence = 0;
   let scopedProjectKeys: ReadonlySet<string> | null = null;
+  let scopedEnvironmentId: string | null = null;
   const inProjectScope = (environmentId: EnvironmentId, thread: EnvironmentThreadShell) =>
-    scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${thread.projectId}`);
+    (scopedEnvironmentId === null || scopedEnvironmentId === environmentId) &&
+    (scopedProjectKeys === null || scopedProjectKeys.has(`${environmentId}:${thread.projectId}`));
 
   const visitedAtMs = (thread: EnvironmentThreadShell) =>
     thread.lastVisitedAt ? Date.parse(thread.lastVisitedAt) : Number.NEGATIVE_INFINITY;
@@ -160,6 +163,7 @@ export function startThreadNotifications(
       return (
         hidden.has(key) ||
         (live !== null && !live.has(key)) ||
+        (scopedEnvironmentId !== null && scopedEnvironmentId !== ref.environmentId) ||
         (scopedProjectKeys !== null && (!state || !inProjectScope(ref.environmentId, state.thread)))
       );
     };
@@ -526,15 +530,21 @@ export function startThreadNotifications(
             .filter((group) =>
               group.memberProjectRefs.some((ref) => ref.environmentId === environmentScopeId),
             )
-            .map((group) => ({
-              ...group,
-              memberProjectRefs: group.memberProjectRefs.filter(
+            .map((group) => {
+              const memberProjectRefs = group.memberProjectRefs.filter(
                 (ref) => ref.environmentId === environmentScopeId,
-              ),
-              memberProjects: group.memberProjects.filter(
+              );
+              const memberProjects = group.memberProjects.filter(
                 (project) => project.environmentId === environmentScopeId,
-              ),
-            }));
+              );
+              return {
+                ...group,
+                memberProjectRefs,
+                memberProjects,
+                archived: memberProjects.every((project) => !isPickableProjectMember(project)),
+              };
+            });
+    scopedEnvironmentId = environmentScopeId;
     const scope = resolveSidebarProjectScope({
       groups: machineScopedGroups,
       keys: useUiStateStore.getState().sidebarProjectScopeKeys,
@@ -543,15 +553,7 @@ export function startThreadNotifications(
     // A machine selection is itself a scope. `resolveSidebarProjectScope` returns
     // null when no project filter is selected, which would otherwise let
     // notifications from every environment through.
-    scopedProjectKeys =
-      scope.scopedProjectKeys ??
-      (environmentScopeId === null
-        ? null
-        : new Set(
-            machineScopedGroups.flatMap((group) =>
-              group.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
-            ),
-          ));
+    scopedProjectKeys = scope.scopedProjectKeys;
     closeHiddenPending();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {
