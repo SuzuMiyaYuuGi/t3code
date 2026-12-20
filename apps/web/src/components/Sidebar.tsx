@@ -1362,6 +1362,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const machineScopedProjectGroups = scopeSidebarProjectGroupsToEnvironment(
     projectGroups,
     environmentScopeId,
+    primaryEnvironmentId,
   );
   const scopeGroups = pickableProjectGroups(machineScopedProjectGroups);
   const {
@@ -1369,7 +1370,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     projectGroups: chosenProjectGroups,
     scopedProjectKeys: chosenScopeProjectKeys,
   } = resolveSidebarProjectScope({
-    groups: machineScopedProjectGroups,
+    groups: projectGroups,
     keys: persistedProjectScopeKeys,
     settings: projectGroupingSettings,
     canClearMissingScope: allProjectSnapshotsReady && allProjectConfigsReady,
@@ -1377,6 +1378,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const scopedProjectGroups = scopeSidebarProjectGroupsToEnvironment(
     chosenProjectGroups,
     environmentScopeId,
+    primaryEnvironmentId,
   ).filter((group) => group.memberProjectRefs.length > 0);
   const projectScopeKeysForMachine =
     machineProjectKeys === null
@@ -1516,13 +1518,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : projectGroups.find((group) => group.projectKey === draggedProjectKey);
   const dropProject = useStableCallback((target: SidebarProjectSnapshot) => {
     if (!draggedProject) return;
-    useUiStateStore
-      .getState()
-      .reorderProjects(
-        projectGroups,
-        projectGroups.indexOf(draggedProject),
-        projectGroups.indexOf(target),
-      );
+    const from = projectGroups.findIndex((group) => group.projectKey === draggedProject.projectKey);
+    const to = projectGroups.findIndex((group) => group.projectKey === target.projectKey);
+    if (from < 0 || to < 0) return;
+    useUiStateStore.getState().reorderProjects(projectGroups, from, to);
     setDraggedProjectKey(null);
   });
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {

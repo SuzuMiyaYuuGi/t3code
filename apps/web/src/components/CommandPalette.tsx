@@ -781,6 +781,7 @@ function OpenCommandPaletteDialog(props: {
   const machineScopedProjectGroups = scopeSidebarProjectGroupsToEnvironment(
     projectGroups,
     environmentScopeId,
+    primaryEnvironmentId,
   );
   const contextualProjectRef = resolveThreadActionProjectRef({
     activeDraftThread,

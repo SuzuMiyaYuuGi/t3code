@@ -34,13 +34,15 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/components/CommandPalette.tsx`, `apps/web/src/components/CommandPaletteThreadItems.tsx`,
 `apps/web/src/hooks/useHandleNewThread.ts`, `apps/web/src/sidebarEnvironmentScope.ts`,
 `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/web/src/uiStateStore.ts`, and the
-vendored `apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`. Focused tests are
+`apps/web/src/sidebarProjectGrouping.ts`, and the vendored
+`apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`. Focused tests are
 `apps/web/src/components/Sidebar.logic.test.ts`, `apps/web/src/hooks/useHandleNewThread.test.ts`,
-and `apps/web/src/uiStateStore.test.ts`.
+`apps/web/src/uiStateStore.test.ts`, `apps/web/src/sidebarProjectGrouping.test.ts`, and
+`apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts`.
 
-**Recorded validation:** focused web format, lint, type checks, and 66 unit tests pass across
-`Sidebar.logic.test.ts`, `useHandleNewThread.test.ts`, and `uiStateStore.test.ts`. These tests do
-not directly exercise the notification coordinator. The changed web files pass the targeted
+**Recorded validation:** the machine-scope test slice passes across the focused sidebar, new-thread,
+project-grouping, UI-state, and notification-logic tests. These tests do not directly exercise the
+notification coordinator's live subscriptions. The changed web files pass the targeted
 type-aware check, and the web production bundle builds successfully from the vendored Words
 archive. A clean Linux desktop build
 could not run on this host because the required Rust target and `libsecret` development headers

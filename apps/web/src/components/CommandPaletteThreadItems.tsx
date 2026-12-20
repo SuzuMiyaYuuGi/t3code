@@ -113,12 +113,13 @@ function PaletteThreadPullRequestNumber({ thread }: { thread: SidebarThreadSumma
   );
 }
 
-function useConnectedThreadSearch(query: string) {
+function useConnectedThreadSearch(query: string, environmentScopeId: string | null) {
   const { environments } = useEnvironments();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const environmentIds: ReadonlyArray<EnvironmentId> = environments
     .filter((environment) => environment.connection.phase === "connected")
-    .map((environment) => environment.environmentId);
+    .map((environment) => environment.environmentId)
+    .filter((id) => environmentScopeId === null || id === environmentScopeId);
   // The palette matches environment names when there are several; older rows must match the same.
   const environmentLabels =
     environments.length > 1
@@ -231,7 +232,7 @@ export function useCommandPaletteThreadItems(input: {
   } = input;
   const messages = useMessages();
   const navigate = useNavigate();
-  const messageSearch = useConnectedThreadSearch(threadSearchQuery);
+  const messageSearch = useConnectedThreadSearch(threadSearchQuery, environmentScopeId);
   const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   // Ranking is relative to when the palette opened, so rows do not reorder as time passes.
   const [now] = useState(() => Date.now());

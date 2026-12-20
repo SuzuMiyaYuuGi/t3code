@@ -30,12 +30,14 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   buildSidebarProjectSnapshots,
   resolveSidebarProjectScopeKeys,
+  scopeSidebarProjectGroupsToEnvironment,
 } from "../sidebarProjectGrouping";
 import { readProjects, readThreadShell } from "../state/entities";
 import { defaultProjectFallbackReadyAtom } from "../state/projects";
 import { environmentPresentations } from "../state/presentation";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { readEnvironmentScope } from "../state/session";
+import { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
@@ -91,6 +93,10 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         ? drafts.getDraftThread(target.threadRef)
         : drafts.getDraftSession(target.draftId)
       : null;
+    const environmentScopeId = resolveSidebarEnvironmentScope(
+      useUiStateStore.getState().sidebarEnvironmentScopeId,
+      [...appAtomRegistry.get(environmentPresentations.presentationsAtom).keys()],
+    );
     return {
       activeDraftThread,
       activeThread: activeThread ?? undefined,
@@ -100,6 +106,7 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         lastUsedProjectKey,
         appAtomRegistry.get(defaultProjectFallbackReadyAtom(lastUsedProjectKey)),
         selectProjectGroupingSettings(getClientSettings()),
+        environmentScopeId,
       ),
       handleNewThread,
     };
@@ -158,13 +165,23 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
           keys: useUiStateStore.getState().sidebarProjectScopeKeys,
           settings: selectProjectGroupingSettings(settings),
         });
+        const environmentScopeId = resolveSidebarEnvironmentScope(
+          useUiStateStore.getState().sidebarEnvironmentScopeId,
+          [...appAtomRegistry.get(environmentPresentations.presentationsAtom).keys()],
+        );
+        const machineGroups = scopeSidebarProjectGroupsToEnvironment(
+          groups,
+          environmentScopeId,
+          appAtomRegistry.get(primaryEnvironmentIdAtom),
+        );
         const { activeThread, activeDraftThread } = readThreadContext();
+        const scopedGroups = pickableProjectGroups(machineGroups).filter(
+          (group) => scopeKeys.length === 0 || scopeKeys.includes(group.projectKey),
+        );
         const scopedProjectRef = resolveScopedNewThreadProjectRef({
           shiftKey: false,
           // The folder sidebar's header button always opens the picker.
-          scopedProjectGroups: settings.boringSidebarEnabled
-            ? []
-            : pickableProjectGroups(groups).filter((group) => scopeKeys.includes(group.projectKey)),
+          scopedProjectGroups: settings.boringSidebarEnabled ? [] : scopedGroups,
           viewed: activeThread ?? activeDraftThread,
         });
         if (scopedProjectRef) {
@@ -175,8 +192,8 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         if (
           !shouldCreateNewThreadInCurrentProject(
             false,
-            groups.filter((group) => !group.archived).length,
-            groups.length,
+            machineGroups.filter((group) => !group.archived).length,
+            machineGroups.length,
           )
         ) {
           claim(event);

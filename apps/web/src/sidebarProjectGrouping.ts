@@ -39,6 +39,8 @@ export type EnvironmentPresence = "local-only" | "remote-only" | "mixed";
 export interface SidebarProjectGroupMember extends Project {
   physicalProjectKey: string;
   environmentLabel: string | null;
+  isDesktopLocalEnvironment?: boolean;
+  isWslEnvironment?: boolean;
 }
 
 export interface SidebarProjectSnapshot extends Project {
@@ -77,24 +79,62 @@ export interface SidebarProjectPickerEntry {
 export function scopeSidebarProjectGroupsToEnvironment(
   groups: ReadonlyArray<SidebarProjectSnapshot>,
   environmentId: string | null,
+  primaryEnvironmentId: EnvironmentId | null = null,
 ): SidebarProjectSnapshot[] {
   if (environmentId === null) return [...groups];
   return groups
     .filter((group) => group.memberProjectRefs.some((ref) => ref.environmentId === environmentId))
-    .map((group) => {
+    .flatMap((group) => {
       const memberProjectRefs = group.memberProjectRefs.filter(
         (ref) => ref.environmentId === environmentId,
       );
       const memberProjects = group.memberProjects.filter(
         (project) => project.environmentId === environmentId,
       );
-      return {
-        ...group,
-        ...(memberProjectRefs[0] ? { environmentId: memberProjectRefs[0].environmentId } : {}),
-        memberProjectRefs,
-        memberProjects,
-        archived: memberProjects.every((project) => !isPickableProjectMember(project)),
-      };
+      if (memberProjects.length === 0) return [];
+      const pickableMembers = memberProjects.filter(isPickableProjectMember);
+      const representative =
+        selectGroupDefaultProject(pickableMembers.length > 0 ? pickableMembers : memberProjects) ??
+        memberProjects[0]!;
+      const hasLocal =
+        primaryEnvironmentId !== null &&
+        memberProjects.some((member) => member.environmentId === primaryEnvironmentId);
+      const remoteMembers =
+        primaryEnvironmentId === null
+          ? []
+          : memberProjects.filter((member) => member.environmentId !== primaryEnvironmentId);
+      const remoteEnvironmentLabels = remoteMembers
+        .flatMap((member) => (member.environmentLabel ? [member.environmentLabel] : []))
+        .filter((label, index, labels) => labels.indexOf(label) === index);
+      const allRemoteMembersAreDesktopLocal =
+        remoteMembers.length > 0 &&
+        remoteMembers.every((member) => member.isDesktopLocalEnvironment === true);
+      const allRemoteMembersAreWsl =
+        remoteMembers.length > 0 &&
+        remoteMembers.every((member) => member.isWslEnvironment === true);
+      return [
+        {
+          ...group,
+          ...representative,
+          ...(memberProjectRefs[0] ? { environmentId: memberProjectRefs[0].environmentId } : {}),
+          memberProjectRefs,
+          memberProjects,
+          groupedProjectCount: memberProjects.length,
+          pinned: memberProjects.some((project) => project.pinnedAt != null),
+          archived: memberProjects.every((project) => !isPickableProjectMember(project)),
+          environmentPresence:
+            primaryEnvironmentId === null
+              ? "local-only"
+              : hasLocal && remoteMembers.length > 0
+                ? "mixed"
+                : remoteMembers.length > 0
+                  ? "remote-only"
+                  : "local-only",
+          allRemoteMembersAreDesktopLocal,
+          allRemoteMembersAreWsl,
+          remoteEnvironmentLabels,
+        },
+      ];
     });
 }
 
@@ -238,6 +278,10 @@ export function buildSidebarProjectSnapshots(
         ...project,
         physicalProjectKey,
         environmentLabel: input.resolveEnvironmentLabel(project.environmentId),
+        isDesktopLocalEnvironment: (input.isDesktopLocalEnvironment ?? (() => false))(
+          project.environmentId,
+        ),
+        isWslEnvironment: (input.isWslEnvironment ?? (() => false))(project.environmentId),
       }),
     );
     const representative =
