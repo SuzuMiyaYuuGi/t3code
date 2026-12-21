@@ -1,3 +1,4 @@
+import * as ThreadGroupService from "../threadGroups/ThreadGroupService.ts";
 import { FetchHttpClient } from "effect/http";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -4008,12 +4009,13 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
           group,
           expectedGroup,
         });
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ threadGroupsEnabled: false });
       // Clients hide groups while the Labs setting is off. One that still writes is refused.
       assert.instanceOf(
         yield* setGroup("lifecycle-group-off").pipe(Effect.flip),
         Orchestrator.OrchestratorDispatchError,
       );
-      const settings = yield* ServerSettings.ServerSettingsService;
       yield* settings.updateSettings({ threadGroupsEnabled: true });
       yield* setGroup("lifecycle-group");
       // The group the thread already has is accepted and changes nothing. Its retry replays.
@@ -7365,3 +7367,94 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
     );
   },
 );
+
+const layerThreadGroupsTest = ThreadGroupService.layer.pipe(
+  Layer.provideMerge(layerTest),
+  Layer.provide(SqlitePersistence.layerMemory),
+);
+
+it.layer(layerThreadGroupsTest)("thread groups", (it) => {
+  it.effect("deleting a group moves its threads out with per-thread events and keeps them", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const groups = yield* ThreadGroupService.ThreadGroupService;
+      const projectId = ProjectId.make("thread-groups-project");
+      yield* seedProject({
+        projectId,
+        title: "Groups project",
+        workspaceRoot: "/workspace/groups",
+        defaultModelSelection: null,
+        createdAt: "2026-12-01T00:00:00.000Z",
+      });
+      const groupId = "group-work";
+      const created = yield* groups.upsert({
+        id: groupId,
+        name: "Work",
+        color: "blue",
+        icon: { kind: "emoji", emoji: "💼" },
+        orderKey: "m",
+      });
+      assert.equal(created.name, "Work");
+      const renamed = yield* groups.upsert({ ...created, name: "Clients" });
+      assert.deepEqual((yield* groups.list()).groups, [renamed]);
+
+      const threadIds = ["thread-groups-a", "thread-groups-b", "thread-groups-c"].map((id) =>
+        ThreadId.make(id),
+      );
+      for (const threadId of threadIds) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(`${threadId}:create`),
+          threadId,
+          projectId,
+          title: threadId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+      }
+      const [first, second, outside] = threadIds as [ThreadId, ThreadId, ThreadId];
+      // An archived member keeps its group, so it leaves the group too.
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        commandId: CommandId.make("thread-groups-archive"),
+        threadId: second,
+      });
+      for (const threadId of [first, second]) {
+        const set = yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          commandId: CommandId.make(`${threadId}:group`),
+          threadId,
+          group: renamed,
+        });
+        assert.deepEqual(
+          set.storedEvents.map((stored) => stored.event.type),
+          ["thread.tags-updated"],
+        );
+      }
+      const shells = yield* orchestrator.getShellSnapshot();
+      const groupOf = (threadId: ThreadId) =>
+        [...shells.threads, ...shells.archivedThreads].find((thread) => thread.id === threadId)
+          ?.group?.id;
+      assert.equal(groupOf(first), groupId);
+      assert.equal(groupOf(second), groupId);
+      assert.isUndefined(groupOf(outside));
+
+      yield* groups.upsert({ ...renamed, name: "Edited", orderKey: "z" });
+      assert.equal((yield* orchestrator.getThreadProjection(first)).thread.group?.name, "Edited");
+      assert.equal((yield* orchestrator.getThreadProjection(second)).thread.group?.orderKey, "z");
+      yield* groups.delete({ id: groupId });
+      assert.deepEqual((yield* groups.list()).groups, []);
+      for (const threadId of [first, second]) {
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        assert.isNull(projection.thread.group ?? null);
+        assert.isNull(projection.thread.deletedAt);
+      }
+      assert.isNotNull((yield* orchestrator.getThreadProjection(second)).thread.archivedAt);
+    }),
+  );
+});

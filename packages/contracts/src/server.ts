@@ -849,6 +849,21 @@ export type ServerPrepareTriageResult = typeof ServerPrepareTriageResult.Type;
  */
 export const TRIAGE_PROMPT_FILE_NAME = "triage-playbook.md";
 
+export const SERVER_SKILL_FILE_MAX_BYTES = 512 * 1024;
+export const ServerReadSkillInput = Schema.Struct({
+  path: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+});
+export type ServerReadSkillInput = typeof ServerReadSkillInput.Type;
+export const ServerReadSkillResult = Schema.Struct({
+  path: TrimmedNonEmptyString,
+  contents: Schema.String,
+});
+export type ServerReadSkillResult = typeof ServerReadSkillResult.Type;
+export class ServerReadSkillError extends Schema.TaggedError<ServerReadSkillError>()(
+  "ServerReadSkillError",
+  { message: TrimmedNonEmptyString, cause: Schema.optional(Schema.Defect()) },
+) {}
+
 export class ServerPrepareTriageError extends Schema.TaggedError<ServerPrepareTriageError>()(
   "ServerPrepareTriageError",
   { cause: Schema.optional(Schema.Defect()) },

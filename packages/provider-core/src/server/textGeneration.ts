@@ -82,6 +82,21 @@ export interface ThreadTitleGenerationResult {
   needsRefinement?: boolean | undefined;
 }
 
+export interface PromptSuggestionGenerationInput {
+  projectId?: ProjectId | null | undefined;
+  cwd: string;
+  /** Recent USER/ASSISTANT transcript. Providers receive at most the bounded prompt context. */
+  conversation: string;
+  /** Extra user guidance for the suggestion (client `promptSuggestionInstructions`). */
+  instructions?: string | undefined;
+  /** What model and provider to use for generation. */
+  modelSelection: ModelSelection;
+}
+
+export interface PromptSuggestionGenerationResult {
+  suggestion: string | null;
+}
+
 export interface ReviewGuideStackLayer {
   readonly number: number;
   readonly title: string | null;
@@ -141,6 +156,10 @@ export interface ProviderTextGeneration {
   readonly generateThreadTitle: (
     input: ThreadTitleGenerationInput,
   ) => Effect.Effect<ThreadTitleGenerationResult, TextGenerationError>;
+
+  readonly generatePromptSuggestion?: (
+    input: PromptSuggestionGenerationInput,
+  ) => Effect.Effect<PromptSuggestionGenerationResult, TextGenerationError>;
 
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,

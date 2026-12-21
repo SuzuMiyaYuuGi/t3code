@@ -353,6 +353,20 @@ export function readHtmlRenderLinkRequest(data: unknown):
     : undefined;
 }
 
+/** Extract an absolute host path only from a same-origin frame link. */
+export function htmlRenderHostFilePath(url: string, frameSrc: string): string | null {
+  try {
+    const target = new URL(url);
+    const frame = new URL(frameSrc);
+    if (target.origin !== frame.origin || target.pathname.startsWith("/api/")) return null;
+    let path = decodeURIComponent(target.pathname);
+    if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
+    return path.length > 1 && !path.endsWith("/") ? path : null;
+  } catch {
+    return null;
+  }
+}
+
 interface HtmlRenderImage {
   readonly src: string;
   readonly name: string;
@@ -554,7 +568,15 @@ const blankNonMarkup = (html: string) => {
 
 export function injectHtmlRenderBootstrap(html: string): string {
   const scan = blankNonMarkup(html);
-  const markup = bootstrapMarkup(scan);
+  return insertHeadMarkup(html, scan, bootstrapMarkup(scan));
+}
+
+const HOST_FILE_LINK_SCRIPT = `(function(){if(window.parent===window)return;var n=0;document.addEventListener("click",function(e){var l=e.isTrusted&&!e.defaultPrevented&&e.button===0?e.composedPath().find(function(t){return t&&t.matches&&t.matches("a[href]");}):null,u,h;if(!l)return;try{u=new URL(l.getAttribute("href"),document.baseURI);h=new URL(location.href);}catch(x){return;}if(u.origin!==h.origin||u.pathname.indexOf("/api/")===0||u.pathname.endsWith("/"))return;e.preventDefault();window.parent.postMessage({jsonrpc:"2.0",id:"t3-host-link-"+(++n),method:${JSON.stringify(OPEN_LINK_METHOD)},params:{url:u.href,metaKey:e.metaKey,ctrlKey:e.ctrlKey}},"*");});})();`;
+export function injectHostFileLinkBridge(html: string): string {
+  return insertHeadMarkup(html, blankNonMarkup(html), `<script>${HOST_FILE_LINK_SCRIPT}</script>`);
+}
+
+function insertHeadMarkup(html: string, scan: string, markup: string): string {
   const headOpen = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
   if (headOpen) {
     const at = headOpen.index + headOpen[0].length;

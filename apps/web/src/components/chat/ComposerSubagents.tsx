@@ -49,9 +49,11 @@ function runLabel(run: SubagentRunSummary, resolve: MessageResolver = mSource): 
 }
 
 function runMetadata(run: SubagentRunSummary, resolve: MessageResolver = mSource): string {
-  const values = [run.model, run.reasoningEffort ? `${run.reasoningEffort} effort` : null].filter(
-    (value): value is string => Boolean(value),
-  );
+  const values = [
+    run.role && run.role !== run.title ? run.role : null,
+    run.model,
+    run.reasoningEffort ? `${run.reasoningEffort} effort` : null,
+  ].filter((value): value is string => Boolean(value));
   return values.length > 0 ? values.join(" · ") : resolve(msg("Model and effort unavailable"));
 }
 

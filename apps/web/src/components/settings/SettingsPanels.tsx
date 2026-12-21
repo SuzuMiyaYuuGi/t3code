@@ -654,6 +654,9 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.addProjectBaseDirectory !== DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory
       ? [gt`Add project base directory`]
       : []),
+    ...(settings.newFolderLocation !== DEFAULT_UNIFIED_SETTINGS.newFolderLocation
+      ? [gt`New folder location`]
+      : []),
     ...(settings.ghqCloneLayout !== DEFAULT_UNIFIED_SETTINGS.ghqCloneLayout
       ? [gt`Clone into host folders`]
       : []),
@@ -790,6 +793,7 @@ export function useSettingsRestore(onRestored?: () => void) {
       newWorktreesStartFromOrigin: DEFAULT_UNIFIED_SETTINGS.newWorktreesStartFromOrigin,
       addProjectBaseDirectory: DEFAULT_UNIFIED_SETTINGS.addProjectBaseDirectory,
       ghqCloneLayout: DEFAULT_UNIFIED_SETTINGS.ghqCloneLayout,
+      newFolderLocation: DEFAULT_UNIFIED_SETTINGS.newFolderLocation,
       confirmThreadArchive: DEFAULT_UNIFIED_SETTINGS.confirmThreadArchive,
       confirmTerminalClose: DEFAULT_UNIFIED_SETTINGS.confirmTerminalClose,
       confirmThreadDelete: DEFAULT_UNIFIED_SETTINGS.confirmThreadDelete,
@@ -985,7 +989,11 @@ export function GeneralSettingsPanel() {
             >
               <SelectTrigger size="sm" className="w-full sm:w-40" aria-label={gt`Thread ordering`}>
                 <SelectValue>
-                  {clientSettings.sidebarThreadOrderingMode === "last_input" ? (
+                  {clientSettings.sidebarThreadOrderingMode === "created_at" ? (
+                    <T>Newest</T>
+                  ) : clientSettings.sidebarThreadOrderingMode === "updated_at" ? (
+                    <T>Last used</T>
+                  ) : clientSettings.sidebarThreadOrderingMode === "last_input" ? (
                     <T>Last input</T>
                   ) : (
                     <T>Manual</T>
@@ -998,6 +1006,12 @@ export function GeneralSettingsPanel() {
                 </SelectItem>
                 <SelectItem hideIndicator value="last_input">
                   <T>Last input</T>
+                </SelectItem>
+                <SelectItem hideIndicator value="updated_at">
+                  <T>Last used</T>
+                </SelectItem>
+                <SelectItem hideIndicator value="created_at">
+                  <T>Newest</T>
                 </SelectItem>
               </SelectPopup>
             </Select>
@@ -2258,6 +2272,7 @@ export function ThreadsSettingsPanel() {
     true,
   );
   const mixedAddProjectBaseDirectory = useScopedSettingsMixed(["addProjectBaseDirectory"]);
+  const mixedNewFolderLocation = useScopedSettingsMixed(["newFolderLocation"]);
   const mixedTextGenerationModel = useScopedSettingsMixed(["textGenerationModelSelection"]);
 
   return (
@@ -2315,6 +2330,36 @@ export function ThreadsSettingsPanel() {
               checked={settings.ghqCloneLayout}
               onCheckedChange={(checked) => updateSettings({ ghqCloneLayout: Boolean(checked) })}
               aria-label={gt`Clone into host folders`}
+            />
+          }
+        />
+        <SettingsRow
+          serverScoped
+          settingKeys={["newFolderLocation"]}
+          {...setting("new-folder-location")}
+          description={gt`Where New folder creates folders. Leave empty to use the projects folder in the T3 Code home.`}
+          resetAction={
+            settings.newFolderLocation !== DEFAULT_UNIFIED_SETTINGS.newFolderLocation ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset new folder location to default`}
+                onClick={() =>
+                  updateSettings({ newFolderLocation: DEFAULT_UNIFIED_SETTINGS.newFolderLocation })
+                }
+              />
+            ) : null
+          }
+          control={
+            <DraftInput
+              size="sm"
+              className="w-full sm:w-72"
+              value={mixedNewFolderLocation ? "" : settings.newFolderLocation}
+              onCommit={(next) => updateSettings({ newFolderLocation: next })}
+              normalizeDraft={resolvePastedPath}
+              placeholder={
+                mixedNewFolderLocation ? gt`Mixed` : environment?.serverConfig?.newProjectsRoot
+              }
+              spellCheck={false}
+              aria-label={gt`New folder location`}
             />
           }
         />

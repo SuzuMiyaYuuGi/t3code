@@ -530,6 +530,7 @@ const seedRestartCancelledChild = (input: {
   readonly continuationPending: boolean;
   readonly runStatus?: "cancelled" | "completed" | "interrupted";
   readonly lostWork?: OrchestrationV2Run["restartCancelledBackgroundWork"];
+  readonly fallbackModelSelections?: ReadonlyArray<ModelSelection>;
   readonly now: DateTime.Utc;
 }) =>
   Effect.gen(function* () {
@@ -597,6 +598,9 @@ const seedRestartCancelledChild = (input: {
             prompt: `Run ${input.name}.`,
             title: null,
             model: null,
+            ...(input.fallbackModelSelections === undefined
+              ? {}
+              : { fallbackModelSelections: input.fallbackModelSelections }),
             completionWake: input.completionWake,
             status: "running",
             result: null,
@@ -3590,6 +3594,106 @@ it.layer(layerTest)("delegated auto retry", (it) => {
         );
       }),
   );
+  it.effect("hands a usage-limited child to its fallback model instead of failing the task", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const sink = yield* EventSink.EventSinkV2;
+      const now = yield* DateTime.now;
+      const parentThreadId = ThreadId.make("thread:fallback-parent");
+      const projectId = ProjectId.make("project:fallback-parent");
+      const parentRunId = RunId.make("run:fallback-parent");
+      const rootNodeId = NodeId.make("node:fallback-parent");
+      const fallback = { instanceId: modelSelection.instanceId, model: "gpt-6-luna" };
+      yield* seedParentWithTerminalTask({
+        threadId: parentThreadId,
+        projectId,
+        runId: parentRunId,
+        rootNodeId,
+        taskId: NodeId.make("node:fallback-seed"),
+        deliveryState: "acknowledged",
+        now,
+      });
+      const child = yield* seedRestartCancelledChild({
+        parentThreadId,
+        projectId,
+        parentRunId,
+        rootNodeId,
+        name: "fallback-child",
+        completionWake: "always",
+        continuationPending: false,
+        runStatus: "completed",
+        // The task's own model is listed first; it must not be retried.
+        fallbackModelSelections: [modelSelection, fallback],
+        now,
+      });
+      yield* sink.write({
+        events: [
+          {
+            id: EventId.make("event:fallback-usage-limit"),
+            type: "turn-item.updated",
+            threadId: child.childThreadId,
+            runId: child.childRunId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make("item:fallback-usage-limit"),
+              threadId: child.childThreadId,
+              runId: child.childRunId,
+              nodeId: null,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "failed",
+              title: "Usage limit reached",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "error",
+              failure: {
+                class: "usage_limit",
+                message: "Claude API rate limit reached. Try again later.",
+                code: "api_error_429",
+                retryable: true,
+                resetAt: null,
+              },
+            },
+          },
+          runEvent({
+            threadId: child.childThreadId,
+            runId: child.childRunId,
+            ordinal: 1,
+            status: "failed",
+            now,
+          }),
+        ],
+      });
+      yield* orchestrator.recoverDelegatedTasks;
+
+      const task = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents.find(
+        (row) => row.id === child.taskId,
+      );
+      assert.equal(task?.status, "running");
+      assert.isNull(task?.result);
+      const childProjection = yield* orchestrator.getThreadProjection(child.childThreadId);
+      const handoff = childProjection.messages.find(
+        (message) => message.id === `message:delegated-task-fallback:${child.childRunId}`,
+      );
+      assert.include(handoff?.text ?? "", "Claude API rate limit reached");
+      const fallbackRun = childProjection.runs.find((run) => run.id === handoff?.runId);
+      assert.deepEqual(fallbackRun?.modelSelection, fallback);
+
+      // Recovering again does not hand the same failed run off twice.
+      yield* orchestrator.recoverDelegatedTasks;
+      assert.lengthOf(
+        (yield* orchestrator.getThreadProjection(child.childThreadId)).messages.filter((message) =>
+          message.id.startsWith("message:delegated-task-fallback:"),
+        ),
+        1,
+      );
+    }),
+  );
+
   it.effect("does not retry a failed result restored from rolled-back history", () =>
     Effect.gen(function* () {
       const seeded = yield* seedRetry("retry-restored-history");

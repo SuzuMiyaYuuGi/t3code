@@ -1,6 +1,8 @@
+import { SubscriptionUsage } from "../SubscriptionUsage";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
+  type ServerProvider,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -56,6 +58,7 @@ import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
 interface ChatHeaderProps {
+  usageProvider?: ServerProvider | null | undefined;
   activeThreadEnvironmentId: EnvironmentId;
   activeThreadId: ThreadId;
   activeThreadTitle: string;
@@ -82,6 +85,7 @@ function resolveRenameCommit(input: {
 }
 
 export const ChatHeader = memo(function ChatHeader({
+  usageProvider,
   activeThreadEnvironmentId,
   activeThreadId,
   activeThreadTitle,
@@ -454,6 +458,7 @@ export const ChatHeader = memo(function ChatHeader({
           ) : null}
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
+      <SubscriptionUsage provider={usageProvider} />
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
     </div>
   );

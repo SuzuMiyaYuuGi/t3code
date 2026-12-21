@@ -137,6 +137,7 @@ import {
   JAVASCRIPT_TRIM_WHITESPACE,
 } from "./deferredCommandMessage.ts";
 import { cjkSearchPairs, readableSearchText } from "./messageSearchIndex.ts";
+import { LAST_MESSAGE_PREVIEW_SOURCE_CHARS, lastMessagePreview } from "./lastMessagePreview.ts";
 import {
   isFoldableTurnItemCandidate,
   isFoldableWorkItem,
@@ -1759,6 +1760,7 @@ type ShellThreadRow = {
   readonly pending_link_request_payload_json: string | null;
   readonly latest_user_message_at: string | null;
   readonly latest_user_authored_message_at: string | null;
+  readonly latest_assistant_message_text: string | null;
   readonly has_actionable_proposed_plan: number;
 };
 
@@ -2545,6 +2547,19 @@ export function threadShellFromProjection(
     // initial hydration and streaming updates independent of transcript size.
     latestVisibleMessage: null,
     latestUserMessageAt: latestUserMessage?.updatedAt ?? null,
+    lastMessagePreview: lastMessagePreview(
+      projection.messages
+        .filter((message) => message.role === "assistant" && !message.streaming)
+        .reduce<(typeof projection.messages)[number] | undefined>(
+          (last, message) =>
+            !last ||
+            DateTime.toEpochMillis(message.createdAt) >= DateTime.toEpochMillis(last.createdAt)
+              ? message
+              : last,
+          undefined,
+        )
+        ?.text.slice(0, LAST_MESSAGE_PREVIEW_SOURCE_CHARS) ?? null,
+    ),
     latestUserAuthoredMessageAt,
     hasActionableProposedPlan: projection.plans.some(
       (plan) => plan.kind === "proposed_plan" && plan.status === "active",
@@ -2749,6 +2764,7 @@ type ShellThreadState = {
   readonly usageLimitResetAt: OrchestrationV2ThreadShell["usageLimitResetAt"];
   readonly pendingRuntimeRequest: OrchestrationV2PendingRuntimeRequestSummary | null;
   readonly latestUserMessageAt: DateTime.Utc | null;
+  readonly lastMessagePreview: string | null;
   readonly latestUserAuthoredMessageAt: DateTime.Utc | null;
   readonly hasActionableProposedPlan: boolean;
   readonly pendingBackgroundTasks: OrchestrationV2ThreadShell["pendingBackgroundTasks"];
@@ -2846,6 +2862,7 @@ function shellFromState(input: {
     pendingGuestMessageCount: pendingGuestMessageCount(input.state.thread.guestShare),
     latestVisibleMessage: null,
     latestUserMessageAt: input.state.latestUserMessageAt,
+    lastMessagePreview: input.state.lastMessagePreview,
     latestUserAuthoredMessageAt: input.state.latestUserAuthoredMessageAt,
     hasActionableProposedPlan: input.state.hasActionableProposedPlan,
     pendingBackgroundTasks: input.state.pendingBackgroundTasks,
@@ -12137,6 +12154,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ) AS pending_link_request_payload_json,
               ${awarenessOnly ? sql`NULL` : latestUserMessageAt} AS latest_user_message_at,
               ${awarenessOnly ? linkReplyAt : latestUserAuthoredMessageAt} AS latest_user_authored_message_at,
+              ${
+                awarenessOnly
+                  ? sql`NULL`
+                  : sql`(
+                SELECT substr(json_extract(message.payload_json, '$.text'), 1, ${LAST_MESSAGE_PREVIEW_SOURCE_CHARS})
+                FROM orchestration_v2_projection_messages message
+                WHERE message.thread_id = t.thread_id
+                  AND message.role = 'assistant'
+                  AND message.streaming = 0
+                ORDER BY message.created_at DESC, message.message_id DESC
+                LIMIT 1
+              )`
+              } AS latest_assistant_message_text,
               EXISTS (
                 SELECT 1
                 FROM orchestration_v2_projection_plans plan
@@ -12964,6 +12994,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               ? null
               : DateTime.makeUnsafe(row.latest_user_message_at),
           latestUserAuthoredMessageAt,
+          lastMessagePreview: lastMessagePreview(row.latest_assistant_message_text),
           hasActionableProposedPlan: row.has_actionable_proposed_plan === 1,
           pendingBackgroundTasks,
           runningSubagentCount,

@@ -1,3 +1,10 @@
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import { isElectron } from "../env";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { readEnvironment } from "./environments";
+import { readEnvironmentScope, readPreparedConnection } from "./session";
+import { AuthTerminalOperateScope } from "@t3tools/contracts";
+import type { LoopbackReach } from "../browser/remoteLoopbackLink";
 import { useAtomValue } from "@effect/atom-react";
 import {
   allowsPreviewTunnel,
@@ -179,4 +186,25 @@ export function forwardedUrl(forward: DesktopPortForward, url?: string): string 
   local.hostname = "localhost";
   local.port = String(forward.localPort);
   return local.toString();
+}
+
+/** Route remote loopback links through the environment's preview, not this client's host. */
+export function readLoopbackReach(environmentId: EnvironmentId): LoopbackReach {
+  if (!isElectron) {
+    const base = readPreparedConnection(environmentId)?.httpBaseUrl;
+    if (base === undefined) return "local";
+    try {
+      return isLocalLoopbackHost(new URL(base).hostname) ? "local" : "browser";
+    } catch {
+      return "local";
+    }
+  }
+  const environment = readEnvironment(environmentId);
+  if (environment === null || !tunnelsEnvironmentLoopback(environment.entry.target)) return "local";
+  if (appAtomRegistry.get(localityAtom(environmentId)) === "local") return "local";
+  return readEnvironmentScope(environmentId, AuthTerminalOperateScope) &&
+    environment.connection.phase === "connected" &&
+    canForwardPorts(environment)
+    ? "forwardable"
+    : "unforwardable";
 }

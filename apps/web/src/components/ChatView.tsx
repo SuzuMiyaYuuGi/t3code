@@ -853,7 +853,19 @@ export default function ChatView(props: ChatViewProps) {
     id: String(subagent.id),
     title: subagent.title?.trim() || subagent.prompt.trim() || gt`Subagent`,
     prompt: subagent.prompt,
+    ...(subagent.agentType ? { role: subagent.agentType } : {}),
     ...(subagent.model ? { model: subagent.model } : {}),
+    ...(subagent.modelSelection?.options?.find(
+      (option) => option.id === "effort" || option.id === "reasoningEffort",
+    )?.value
+      ? {
+          reasoningEffort: String(
+            subagent.modelSelection.options.find(
+              (option) => option.id === "effort" || option.id === "reasoningEffort",
+            )?.value,
+          ),
+        }
+      : {}),
     status:
       subagent.status === "pending" ||
       subagent.status === "running" ||
@@ -4376,6 +4388,7 @@ export default function ChatView(props: ChatViewProps) {
         {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
         {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
         <ChatHeader
+          usageProvider={conversationProviderStatus}
           activeThreadEnvironmentId={activeThread.environmentId}
           activeThreadId={activeThread.id}
           isServerThread={isServerThread}
@@ -5105,6 +5118,7 @@ export default function ChatView(props: ChatViewProps) {
                 />
 
                 <ThreadDetailsPanel
+                  skills={timelineSkills}
                   anchor={threadPanelPopoverAnchorRef}
                   handle={threadPanelPopoverHandle}
                   forceNewWorktree={multipleModelSelections !== null}

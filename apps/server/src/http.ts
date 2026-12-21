@@ -17,6 +17,7 @@ import {
 } from "@t3tools/shared/mcpApp";
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
+  injectHostFileLinkBridge,
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_FULLSCREEN_PARAM,
 } from "@t3tools/shared/htmlRender";
@@ -327,10 +328,8 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     const bytes = yield* readMcpAppHtml(asset.path);
     // A page too large to buffer falls through and is served as is, without scroll restoration.
     if (bytes !== null) {
-      const script = new TextEncoder().encode(FILE_PREVIEW_SCROLL_SCRIPT);
-      const body = new Uint8Array(bytes.byteLength + script.byteLength);
-      body.set(bytes);
-      body.set(script, bytes.byteLength);
+      const html = injectHostFileLinkBridge(new TextDecoder().decode(bytes));
+      const body = new TextEncoder().encode(html + FILE_PREVIEW_SCROLL_SCRIPT);
       return yield* filePreviewHashedResponse(
         body,
         headers,

@@ -207,6 +207,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Thread shells carry `handoffBlocked`. Older servers hide held runs from the shell and never
       send it, so its absence there does not mean a move would be accepted. */
   threadHandoffBlocked: Schema.optionalKey(Schema.Boolean),
+  threadGroupCatalog: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
@@ -232,6 +233,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),
   /** Accepts `t3_thread_import`, for threads handed off here from a linked environment. */
   threadImport: Schema.optionalKey(Schema.Boolean),
+  /** Supports cloning a thread to a linked machine. */
+  threadClone: Schema.optionalKey(Schema.Boolean),
   /** Mints pairing codes that approve one agent sign-in at a set level (`AUTO-…`). */
   mcpApprovalCodes: Schema.optionalKey(Schema.Boolean),
   peerLinkPairingCodes: Schema.optionalKey(Schema.Boolean),

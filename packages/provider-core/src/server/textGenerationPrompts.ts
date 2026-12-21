@@ -552,3 +552,100 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
 
   return { prompt, outputSchema };
 }
+
+export interface PromptSuggestionPromptInput {
+  conversation: string;
+  instructions?: string | undefined;
+}
+
+const PROMPT_SUGGESTION_CONTEXT_LIMIT = 12_000;
+const CONVERSATION_TRUNCATION_MARKER = "[Earlier conversation truncated]\n\n";
+
+function truncateTranscriptMessage(message: string, budget: number): string {
+  if (message.length <= budget) return message;
+
+  const labelEnd = message.indexOf(":") + 1;
+  const label = message.slice(0, labelEnd);
+  const tailBudget = Math.max(0, budget - label.length - 1);
+  return `${label}\n${message.slice(-tailBudget)}`;
+}
+
+/** Preserve the newest complete transcript messages when prompt context must be bounded. */
+function limitPromptSuggestionConversation(conversation: string): string {
+  if (conversation.length <= PROMPT_SUGGESTION_CONTEXT_LIMIT) return conversation;
+
+  const budget = PROMPT_SUGGESTION_CONTEXT_LIMIT - CONVERSATION_TRUNCATION_MARKER.length;
+  const messageStarts = Array.from(
+    conversation.matchAll(/^(?:USER|ASSISTANT):/gmu),
+    (match) => match.index,
+  );
+  if (messageStarts.length === 0) {
+    return `${CONVERSATION_TRUNCATION_MARKER}${conversation.slice(-budget)}`;
+  }
+
+  const messages = messageStarts.map((start, index) =>
+    conversation.slice(start, messageStarts[index + 1] ?? conversation.length),
+  );
+  const latestUserIndex = messages.findLastIndex((message) => message.startsWith("USER:"));
+  const newestAssistantIndex = messages.findLastIndex((message) =>
+    message.startsWith("ASSISTANT:"),
+  );
+  const retained: string[] = [];
+  let retainedLength = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (retainedLength + message.length > budget) break;
+    retained.unshift(message);
+    retainedLength += message.length;
+  }
+
+  const retainedStartIndex = messages.length - retained.length;
+  const retainsLatestUser = latestUserIndex < 0 || latestUserIndex >= retainedStartIndex;
+  const retainsNewestAssistant =
+    newestAssistantIndex < 0 || newestAssistantIndex >= retainedStartIndex;
+  if (retained.length > 0 && retainsLatestUser && retainsNewestAssistant) {
+    return `${CONVERSATION_TRUNCATION_MARKER}${retained.join("")}`;
+  }
+
+  // If the newest assistant response consumes the budget by itself, preserve
+  // the latest user intent/language as well as the assistant's newest tail.
+  if (latestUserIndex >= 0 && newestAssistantIndex > latestUserIndex) {
+    const latestUser = messages[latestUserIndex]!;
+    const newestAssistant = messages[newestAssistantIndex]!;
+    const separator = "\n";
+    const assistantMinimum = Math.min(4_000, newestAssistant.length);
+    const userBudget = Math.min(latestUser.length, budget - assistantMinimum - separator.length);
+    const assistantBudget = budget - userBudget - separator.length;
+    return `${CONVERSATION_TRUNCATION_MARKER}${truncateTranscriptMessage(latestUser, userBudget)}${separator}${truncateTranscriptMessage(newestAssistant, assistantBudget)}`;
+  }
+
+  // A single newest message can exceed the whole budget. Keep its role label
+  // and newest tail so the most recent context remains visible.
+  return `${CONVERSATION_TRUNCATION_MARKER}${truncateTranscriptMessage(messages.at(-1)!, budget)}`;
+}
+
+export function buildPromptSuggestionPrompt(input: PromptSuggestionPromptInput) {
+  const prompt = [
+    "Suggest the single best next message for the USER to send in this coding conversation.",
+    "Return JSON with exactly one key: suggestion. The value must be a string or null.",
+    "Rules:",
+    "- Continue the user's current goal; do not invent unrelated work.",
+    "- Prefer a concrete next action that follows naturally from the assistant's latest result.",
+    "- Write in the same language as the user's latest message.",
+    "- Write as the user, not as the assistant.",
+    "- Keep it concise: one message, at most 240 characters.",
+    "- Return null when the conversation is awaiting the user's private information, a choice only they can make, or no useful follow-up is evident.",
+    ...(input.instructions?.trim()
+      ? ["", "Additional guidance for the suggestion:", input.instructions.trim()]
+      : []),
+    "",
+    "Recent conversation:",
+    limitPromptSuggestionConversation(input.conversation),
+  ].join("\n");
+
+  const outputSchema = Schema.Struct({
+    suggestion: Schema.NullOr(Schema.String),
+  });
+
+  return { prompt, outputSchema };
+}

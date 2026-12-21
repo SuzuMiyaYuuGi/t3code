@@ -391,6 +391,15 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       protect("generateThreadTitle", nativeGeneration.generateThreadTitle(value)),
     generateReviewGuide: (value) =>
       protect("generateReviewGuide", nativeGeneration.generateReviewGuide(value)),
+    generatePromptSuggestion: (value) =>
+      nativeGeneration.generatePromptSuggestion
+        ? protect("generatePromptSuggestion", nativeGeneration.generatePromptSuggestion(value))
+        : Effect.fail(
+            new TextGenerationError({
+              operation: "generatePromptSuggestion",
+              detail: "Prompt suggestions are unsupported.",
+            }),
+          ),
     generateTranscriptionPostProcessing: (value) =>
       protect(
         "generateTranscriptionPostProcessing",

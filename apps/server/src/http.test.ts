@@ -43,7 +43,7 @@ import {
   DESKTOP_READINESS_PROOF_PATH,
   isValidDesktopReadinessProof,
 } from "@t3tools/shared/desktopReadinessProof";
-import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
+import { FILE_PREVIEW_SCROLL_SCRIPT, injectHostFileLinkBridge } from "@t3tools/shared/htmlRender";
 
 import { openMediaFile } from "./assets/MediaFile.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
@@ -138,7 +138,7 @@ describe("workspace page preview responses", () => {
       const response = HttpServerResponse.toWeb(
         yield* assetFileResponse({ path: page, renderIntent: "file-preview" }, "bytes=0-1"),
       );
-      const expected = html + FILE_PREVIEW_SCROLL_SCRIPT;
+      const expected = injectHostFileLinkBridge(html) + FILE_PREVIEW_SCROLL_SCRIPT;
       expect(response.status).toBe(200);
       expect(response.headers.get("content-length")).toBe(
         String(new TextEncoder().encode(expected).byteLength),
@@ -995,7 +995,10 @@ describe("asset conditional requests", () => {
         const firstModified = DateTime.toDateUtc(DateTime.makeUnsafe("2026-02-01T00:00:00.000Z"));
         const expectedEtag = (html: string, script = FILE_PREVIEW_SCROLL_SCRIPT) =>
           digest
-            .digestHex(Digest.sha256, new TextEncoder().encode(html + script))
+            .digestHex(
+              Digest.sha256,
+              new TextEncoder().encode(injectHostFileLinkBridge(html) + script),
+            )
             .pipe(Effect.map((hash) => `W/"fp-${hash.slice(0, 32)}"`));
 
         yield* fs.writeFileString(page, "<h1>v1</h1>");
@@ -1012,7 +1015,7 @@ describe("asset conditional requests", () => {
         expect(etagV1).toBe(yield* expectedEtag("<h1>v1</h1>"));
         expect(etagV1).not.toBe(yield* expectedEtag("<h1>v1</h1>", ""));
         expect(yield* Effect.promise(() => initial.text())).toBe(
-          "<h1>v1</h1>" + FILE_PREVIEW_SCROLL_SCRIPT,
+          injectHostFileLinkBridge("<h1>v1</h1>") + FILE_PREVIEW_SCROLL_SCRIPT,
         );
 
         const head = HttpServerResponse.toWeb(
@@ -1026,7 +1029,11 @@ describe("asset conditional requests", () => {
         expect(head.status).toBe(200);
         expect(head.headers.get("etag")).toBe(etagV1);
         expect(head.headers.get("content-length")).toBe(
-          String(new TextEncoder().encode("<h1>v1</h1>" + FILE_PREVIEW_SCROLL_SCRIPT).byteLength),
+          String(
+            new TextEncoder().encode(
+              injectHostFileLinkBridge("<h1>v1</h1>") + FILE_PREVIEW_SCROLL_SCRIPT,
+            ).byteLength,
+          ),
         );
         expect(yield* Effect.promise(() => head.text())).toBe("");
 
@@ -1088,7 +1095,7 @@ describe("asset conditional requests", () => {
         expect(scriptChanged.status).toBe(200);
         expect(scriptChanged.headers.get("etag")).toBe(etagV1);
         expect(yield* Effect.promise(() => scriptChanged.text())).toBe(
-          "<h1>v1</h1>" + FILE_PREVIEW_SCROLL_SCRIPT,
+          injectHostFileLinkBridge("<h1>v1</h1>") + FILE_PREVIEW_SCROLL_SCRIPT,
         );
 
         // Same-length replacement with an unchanged mtime must still invalidate the ETag.
@@ -1113,7 +1120,7 @@ describe("asset conditional requests", () => {
         expect(etagV2).toBe(yield* expectedEtag("<h1>v2</h1>"));
         expect(etagV2).not.toBe(etagV1);
         expect(yield* Effect.promise(() => updated.text())).toBe(
-          "<h1>v2</h1>" + FILE_PREVIEW_SCROLL_SCRIPT,
+          injectHostFileLinkBridge("<h1>v2</h1>") + FILE_PREVIEW_SCROLL_SCRIPT,
         );
 
         const unchangedV2 = HttpServerResponse.toWeb(

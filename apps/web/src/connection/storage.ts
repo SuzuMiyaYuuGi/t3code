@@ -637,6 +637,28 @@ export const makeCatalogStore = Effect.fn("web.connectionStorage.makeCatalogStor
   return { read, readStored, update } satisfies CatalogStore;
 });
 
+/** Startup can proceed in the local environment while strict reads still protect writes. */
+export function makeConnectionTargetStore(catalog: Pick<CatalogStore, "read" | "readStored">) {
+  const readForStartup = (read: CatalogStore["read"]) =>
+    read.pipe(
+      Effect.catch(() =>
+        Effect.logWarning(
+          "The connection catalog is unreadable. Starting without saved environments.",
+        ).pipe(Effect.as(EMPTY_CONNECTION_CATALOG_DOCUMENT)),
+      ),
+    );
+  const read = readForStartup(catalog.read);
+  return Persistence.ConnectionTargetStore.of({
+    list: read.pipe(Effect.map((document) => document.targets)),
+    listDisabled: read.pipe(Effect.map((document) => document.disabledEnvironmentIds)),
+    listRemoved: readForStartup(catalog.readStored).pipe(
+      Effect.map((document) => document.removedEnvironmentIds ?? []),
+    ),
+    listPinned: read.pipe(Effect.map((document) => document.pinnedEnvironmentIds)),
+    listLastConnectedRoutes: read.pipe(Effect.map(lastConnectedRoutesFromCatalog)),
+  });
+}
+
 // The stored names predate the rename and stay, so a tab still on an older version and an
 // updated one read and revoke the same grants.
 const PULL_REQUEST_ROUTING_KEY_PREFIX = "t3code:github-routing:";
@@ -776,28 +798,7 @@ export const layer = Layer.effectContext(
     });
     const threadWriteOrder = makeThreadCacheWriteOrder();
 
-    const targetStore = Persistence.ConnectionTargetStore.of({
-      list: catalog.read.pipe(
-        Effect.map((document) => document.targets),
-        Effect.mapError((cause) => persistenceError("list-targets", cause)),
-      ),
-      listDisabled: catalog.read.pipe(
-        Effect.map((document) => document.disabledEnvironmentIds),
-        Effect.mapError((cause) => persistenceError("list-disabled-targets", cause)),
-      ),
-      listRemoved: catalog.readStored.pipe(
-        Effect.map((document) => document.removedEnvironmentIds ?? []),
-        Effect.mapError((cause) => persistenceError("list-targets", cause)),
-      ),
-      listPinned: catalog.read.pipe(
-        Effect.map((document) => document.pinnedEnvironmentIds),
-        Effect.mapError((cause) => persistenceError("list-pinned-targets", cause)),
-      ),
-      listLastConnectedRoutes: catalog.read.pipe(
-        Effect.map(lastConnectedRoutesFromCatalog),
-        Effect.mapError((cause) => persistenceError("list-targets", cause)),
-      ),
-    });
+    const targetStore = makeConnectionTargetStore(catalog);
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
       register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
         function (registration, routes, sshTunnelClaim) {

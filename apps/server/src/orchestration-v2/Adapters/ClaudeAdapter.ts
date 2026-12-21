@@ -222,6 +222,8 @@ import {
   type ClaudeSkillTarget,
 } from "../../provider/Drivers/ClaudeSkillDispatch.ts";
 import {
+  type ClaudeAgentDefinition,
+  discoverClaudeAgentDefinitions,
   claudeLaunchArgDirectories,
   claudeLaunchArgParseOptions,
   claudeLaunchArgPluginDirectories,
@@ -6100,6 +6102,7 @@ interface ActiveClaudeTurnContext {
   input: ProviderAdapter.ProviderAdapterTurnInput;
   // Loaded at turn start; a catalog refresh applies from the next turn.
   readonly modelCatalog: ClaudeModelCatalog;
+  readonly agentDefinitions: ReadonlyMap<string, ClaudeAgentDefinition>;
   readonly autoCompactWindow: string;
   readonly canPrepareCompaction: Deferred.Deferred<boolean>;
   nativeThreadId: string;
@@ -6388,6 +6391,7 @@ function claudeTranscriptReply(
 }
 
 interface PendingClaudeSubagentLaunch {
+  readonly agentType?: string;
   readonly model?: string;
   readonly effort?: string;
   readonly ownerToolUseId?: string;
@@ -6440,20 +6444,24 @@ function rememberClaudeSubagentLaunch(
   ownerToolUseId: string | null,
 ): void {
   if (context.subagentsByToolUseId.has(toolUseId)) return;
-  const requested = firstStringInputField(input, ["model"]);
+  const agentType = firstStringInputField(input, ["subagent_type"]);
+  const definition = agentType === undefined ? undefined : context.agentDefinitions.get(agentType);
+  const requested = firstStringInputField(input, ["model"]) ?? definition?.model;
   const model =
     requested !== "inherit"
       ? requested && canonicalClaudeSubagentModel(catalog, requested)
       : ownerToolUseId === null
         ? context.input.modelSelection.model
         : undefined;
-  const effort = firstStringInputField(input, ["effort"]);
+  const effort = firstStringInputField(input, ["effort"]) ?? definition?.effort;
   const launch: PendingClaudeSubagentLaunch = {
+    ...(agentType === undefined ? {} : { agentType }),
     ...(model === undefined || pending.get(toolUseId)?.model !== undefined ? {} : { model }),
     ...(effort === undefined ? {} : { effort }),
     ...(ownerToolUseId === null ? {} : { ownerToolUseId }),
   };
   if (
+    launch.agentType !== undefined ||
     launch.model !== undefined ||
     launch.effort !== undefined ||
     launch.ownerToolUseId !== undefined
@@ -9819,6 +9827,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           readonly toolUseId?: string;
           readonly prompt?: string;
           readonly title?: string;
+          readonly agentType?: string;
           readonly model?: string;
           readonly effort?: string;
           readonly owner?: ActiveClaudeSubagent;
@@ -9969,6 +9978,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(movesToCurrentRun ? { runId: input.context.input.runId } : {}),
             ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
             ...(input.title === undefined ? {} : { title: input.title }),
+            ...(input.agentType === undefined ? {} : { agentType: input.agentType }),
             model,
             ...(existingSubagent === undefined || existingSubagent.task.modelSelection !== undefined
               ? {
@@ -13893,6 +13903,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                 ...(message.tool_use_id === undefined ? {} : { toolUseId: message.tool_use_id }),
                 ...(message.prompt === undefined ? {} : { prompt: message.prompt }),
                 ...(model === undefined ? {} : { model }),
+                ...(launch?.agentType === undefined ? {} : { agentType: launch.agentType }),
                 ...(launch?.effort === undefined ? {} : { effort: launch.effort }),
                 ...(owner === undefined ? {} : { owner }),
                 ...(isWorkflow
@@ -16512,6 +16523,14 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               turnInput.modelSelection,
               querySession.launchArgSettings,
             );
+            const agentDefinitions = yield* discoverClaudeAgentDefinitions(
+              adapterOptions.settings,
+              turnInput.runtimePolicy.cwd ?? undefined,
+              adapterOptions.environment,
+            ).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            );
             const context: ActiveClaudeTurnContext = {
               input:
                 querySession.nativeThreadId === nativeThreadId
@@ -16524,6 +16543,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                       ),
                     },
               modelCatalog: turnCatalog,
+              agentDefinitions,
               autoCompactWindow,
               canPrepareCompaction: yield* Deferred.make<boolean>(),
               queryPolicy: querySession.queryPolicy,

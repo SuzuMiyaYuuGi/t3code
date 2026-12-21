@@ -47,6 +47,7 @@ type TextGenerationOp =
   | "generateBranchName"
   | "generateThreadTitle"
   | "generateReviewGuide"
+  | "generatePromptSuggestion"
   | "generateTranscriptionPostProcessing";
 
 const resolveInstance = (
@@ -206,6 +207,23 @@ export const make = Effect.gen(function* () {
         (service, modelSelection) => service.generateReviewGuide({ ...input, modelSelection }),
       );
     }),
+    generatePromptSuggestion: Effect.fn("TextGeneration.generatePromptSuggestion")(
+      function (input) {
+        return generate(
+          "generatePromptSuggestion",
+          input.modelSelection,
+          input.projectId,
+          (service, modelSelection) =>
+            service.generatePromptSuggestion?.({ ...input, modelSelection }) ??
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generatePromptSuggestion",
+                detail: "Prompt suggestion generation is not supported by this provider.",
+              }),
+            ),
+        );
+      },
+    ),
     generateTranscriptionPostProcessing: Effect.fn(
       "TextGeneration.generateTranscriptionPostProcessing",
     )(function (input) {

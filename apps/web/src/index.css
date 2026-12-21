@@ -3170,3 +3170,104 @@ label:has(> select#reasoning-effort) select {
 .messages-timeline-scroll:focus-visible {
   outline: none;
 }
+
+/* The focus ring stays out of layout and pauses when the composer is hidden. */
+@keyframes composer-focus-rgb-flow {
+  to {
+    filter: hue-rotate(-360deg);
+  }
+}
+[data-chat-composer-main-surface] > .composer-focus-rgb {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  pointer-events: none;
+  border-radius: inherit;
+  padding: 2px;
+  background: linear-gradient(
+    90deg,
+    #ff2d55,
+    #ff9500,
+    #ffd60a,
+    #30d158,
+    #0ac8ff,
+    #5e5ce6,
+    #bf5af2,
+    #ff2d55
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+}
+[data-chat-composer-main-surface]:not(:focus-within) > .composer-focus-rgb {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-chat-composer-main-surface] > .composer-focus-rgb {
+    animation: composer-focus-rgb-flow 3s linear infinite;
+    animation-play-state: var(--visible-animation-state, paused);
+  }
+}
+@media (forced-colors: active) {
+  [data-chat-composer-main-surface] > .composer-focus-rgb {
+    display: none;
+  }
+}
+
+@keyframes sidebar-row-rgb-flow {
+  to {
+    filter: hue-rotate(-360deg);
+  }
+}
+
+/* RGB ring on working sidebar rows. The rainbow is painted once; only
+   `filter: hue-rotate` animates, which Chromium runs on the compositor, so the
+   flowing wave costs no per-frame repaint. Pair with observeVisibleAnimation so
+   off-screen rows and hidden windows pause it. */
+@utility sidebar-row-rgb {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  padding: 2px;
+  background: linear-gradient(
+    90deg,
+    #ff2d55,
+    #ff9500,
+    #ffd60a,
+    #30d158,
+    #0ac8ff,
+    #5e5ce6,
+    #bf5af2,
+    #ff2d55
+  );
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  @media (prefers-reduced-motion: no-preference) {
+    animation: sidebar-row-rgb-flow 3s linear infinite;
+    animation-play-state: var(--visible-animation-state, paused);
+  }
+  @media (forced-colors: active) {
+    display: none;
+  }
+}
+
+[data-thread-layout="grid"] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-content: start;
+  gap: 0.25rem;
+}
+[data-thread-layout="grid"] > :not([data-thread-item]) {
+  grid-column: 1 / -1;
+}
+[data-thread-layout="grid"] [data-sidebar-row] {
+  aspect-ratio: 1;
+  min-height: 6rem;
+}
+:is([data-thread-layout="cards"], [data-thread-layout="grid"]) [data-sidebar-row] {
+  border: 1px solid var(--sidebar-border);
+  border-radius: var(--radius-md);
+}

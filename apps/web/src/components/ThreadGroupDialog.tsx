@@ -1,3 +1,8 @@
+import type { EnvironmentId } from "@t3tools/contracts";
+import { catalogGroupsAtom, hasGroupCatalog, useCatalogGroups } from "../state/threadGroups";
+import { useAtomCommand } from "../state/use-atom-command";
+import { serverEnvironment } from "../state/server";
+import { pinOrderKeyBetween } from "@t3tools/shared/pinOrderKey";
 import { useAtomValue } from "@effect/atom-react";
 import { randomUUID } from "../lib/utils";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -36,9 +41,10 @@ import { ThreadGroupIcon } from "./ProjectFavicon";
 const GroupIconEditor = lazy(() => import("./ThreadGroupIconEditor"));
 
 type Thread = EnvironmentThreadShell;
-type Request =
+type Request = { environmentId?: EnvironmentId | undefined } & (
   | { kind: "add"; threads: readonly Thread[] }
-  | { kind: "rename" | "dissolve"; threads: readonly Thread[]; group: ThreadGroup };
+  | { kind: "rename" | "dissolve"; threads: readonly Thread[]; group: ThreadGroup }
+);
 
 const useRequest = create<{ request: (Request & { key: string }) | null }>(() => ({
   request: null,
@@ -72,12 +78,32 @@ export function ungrouped(threads: readonly Thread[]): GroupChange[] {
  * of them.
  * Null when a thread's machine has Thread groups off, so the menu has no group items.
  */
+function mergeCatalogGroups(groups: readonly ThreadGroup[], saved: readonly ThreadGroup[]) {
+  return [...new Map([...saved, ...groups].map((g) => [g.id, g])).values()];
+}
+
 export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null {
   if (!threads.every((thread) => readEnvironmentThreadGroupsEnabled(thread.environmentId)))
     return null;
-  return appAtomRegistry
-    .get(environmentThreadShells.listedThreadGroupsAtom)
-    .filter((group) => threads.some((thread) => thread.group?.id !== group.id));
+  const environmentId = threads[0]?.environmentId;
+  const saved = appAtomRegistry
+    .get(catalogGroupsAtom)
+    .filter(
+      (group) =>
+        group.environmentId === environmentId &&
+        threads.every((t) => t.environmentId === environmentId),
+    );
+  const visible = new Set(
+    readThreadShells()
+      .filter((t) => t.environmentId === environmentId)
+      .map((t) => t.group?.id),
+  );
+  return mergeCatalogGroups(
+    appAtomRegistry
+      .get(environmentThreadShells.listedThreadGroupsAtom)
+      .filter((g) => visible.has(g.id)),
+    saved,
+  ).filter((group) => threads.some((thread) => thread.group?.id !== group.id));
 }
 
 /**
@@ -128,10 +154,23 @@ const visibleGroupMemberCountAtom = Atom.family((groupId: string) =>
 
 function ThreadGroupDialog({ request, close }: { request: Request; close: () => void }) {
   const gt = useGT();
-  const groups = useAtomValue(
+  const environmentId = request.environmentId ?? request.threads[0]?.environmentId;
+  const saved = useCatalogGroups().filter((g) => g.environmentId === environmentId);
+  const upsert = useAtomCommand(serverEnvironment.upsertThreadGroup);
+  const remove = useAtomCommand(serverEnvironment.deleteThreadGroup);
+  const nativeGroups = useAtomValue(
     request.kind === "add"
       ? environmentThreadShells.listedThreadGroupsAtom
       : EMPTY_THREAD_GROUPS_ATOM,
+  );
+  const visible = new Set(
+    readThreadShells()
+      .filter((t) => t.environmentId === environmentId)
+      .map((t) => t.group?.id),
+  );
+  const groups = mergeCatalogGroups(
+    nativeGroups.filter((g) => visible.has(g.id)),
+    saved,
   );
   const memberCount = useAtomValue(
     request.kind === "rename"
@@ -159,17 +198,54 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
   const groupName = threadGroupName(name);
   // Match only offered groups so typing a name cannot silently reopen a settled group.
   const namedGroup =
-    request.kind === "add"
+    request.kind === "add" && request.threads.length > 0
       ? groups.find((g) => g.name.toLowerCase() === groupName?.toLowerCase())
       : undefined;
 
   const apply = async (target: ThreadGroup | null) => {
     setBusy(true);
+    if (
+      environmentId &&
+      hasGroupCatalog(environmentId) &&
+      request.threads.every((t) => t.environmentId === environmentId)
+    ) {
+      if (request.kind === "dissolve") {
+        const result = await remove({ environmentId, input: { id: request.group.id } });
+        if (result._tag === "Success") close();
+        else setBusy(false);
+        return;
+      }
+      if (target && (request.kind === "rename" || !saved.some((g) => g.id === target?.id))) {
+        const result = await upsert({
+          environmentId,
+          input: {
+            id: target.id,
+            name: target.name,
+            ...(target.color ? { color: target.color } : {}),
+            ...(target.icon ? { icon: target.icon } : {}),
+            orderKey:
+              target.orderKey ?? pinOrderKeyBetween(saved.at(-1)?.orderKey ?? null, null) ?? "m",
+          },
+        });
+        if (result._tag === "Failure") {
+          setBusy(false);
+          return;
+        }
+        if (request.kind === "rename" || request.threads.length === 0) {
+          close();
+          return;
+        }
+        target = result.value;
+      }
+    }
     // A rename or ungroup covers every member, including threads a filter or the archive hides.
     const targets =
       request.kind === "add"
         ? pendingThreads
-        : readThreadShells().filter((thread) => thread.group?.id === request.group.id);
+        : readThreadShells().filter(
+            (thread) =>
+              thread.environmentId === environmentId && thread.group?.id === request.group.id,
+          );
     const failed = await setGroups(targets.map((thread) => ({ thread, group: target })));
     if (failed.length === 0) {
       close();
@@ -180,14 +256,26 @@ function ThreadGroupDialog({ request, close }: { request: Request; close: () => 
   };
 
   const title =
-    request.kind === "rename" ? gt`Edit group` : removing ? gt`Ungroup threads` : gt`Add to group`;
+    request.kind === "rename"
+      ? gt`Edit group`
+      : removing
+        ? gt`Ungroup threads`
+        : request.threads.length === 0
+          ? gt`Create group`
+          : gt`Add to group`;
   const submit = () => {
     if (busy) return;
     if (removing) return void apply(null);
     if (groupName === null || icon === null) return;
     void apply(
       request.kind === "rename"
-        ? { id: request.group.id, name: groupName, ...(icon ? { icon } : {}) }
+        ? {
+            id: request.group.id,
+            name: groupName,
+            ...(request.group.orderKey ? { orderKey: request.group.orderKey } : {}),
+            ...(request.group.color ? { color: request.group.color } : {}),
+            ...(icon ? { icon } : {}),
+          }
         : (namedGroup ?? { id: randomUUID(), name: groupName }),
     );
   };

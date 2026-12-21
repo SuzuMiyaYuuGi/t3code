@@ -1,3 +1,4 @@
+import { useHostFileDownload } from "~/hooks/useHostFileDownload";
 import { useAtomValue } from "@effect/atom-react";
 import {
   type KeybindingCommand,
@@ -18,6 +19,7 @@ import {
   htmlRenderThemeMessage,
   htmlRenderHeightFollower,
   htmlRenderResult,
+  htmlRenderHostFilePath,
   readHtmlRenderContentHeight,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
@@ -167,6 +169,7 @@ export function BrowserDocumentFrame(props: {
   readonly isLocalFile?: boolean;
   readonly htmlRender?: boolean;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly draftCwd?: string | undefined;
   /** Stable resource identity and revision; defaults to src for callers that reload on URL changes. */
   readonly documentKey?: string | undefined;
   /** Resource identity without its revision, so PDF reloads can retain the reading position. */
@@ -199,6 +202,8 @@ export function BrowserDocumentFrame(props: {
       documentKey={key}
       src={props.src}
       title={props.title}
+      threadRef={props.threadRef}
+      draftCwd={props.draftCwd}
     />
   );
 }
@@ -256,6 +261,8 @@ function FileDocument(props: {
   readonly documentKey: string;
   readonly src: string;
   readonly title: string;
+  readonly threadRef?: ScopedThreadRef | undefined;
+  readonly draftCwd?: string | undefined;
 }) {
   const [frames, setFrames] = useState<FileDocumentFrames>(() => ({
     shown: { key: props.documentKey, src: props.src },
@@ -283,7 +290,29 @@ function FileDocument(props: {
     view.requestAnimationFrame(() =>
       view.requestAnimationFrame(() => setFrames(showRevision(revision))),
     );
+  const downloadHostFile = useHostFileDownload();
   const onFrameMessage = useEffectEvent((event: MessageEvent) => {
+    const request = readHtmlRenderLinkRequest(event.data);
+    if (request !== undefined) {
+      const frame = shownFrame.current;
+      const path = htmlRenderHostFilePath(request.url, frames.shown.src);
+      if (
+        path !== null &&
+        props.threadRef !== undefined &&
+        frame !== null &&
+        event.source === frame.contentWindow &&
+        frame.ownerDocument.activeElement === frame &&
+        view.navigator.userActivation?.isActive !== false
+      ) {
+        downloadHostFile({
+          environmentId: props.threadRef.environmentId,
+          threadRef: props.threadRef,
+          path,
+          draftCwd: props.draftCwd,
+        });
+      }
+      return;
+    }
     const position = readFilePreviewScroll(event.data);
     if (position !== undefined) {
       if (event.source === shownFrame.current?.contentWindow) {
@@ -433,7 +462,17 @@ export function HtmlRenderDocument(props: {
   const openChangeRequestLink = useOpenChangeRequestLink(props.threadRef);
   const openIssueLink = useOpenIssueLink(props.threadRef);
   const openLink = useOpenLink(props.threadRef);
+  const downloadHostFile = useHostFileDownload();
   const open = useEffectEvent((url: string, modifiers: { metaKey: boolean; ctrlKey: boolean }) => {
+    const hostFilePath = htmlRenderHostFilePath(url, src);
+    if (props.threadRef !== undefined && hostFilePath !== null) {
+      downloadHostFile({
+        environmentId: props.threadRef.environmentId,
+        threadRef: props.threadRef,
+        path: hostFilePath,
+      });
+      return;
+    }
     if (modifiers.metaKey || modifiers.ctrlKey) {
       void readLocalApi()
         ?.shell.openExternal(url)

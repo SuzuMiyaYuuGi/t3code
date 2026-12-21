@@ -229,6 +229,13 @@ it.effect.each(PREFLIGHT_PRIMARY_STATES)("text generation preflight: %s", (prima
       .pipe(Effect.exit);
     if (primaryState === "disabled, fallback disabled for project") {
       expect(Exit.isFailure(generated)).toBe(true);
+      const suggestion = yield* service.generatePromptSuggestion!({
+        cwd: "/tmp",
+        conversation: "hello",
+        modelSelection: selection,
+        projectId,
+      }).pipe(Effect.exit);
+      expect(Exit.isFailure(suggestion)).toBe(true);
       expect(calls).toEqual([]);
       return;
     }

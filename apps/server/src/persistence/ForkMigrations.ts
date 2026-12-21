@@ -15,6 +15,8 @@ import ProjectionThreadMessageSuggestions from "./Migrations/062_ProjectionThrea
 import ScheduledMessages from "./Migrations/017_ScheduledMessages.ts";
 import RollingPairingSessions from "./Migrations/ForkRollingPairingSessions.ts";
 
+import ThreadGroups, { importThreadMemberships } from "./Migrations/ForkThreadGroups.ts";
+
 const noOp = Effect.void;
 
 /**
@@ -125,6 +127,8 @@ export const forkMigrationEntries = [
   [15, "ReconcileBranchPullRequestHistory", noOp],
   [16, "RollingPairingSessions", RollingPairingSessions],
   [17, "ScheduledMessages", ScheduledMessages],
+  [18, "ThreadGroups", ThreadGroups],
+  [19, "ImportThreadGroupMemberships", importThreadMemberships],
 ] as const;
 
 export const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);
@@ -144,13 +148,22 @@ export const runForkMigrations = Effect.fn("runForkMigrations")(function* () {
     name VARCHAR(255) NOT NULL,
     created_at datetime NOT NULL DEFAULT current_timestamp
   )`;
-  const applied = yield* sql<{ readonly migration_id: number }>`
-    SELECT migration_id FROM fork_sql_migrations
+  const applied = yield* sql<{ readonly migration_id: number; readonly name: string }>`
+    SELECT migration_id, name FROM fork_sql_migrations
   `;
   const appliedIds = new Set(applied.map((row) => Number(row.migration_id)));
   const executed: Array<readonly [number, string]> = [];
   yield* sql.withTransaction(
     Effect.gen(function* () {
+      // The old fork used slot 17 for ThreadGroups. Preserve its timestamp and
+      // free that slot before installing the current scheduled-message tables.
+      if (applied.some((row) => row.migration_id === 17 && row.name === "ThreadGroups")) {
+        yield* sql`UPDATE fork_sql_migrations SET migration_id = 18
+          WHERE migration_id = 17 AND name = 'ThreadGroups'`;
+        appliedIds.delete(17);
+        appliedIds.add(18);
+        yield* ThreadGroups;
+      }
       for (const [id, name, migration] of forkMigrationEntries) {
         if (appliedIds.has(id) && !repairOnEveryRun.has(id)) continue;
         if (id === 3) {

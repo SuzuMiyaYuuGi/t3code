@@ -1,3 +1,5 @@
+import { readLoopbackReach } from "../state/portForwards";
+import { isRemoteLoopbackUrl } from "../browser/remoteLoopbackLink";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -1853,6 +1855,9 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 event,
                 preference: linkTargetPreference,
                 canOpenInApp: canOpenInPreview,
+                remoteLoopback:
+                  environmentId !== null &&
+                  isRemoteLoopbackUrl(href, readLoopbackReach(environmentId)),
               }) !== "app"
             ) {
               // Open desktop Alt-clicks before Chromium downloads them so link routers can read the held key.

@@ -19,6 +19,7 @@ import { Atom } from "effect/reactivity";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
 import { serverEnvironment } from "~/state/server";
+import { environmentPresentations } from "~/state/presentation";
 import { useEnvironmentScope } from "~/state/session";
 import { environmentThreadDetails, threadEnvironment } from "~/state/threads";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -42,6 +43,7 @@ import { buildExpandedImagePreview, type ExpandedImagePreview } from "./Expanded
 import { GuestMessageAttachments } from "./GuestMessageAttachments";
 import { GuestMessageName, guestBubbleClassName } from "./guestMessageStyle";
 import { guestShareDialog } from "./guestShareDialogState";
+import { LabsFeatureSetup } from "./LabsFeatureSetup";
 
 const NO_THREAD = Atom.make(null);
 const selectGuestShare = (thread: EnvironmentThreadStructure | null) =>
@@ -94,6 +96,8 @@ function GuestShareDialog({
     },
   });
   const [state, setState] = useState<CreateState>({ status: "idle" });
+  const configs = useAtomValue(environmentPresentations.serverConfigsAtom);
+  const sharingOn = configs.get(threadRef.environmentId)?.settings.guestSharingEnabled === true;
 
   const create = async () => {
     setState({ status: "creating" });
@@ -136,7 +140,19 @@ function GuestShareDialog({
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>
-          {state.status === "created" ? (
+          {state.status !== "created" && !sharingOn ? (
+            <LabsFeatureSetup environmentId={threadRef.environmentId} setting="guestSharingEnabled">
+              <span className="font-medium">
+                <T>Guest links are off on this machine</T>
+              </span>
+              <span className="text-muted-foreground">
+                <T>
+                  Turn them on to send someone a one-time link to this thread. Guests join through
+                  T3 Connect, so this machine must be signed in to it.
+                </T>
+              </span>
+            </LabsFeatureSetup>
+          ) : state.status === "created" ? (
             <div className="flex items-center gap-2">
               <Input
                 data-broadcast-field
@@ -181,7 +197,7 @@ function GuestShareDialog({
               <Button
                 size="sm"
                 onClick={() => void create()}
-                disabled={!canCreate || state.status === "creating"}
+                disabled={!canCreate || !sharingOn || state.status === "creating"}
               >
                 {state.status === "creating" ? gt`Creating...` : gt`Create link`}
               </Button>

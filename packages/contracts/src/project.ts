@@ -639,6 +639,21 @@ export const ProjectCreateNewResult = Schema.Struct({
 });
 export type ProjectCreateNewResult = typeof ProjectCreateNewResult.Type;
 
+export const PROJECT_FOLDER_NAME_MAX_LENGTH = 255;
+
+/** An empty folder named `name` inside `parentPath`; the server refuses one that exists. */
+export const ProjectCreateFolderInput = Schema.Struct({
+  /** Omitted: the server's `newFolderLocation` setting, else its new-projects root. */
+  parentPath: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(4096))),
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_FOLDER_NAME_MAX_LENGTH)),
+});
+export type ProjectCreateFolderInput = typeof ProjectCreateFolderInput.Type;
+
+export const ProjectCreateFolderResult = Schema.Struct({
+  path: TrimmedNonEmptyString,
+});
+export type ProjectCreateFolderResult = typeof ProjectCreateFolderResult.Type;
+
 export const ProjectCreateFromThreadInput = Schema.Struct({
   threadId: ThreadId,
 });

@@ -1,3 +1,5 @@
+import { readLoopbackReach } from "~/state/portForwards";
+import { isRemoteLoopbackUrl } from "~/browser/remoteLoopbackLink";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import { isAtomCommandInterrupted } from "@t3tools/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
@@ -42,7 +44,8 @@ export async function openTerminalLinkInPreview<E>(
     isWebUrl(input.url) &&
     isPreviewAvailableFor(input.threadRef.environmentId) &&
     input.threadRef.threadId.length > 0 &&
-    (await resolveBrowserLinkTargetPreference()) === "app";
+    (isRemoteLoopbackUrl(input.url, readLoopbackReach(input.threadRef.environmentId)) ||
+      (await resolveBrowserLinkTargetPreference()) === "app");
 
   if (!supportsPreview) {
     input.fallbackToBrowser();

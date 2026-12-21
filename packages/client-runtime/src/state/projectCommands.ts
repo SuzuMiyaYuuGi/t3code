@@ -235,6 +235,12 @@ export function createProjectEnvironmentAtoms<R, E>(
       scheduler: projectScheduler,
       concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
     }),
+    createFolder: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:projects:create-folder",
+      tag: WS_METHODS.projectsCreateFolder,
+      scheduler: projectScheduler,
+      concurrency: { mode: "serial", key: ({ environmentId }) => environmentId },
+    }),
     moveThreadWorkspace: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:threads:move-workspace",
       tag: WS_METHODS.threadsMoveWorkspace,

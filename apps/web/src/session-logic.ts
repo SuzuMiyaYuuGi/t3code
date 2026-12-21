@@ -106,6 +106,7 @@ export interface SubagentRunSummary {
   readonly id: string;
   readonly title: string;
   readonly prompt: string;
+  readonly role?: string;
   readonly model?: string;
   readonly reasoningEffort?: string;
   readonly status: "inProgress" | "completed" | "failed" | "stopped";

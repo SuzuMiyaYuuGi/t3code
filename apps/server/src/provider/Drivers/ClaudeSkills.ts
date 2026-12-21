@@ -1059,3 +1059,62 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
 
   return [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name));
 });
+
+/** A user or project agent definition may pin the model and effort of an Agent call. */
+export interface ClaudeAgentDefinition {
+  readonly model?: string;
+  readonly effort?: string;
+}
+
+export const discoverClaudeAgentDefinitions = Effect.fn("discoverClaudeAgentDefinitions")(
+  function* (
+    config: Pick<ClaudeSettings, "homePath">,
+    cwd?: string,
+    environment?: NodeJS.ProcessEnv,
+  ): Effect.fn.Return<
+    ReadonlyMap<string, ClaudeAgentDefinition>,
+    never,
+    FileSystem.FileSystem | Path.Path
+  > {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const configDir = yield* resolveClaudeConfigDirPath(config, environment ?? process.env, cwd);
+    const definitions = new Map<string, ClaudeAgentDefinition>();
+    for (const directory of [
+      path.join(configDir, "agents"),
+      ...(cwd ? [path.join(cwd, ".claude", "agents")] : []),
+    ]) {
+      const entries = yield* fs
+        .readDirectory(directory)
+        .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+      for (const entry of [...entries].sort()) {
+        if (!entry.endsWith(".md")) continue;
+        const contents = yield* fs
+          .readFileString(path.join(directory, entry))
+          .pipe(Effect.orElseSucceed(() => undefined));
+        const matched = contents && FRONTMATTER_PATTERN.exec(contents);
+        if (!matched) continue;
+        const parse = (yield* Effect.promise(() => import("yaml"))).parse;
+        const source = matched[1] ?? "";
+        const parseAgent = (text: string) =>
+          Effect.try({
+            try: () => parse(text),
+            catch: () => ({ _tag: "InvalidAgentFrontmatter" as const }),
+          });
+        const value = yield* parseAgent(source).pipe(
+          Effect.catch(() => parseAgent(quoteColonPlainScalars(source))),
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+        const record = value as Record<string, unknown>;
+        const field = (key: string) =>
+          typeof record[key] === "string" ? (record[key] as string).trim() || undefined : undefined;
+        const name = field("name") ?? entry.slice(0, -3);
+        const model = field("model"),
+          effort = field("effort");
+        definitions.set(name, { ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+      }
+    }
+    return definitions;
+  },
+);

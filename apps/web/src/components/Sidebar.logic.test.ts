@@ -1,3 +1,10 @@
+import {
+  sidebarThreadFilterCount,
+  EMPTY_SIDEBAR_THREAD_FILTER,
+  sidebarThreadMatchesFilter,
+  buildThreadFilterProjectOptions,
+  sortThreadsForSidebar,
+} from "./Sidebar.logic";
 import { presentThreadShell } from "@t3tools/client-runtime/state/models";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
@@ -1358,4 +1365,71 @@ describe("applySidebarThreadDrop", () => {
       ),
     ).toEqual(["b1", "a2"]);
   });
+});
+
+describe("sidebarThreadMatchesFilter", () => {
+  const thread = {
+    environmentId: "env",
+    projectId: "project",
+    modelSelection: { instanceId: "codex" },
+    archivedAt: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    runtime: null,
+  };
+
+  it("keeps unfiltered threads and composes project, provider, and lifecycle filters", () => {
+    expect(sidebarThreadFilterCount(EMPTY_SIDEBAR_THREAD_FILTER)).toBe(0);
+    expect(
+      sidebarThreadMatchesFilter({
+        thread,
+        bucket: "active",
+        filter: EMPTY_SIDEBAR_THREAD_FILTER,
+      }),
+    ).toBe(true);
+    expect(
+      sidebarThreadMatchesFilter({
+        thread,
+        bucket: "active",
+        filter: {
+          ...EMPTY_SIDEBAR_THREAD_FILTER,
+          projectKeys: ["env:project"],
+          providerIds: ["codex"],
+          lifecycles: ["pinned"],
+        },
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("buildThreadFilterProjectOptions", () => {
+  it("names the machine only when a project title repeats across machines", () => {
+    const options = buildThreadFilterProjectOptions({
+      projectKeys: ["win:p1", "nix:p2", "win:p3"],
+      projectTitleByKey: new Map([
+        ["win:p1", "API Proxy Key web"],
+        ["nix:p2", "API Proxy Key web"],
+        ["win:p3", "crimson-dawn"],
+      ]),
+      environmentLabelById: new Map([
+        ["win", "This PC"],
+        ["nix", "miniyuugi"],
+      ]),
+    });
+    expect(options).toEqual([
+      { value: "nix:p2", label: "API Proxy Key web · miniyuugi" },
+      { value: "win:p1", label: "API Proxy Key web · This PC" },
+      { value: "win:p3", label: "crimson-dawn" },
+    ]);
+  });
+});
+
+it("sorts by creation or last activity without changing the input order", () => {
+  const threads = [
+    { id: "a", createdAt: "2026-01-01", updatedAt: "2026-01-04" },
+    { id: "b", createdAt: "2026-01-02", updatedAt: "2026-01-03" },
+  ];
+  expect(sortThreadsForSidebar(threads, "created_at")[0]?.id).toBe("b");
+  expect(sortThreadsForSidebar(threads, "updated_at")[0]?.id).toBe("a");
+  expect(threads[0]?.id).toBe("a");
 });

@@ -91,6 +91,22 @@ export default mergeConfig(
     pack: {
       plugins: [
         {
+          name: "t3code:runtime-patches",
+          async buildStart() {
+            // oxlint-disable-next-line t3code/no-raw-mcp-registration -- Build-time export check only. No tools are registered here.
+            const { McpServer } = await import("effect/ai");
+            const spawner = await import("@effect/platform-node-shared/NodeChildProcessSpawner");
+            if (
+              typeof McpServer.layerEventWebhooks !== "function" ||
+              typeof spawner.layerWithSpawn !== "function"
+            ) {
+              throw new Error(
+                "Missing T3 runtime patches. Reinstall dependencies from the workspace lockfile before building.",
+              );
+            }
+          },
+        },
+        {
           // Every server module reads its version from this manifest import.
           name: "t3code:build-version",
           load(id) {

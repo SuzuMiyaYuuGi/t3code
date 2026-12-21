@@ -1,3 +1,4 @@
+import { compactUsageWindows, SubscriptionUsage } from "../SubscriptionUsage";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { Spinner } from "~/components/ui/spinner";
 
@@ -1375,6 +1376,7 @@ export function ProviderInstanceCard({
                 </span>
               </ProviderStatusDiagnostic>
             </span>
+            <SubscriptionUsage provider={enabled ? liveProvider : undefined} />
           </span>
         </div>
         <span className="pointer-events-none relative flex h-5 shrink-0 items-center gap-1 *:pointer-events-auto">
@@ -1567,6 +1569,9 @@ export function ProviderInstanceCard({
     <>
       <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
         <SettingsRow title={gt`Status`} status={statusContent} />
+        {enabled && compactUsageWindows(liveProvider).length > 0 ? (
+          <SettingsRow title={gt`Usage`} control={<SubscriptionUsage provider={liveProvider} />} />
+        ) : null}
         {environmentId !== undefined && liveProvider ? (
           <ProviderToolsStatusRow environmentId={environmentId} provider={liveProvider} />
         ) : null}

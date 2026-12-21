@@ -3430,11 +3430,12 @@ const make = Effect.gen(function* () {
         operation: "delegate-task",
       });
       const isRetryOfAcceptedDelegation = yield* threadManagement.hasReceipt(commandId);
+      const parentCwd = yield* parentWorkspaceCwd(parent);
       const target = yield* resolveTargetRechecking({
         parent,
         target: input.target,
         providers,
-        cwd: yield* parentWorkspaceCwd(parent),
+        cwd: parentCwd,
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
@@ -3447,6 +3448,29 @@ const make = Effect.gen(function* () {
         parent.thread.interactionMode,
         input.interactionMode,
       );
+      // Without explicit fallbacks the child falls back to this thread's own
+      // model, which is running and so has quota. That default is resolved
+      // without re-probing providers or rescanning the workspace, and dropped if unusable.
+      const fallbacks =
+        input.fallbackTargets === undefined
+          ? yield* resolveTarget({
+              parent,
+              target: undefined,
+              providers: withWorkspaceModels(providers, parentCwd),
+              skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+            }).pipe(
+              Effect.map((resolved) => [resolved.modelSelection]),
+              Effect.orElseSucceed(() => []),
+            )
+          : yield* Effect.forEach(input.fallbackTargets, (fallback) =>
+              resolveTargetRechecking({
+                parent,
+                target: fallback,
+                providers,
+                cwd: parentCwd,
+                skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
+              }).pipe(Effect.map((resolved) => resolved.modelSelection)),
+            );
       let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
       const childRepositories = Effect.fn("OrchestratorMcpService.childRepositories")(function* () {
         const repositories = yield* threadLaunch
@@ -3549,6 +3573,7 @@ const make = Effect.gen(function* () {
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
+              fallbackModelSelections: fallbacks,
               runtimeMode,
               interactionMode,
               ...(workspaceStrategy === undefined ? {} : { workspaceStrategy }),

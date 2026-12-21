@@ -1,6 +1,7 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
   ProviderDriverKind,
+  TextGenerationError,
   settingsSecretLiteral,
   type ServerProviderModel,
 } from "@t3tools/contracts";
@@ -243,6 +244,25 @@ function selectOpenCodeRuntimeTextGeneration(
       byOpenCodeRuntime(resolve, {
         v1: v1.generateReviewGuide(input),
         v2: v2.generateReviewGuide(input),
+      }),
+    generatePromptSuggestion: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1:
+          v1.generatePromptSuggestion?.(input) ??
+          Effect.fail(
+            new TextGenerationError({
+              operation: "generatePromptSuggestion",
+              detail: "Prompt suggestions are unsupported.",
+            }),
+          ),
+        v2:
+          v2.generatePromptSuggestion?.(input) ??
+          Effect.fail(
+            new TextGenerationError({
+              operation: "generatePromptSuggestion",
+              detail: "Prompt suggestions are unsupported.",
+            }),
+          ),
       }),
     generateTranscriptionPostProcessing: (input) =>
       byOpenCodeRuntime(resolve, {

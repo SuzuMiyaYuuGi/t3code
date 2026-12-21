@@ -1387,6 +1387,7 @@ export function firstValidTimestampMs(
 // places recent creation, re-entry, or user input first.
 export function sortThreadsForSidebar<
   T extends {
+    readonly updatedAt?: string | undefined;
     readonly environmentId?: string;
     readonly id: string;
     readonly createdAt: string;
@@ -1396,6 +1397,13 @@ export function sortThreadsForSidebar<
     readonly unsettledAt?: string | null | undefined;
   },
 >(threads: readonly T[], mode: SidebarThreadOrderingMode = "manual"): T[] {
+  if (mode === "updated_at" || mode === "created_at") {
+    const at = (thread: T) =>
+      firstValidTimestampMs(mode === "updated_at" ? thread.updatedAt : null, thread.createdAt);
+    return threads.toSorted(
+      (left, right) => at(right) - at(left) || left.id.localeCompare(right.id),
+    );
+  }
   if (mode === "last_input") {
     const timestamps = new Map(
       threads.map((thread) => [
@@ -1848,3 +1856,130 @@ export {
   resolveSidebarEnvironmentScope,
   resolveSidebarScopedProjectKeys,
 } from "../sidebarEnvironmentScope";
+
+export type SidebarThreadStatusFilter = "working" | "needs-you" | "settled";
+export type SidebarThreadLifecycleFilter = "pinned" | "snoozed" | "archived";
+
+export interface SidebarThreadFilterState {
+  readonly statuses: readonly SidebarThreadStatusFilter[];
+  readonly projectKeys: readonly string[];
+  readonly providerIds: readonly string[];
+  readonly lifecycles: readonly SidebarThreadLifecycleFilter[];
+}
+
+export const EMPTY_SIDEBAR_THREAD_FILTER: SidebarThreadFilterState = {
+  statuses: [],
+  projectKeys: [],
+  providerIds: [],
+  lifecycles: [],
+};
+
+export function sidebarThreadFilterCount(filter: SidebarThreadFilterState): number {
+  return (
+    filter.statuses.length +
+    filter.projectKeys.length +
+    filter.providerIds.length +
+    filter.lifecycles.length
+  );
+}
+
+export function isSidebarThreadFilterEmpty(filter: SidebarThreadFilterState): boolean {
+  return sidebarThreadFilterCount(filter) === 0;
+}
+
+export function sidebarThreadFilterIncludesArchived(filter: SidebarThreadFilterState): boolean {
+  return filter.lifecycles.includes("archived");
+}
+
+function matchesStatusFilter(
+  status: ReturnType<typeof resolveThreadListStatus>,
+  bucket: ThreadListSection,
+  statuses: readonly SidebarThreadStatusFilter[],
+): boolean {
+  if (statuses.length === 0) return true;
+  return statuses.some((wanted) => {
+    switch (wanted) {
+      case "working":
+        return status === "preparing" || status === "working" || status === "waiting";
+      case "needs-you":
+        return (
+          status === "action" ||
+          status === "request" ||
+          status === "approval" ||
+          status === "input" ||
+          status === "failed" ||
+          status === "limited"
+        );
+      case "settled":
+        return bucket === "settled";
+    }
+  });
+}
+
+export function sidebarThreadMatchesFilter(input: {
+  readonly thread: ThreadListStatusInput & {
+    readonly environmentId: string;
+    readonly projectId: string;
+    readonly modelSelection: { readonly instanceId: string };
+    readonly archivedAt?: string | null;
+  };
+  readonly bucket: ThreadListSection;
+  readonly filter: SidebarThreadFilterState;
+}): boolean {
+  const { bucket, filter, thread } = input;
+  const isArchived = thread.archivedAt != null;
+  if (isArchived && !sidebarThreadFilterIncludesArchived(filter)) return false;
+  if (
+    filter.projectKeys.length > 0 &&
+    !filter.projectKeys.includes(`${thread.environmentId}:${thread.projectId}`)
+  ) {
+    return false;
+  }
+  if (
+    filter.providerIds.length > 0 &&
+    !filter.providerIds.includes(
+      thread.runtime?.providerInstanceId ?? thread.modelSelection.instanceId,
+    )
+  ) {
+    return false;
+  }
+  if (
+    filter.lifecycles.length > 0 &&
+    !filter.lifecycles.some((wanted) => (wanted === "archived" ? isArchived : wanted === bucket))
+  ) {
+    return false;
+  }
+  return matchesStatusFilter(resolveThreadListStatus(thread), bucket, filter.statuses);
+}
+
+/** Project choices for the sidebar filter. With several machines saved, the same
+ *  project often exists on each; a repeated title gets its machine name so the
+ *  entries can be told apart. Keys are `${environmentId}:${projectId}`. */
+export function buildThreadFilterProjectOptions(
+  input: {
+    readonly projectKeys: Iterable<string>;
+    readonly projectTitleByKey: ReadonlyMap<string, string>;
+    readonly environmentLabelById: ReadonlyMap<string, string>;
+  },
+  resolve: MessageResolver = mSource,
+): Array<{ value: string; label: string }> {
+  const entries = [...new Set(input.projectKeys)].map((value) => ({
+    value,
+    title: input.projectTitleByKey.get(value) ?? resolve(msg("Unknown project")),
+    environmentId: value.slice(0, value.indexOf(":")),
+  }));
+  const titleCounts = new Map<string, number>();
+  for (const entry of entries) {
+    titleCounts.set(entry.title, (titleCounts.get(entry.title) ?? 0) + 1);
+  }
+  return entries
+    .map((entry) => {
+      const machine = input.environmentLabelById.get(entry.environmentId);
+      const repeated = (titleCounts.get(entry.title) ?? 0) > 1;
+      return {
+        value: entry.value,
+        label: repeated && machine ? `${entry.title} · ${machine}` : entry.title,
+      };
+    })
+    .toSorted((a, b) => a.label.localeCompare(b.label));
+}

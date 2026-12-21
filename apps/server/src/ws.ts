@@ -1,3 +1,4 @@
+import * as ThreadGroups from "./threadGroups/ThreadGroupService.ts";
 import {
   AgentToolsListError,
   GitCommandError,
@@ -237,6 +238,7 @@ import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
 import * as OrchestrationEventStore from "./persistence/OrchestrationEventStore.ts";
 import { userFacingDispatchErrorMessage } from "./orchestration-v2/UserFacingErrors.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
+import { readAdvertisedSkillFile } from "./provider/SkillFileReader.ts";
 import * as SecretCheck from "./secrets/SecretCheck.ts";
 import * as AcpRegistrySessions from "./provider/AcpRegistrySessions.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
@@ -295,6 +297,7 @@ import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts
 import * as ProjectService from "./project/ProjectService.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
+import { createProjectFolder } from "./project/ProjectFolderCreation.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
 import { mutateProjectWithClone } from "./project/ProjectMutation.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
@@ -3381,6 +3384,7 @@ const layerWsRpc = (
         const threadViewers = yield* ThreadViewers.ThreadViewers;
         const providerSessionManager = yield* ProviderSessionManager.ProviderSessionManagerV2;
         const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
+        const threadGroups = yield* ThreadGroups.ThreadGroupService;
         const scheduledMessages = yield* ScheduledMessages.ScheduledMessageService;
         const homeWidgets = yield* HomeWidgets.HomeWidgetService;
         const workflows = yield* Workflows.Workflows;
@@ -3981,6 +3985,9 @@ const layerWsRpc = (
           [WS_METHODS.workflowsSaveDefinition]: (input) =>
             workflowDefinitions.save(input.name, input.source),
           [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+          [WS_METHODS.threadGroupsSubscribe]: () => threadGroups.subscribeList(),
+          [WS_METHODS.threadGroupsUpsert]: (input) => threadGroups.upsert(input),
+          [WS_METHODS.threadGroupsDelete]: (input) => threadGroups.delete(input),
           [WS_METHODS.threadScheduledMessagesList]: (input) =>
             scheduledMessages.list(input.threadId).pipe(Effect.map((messages) => ({ messages }))),
           // Claim uploads now: the stale-upload sweep would delete them before a later send.
@@ -4421,6 +4428,10 @@ const layerWsRpc = (
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
               Effect.andThen(threadHandoff.start(input)),
             ),
+          [WS_METHODS.threadHandoffClone]: (input) =>
+            Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": input.threadId }).pipe(
+              Effect.andThen(threadHandoff.clone(input)),
+            ),
           [WS_METHODS.threadHandoffAdopt]: ({ threadId }) =>
             Effect.annotateCurrentSpan({ "orchestration_v2.thread_id": threadId }).pipe(
               Effect.andThen(threadHandoff.adopt(threadId)),
@@ -4447,6 +4458,10 @@ const layerWsRpc = (
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
+          [WS_METHODS.serverReadSkill]: (input) =>
+            providerRegistry.getProviders.pipe(
+              Effect.flatMap((providers) => readAdvertisedSkillFile(providers, input.path)),
+            ),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),
           [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,
           [WS_METHODS.cloudInstallRelayClient]: (_input) =>
@@ -4650,6 +4665,18 @@ const layerWsRpc = (
                     new OrchestrationDispatchCommandError({ message: cause.message, cause }),
                 ),
               ),
+          [WS_METHODS.projectsCreateFolder]: (input) =>
+            serverSettings.getSettings.pipe(
+              Effect.mapError(
+                (cause) => new OrchestrationDispatchCommandError({ message: cause.message, cause }),
+              ),
+              Effect.flatMap((settings) =>
+                createProjectFolder(
+                  input,
+                  settings.newFolderLocation || managedFolders.namedProjectsRoot,
+                ),
+              ),
+            ),
           [WS_METHODS.threadsMoveWorkspace]: (input) =>
             threadWorkspace
               .moveWorkspace(input)

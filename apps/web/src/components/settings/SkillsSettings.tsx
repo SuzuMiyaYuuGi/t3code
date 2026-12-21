@@ -2,6 +2,7 @@ import { useAtom, useAtomValue } from "@effect/atom-react";
 import {
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
+  AuthFilesystemReadScope,
   AuthProvidersManageScope,
   type EnvironmentId,
   type ProjectId,
@@ -15,6 +16,19 @@ import { findSearchTokenRanges } from "@t3tools/shared/paletteSearch";
 import { ChevronRightIcon, SearchIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
+import { useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
+import ChatMarkdown from "../ChatMarkdown";
+import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogPopup,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogPanel,
+} from "../ui/dialog";
+import { stripSkillFrontMatter } from "./skillsSettings.logic";
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { deriveProviderInstanceEntries, type ProviderInstanceEntry } from "../../providerInstances";
@@ -142,6 +156,8 @@ export function SkillsSettings(props: {
   const { environmentId } = props;
   const gt = useGT();
   const [query, setQuery] = useState("");
+  const [openSkill, setOpenSkill] = useState<ServerProviderSkill | null>(null);
+  const canReadSkill = useEnvironmentScope(environmentId, AuthFilesystemReadScope);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
   const disabledSkills = useEnvironmentSettings(
     environmentId,
@@ -256,16 +272,28 @@ export function SkillsSettings(props: {
                     : null
                 }
                 control={
-                  state.kind === "config-off" ? (
-                    <ConfigOffLabel provider={entry.displayName} />
-                  ) : state.kind === "switch" ? (
-                    <Switch
-                      checked={state.on}
-                      disabled={missingScope !== null || lock.saving || applies === undefined}
-                      onCheckedChange={(checked) => setSkillOn(skill.name, Boolean(checked))}
-                      aria-label={gt`Enable skill ${{ name: skill.name }}`}
-                    />
-                  ) : null
+                  <>
+                    {!isBuiltInSkill(skill) && canReadSkill ? (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setOpenSkill(skill)}
+                      >
+                        <T>View</T>
+                      </Button>
+                    ) : null}
+                    {state.kind === "config-off" ? (
+                      <ConfigOffLabel provider={entry.displayName} />
+                    ) : state.kind === "switch" ? (
+                      <Switch
+                        checked={state.on}
+                        disabled={missingScope !== null || lock.saving || applies === undefined}
+                        onCheckedChange={(checked) => setSkillOn(skill.name, Boolean(checked))}
+                        aria-label={gt`Enable skill ${{ name: skill.name }}`}
+                      />
+                    ) : null}
+                  </>
                 }
               />
             );
@@ -303,7 +331,65 @@ export function SkillsSettings(props: {
           );
         })
       )}
+      {openSkill ? (
+        <SkillDetailsDialog
+          environmentId={environmentId}
+          skill={openSkill}
+          onClose={() => setOpenSkill(null)}
+        />
+      ) : null}
     </SettingsPageContainer>
+  );
+}
+
+function SkillDetailsDialog(props: {
+  environmentId: EnvironmentId;
+  skill: ServerProviderSkill;
+  onClose: () => void;
+}) {
+  const file = useEnvironmentQuery(
+    serverEnvironment.readSkill({
+      environmentId: props.environmentId,
+      input: { path: props.skill.path },
+    }),
+  );
+  const filePath = file.data?.path ?? props.skill.path;
+  const cwd = filePath.slice(0, Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\")));
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogPopup className="max-h-[85dvh] sm:max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>{props.skill.displayName ?? props.skill.name}</DialogTitle>
+          <DialogDescription>
+            <span className="break-all font-mono text-xs">{filePath}</span>
+          </DialogDescription>
+        </DialogHeader>
+        <DialogPanel>
+          {file.data ? (
+            <ChatMarkdown
+              text={stripSkillFrontMatter(file.data.contents)}
+              cwd={cwd}
+              environmentId={props.environmentId}
+            />
+          ) : file.error ? (
+            <p role="alert" className="text-sm text-destructive">
+              <T>
+                Could not read this skill: <Var>{file.error}</Var>
+              </T>
+            </p>
+          ) : (
+            <p>
+              <T>Loading skill…</T>
+            </p>
+          )}
+        </DialogPanel>
+      </DialogPopup>
+    </Dialog>
   );
 }
 

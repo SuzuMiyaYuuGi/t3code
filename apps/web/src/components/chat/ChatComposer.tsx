@@ -53,6 +53,7 @@ import type {
   RuntimeRequestId,
   ScopedThreadRef,
   ServerProvider,
+  ServerProviderSkill,
   ThreadId,
 } from "@t3tools/contracts";
 import {
@@ -171,6 +172,8 @@ import {
 import { ComposerBanner } from "./ComposerBanner";
 import { ReadAloudBar } from "./ReadAloudBar";
 import { composerMainSurfaceClassName } from "./ComposerSurface";
+import { ComposerSkillsButton } from "./ComposerSkillsButton";
+import { observeVisibleAnimation } from "../../lib/visibleAnimation";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
 import {
@@ -1364,6 +1367,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       instanceId: selectedProviderEntry?.instanceId,
     });
 
+  const [skillsPickerOpen, setSkillsPickerOpen] = useState(false);
+  const refreshSkills = useAtomCommand(serverEnvironment.refreshProviders, {
+    reportFailure: false,
+  });
+  const workspaceRescanRef = useRef<{ key: string; at: number } | null>(null);
+
   const selectedPromptEffort = composerProviderState.promptEffort;
   const selectedModelOptionsForDispatch = composerProviderState.modelOptionsForDispatch;
   const selectedModelSelection: ModelSelection = createModelSelection(
@@ -1589,6 +1598,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     questionAttachmentTarget,
     modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
   });
+
+  const skillMenuOpen =
+    skillsPickerOpen ||
+    composerTrigger?.kind === "slash-command" ||
+    composerTrigger?.kind === "skill";
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keep the external provider inventory current while its skills menu is open, including keyboard triggers.
+  useEffect(() => {
+    if (!skillMenuOpen || !gitCwd || !selectedProviderEntry) return;
+    const key = `${environmentId}:${selectedProviderEntry.instanceId}:${gitCwd}`;
+    const last = workspaceRescanRef.current;
+    if (last?.key === key && Date.now() - last.at < 30_000) return;
+    workspaceRescanRef.current = { key, at: Date.now() };
+    void refreshSkills({
+      environmentId,
+      input: { instanceId: selectedProviderEntry.instanceId, cwd: gitCwd, fresh: true },
+    });
+  }, [skillMenuOpen, gitCwd, selectedProviderEntry?.instanceId, environmentId, refreshSkills]);
 
   const composerMenuOpen = Boolean(composerTrigger);
   const composerMenuSearchKey = composerTrigger
@@ -2592,6 +2618,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     };
   };
 
+  const insertSkillAtCursor = (skill: ServerProviderSkill) => {
+    const snapshot = readComposerSnapshot();
+    const at = snapshot.expandedCursor;
+    const leadingSpace = at > 0 && !/\s/u.test(snapshot.value[at - 1] ?? "") ? " " : "";
+    const replacement = `${leadingSpace}$${skill.name} `;
+    const end = extendReplacementRangeForTrailingSpace(snapshot.value, at, replacement);
+    applyPromptReplacement(at, end, replacement, { expectedText: snapshot.value.slice(at, end) });
+  };
+
   const { onUsageLimitsCommand } = props;
   const insertSkillText = useStableCallback(
     (input: {
@@ -3170,7 +3205,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : randomUUID();
     scheduleRequestRef.current = { draft: draftBefore, choice, clientRequestId };
     setIsSchedulingMessage(true);
-    try {
+    const scheduleDraft = async () => {
       const newAttachments = [...draftBefore.images, ...draftBefore.files];
       // Inline image bytes do not survive the RPC, so images upload like files do.
       let attachments: ContractChatAttachment[] = [];
@@ -3240,15 +3275,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         title: gt`Message scheduled`,
         description: gt`Sends ${{ when: formatUpcomingTimestamp(choice.sendAt, settings.timestampFormat) }}.`,
       });
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: gt`Couldn't schedule the message`,
-        description: thrownErrorMessage(error, m) ?? gt`Try again.`,
+    };
+    await scheduleDraft()
+      .catch((error: unknown) => {
+        toastManager.add({
+          type: "error",
+          title: gt`Couldn't schedule the message`,
+          description: thrownErrorMessage(error, m) ?? gt`Try again.`,
+        });
+      })
+      .finally(() => {
+        setIsSchedulingMessage(false);
       });
-    } finally {
-      setIsSchedulingMessage(false);
-    }
   };
   const handleSubmitMessage = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -5484,6 +5522,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 )}
               >
                 {composerAttachButton ? <div className="me-2">{composerAttachButton}</div> : null}
+                {!activePendingProgress ? (
+                  <ComposerSkillsButton
+                    skills={selectedProviderSkills}
+                    loading={workspaceSkillsScanning}
+                    onOpenChange={setSkillsPickerOpen}
+                    onSelectSkill={insertSkillAtCursor}
+                  />
+                ) : null}
                 {keys.length > 0 ? (
                   <Button
                     type="button"
@@ -5595,6 +5641,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
           </div>
+          <span aria-hidden className="composer-focus-rgb" ref={observeVisibleAnimation} />
         </div>
       </div>
     </form>

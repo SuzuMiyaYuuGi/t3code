@@ -6,8 +6,8 @@ import { environmentPresentations } from "~/state/presentation";
 import { serverEnvironment } from "~/state/server";
 
 /**
- * Whether this environment offers "Share with guest": the user may create links there, and its
- * Guest links beta is on (Settings > Labs). The server refuses links while the beta is off.
+ * Whether this environment offers "Share with guest". The dialog offers to enable Guest links
+ * when the beta is off; the server continues to enforce the setting.
  * Guests arrive through T3 Connect, so a policy that turns Connect off hides sharing too.
  */
 export const canShareWithGuestAtom = Atom.family((environmentId: EnvironmentId) =>
@@ -15,7 +15,7 @@ export const canShareWithGuestAtom = Atom.family((environmentId: EnvironmentId) 
     const serverConfig = get(environmentPresentations.serverConfigsAtom).get(environmentId);
     return (
       get(serverEnvironment.createGuestShare.permissionAtom(environmentId)) &&
-      serverConfig?.settings.guestSharingEnabled === true &&
+      serverConfig !== undefined &&
       managedCapabilityDenial(serverConfig.managedPolicy, "connect") === undefined
     );
   }).pipe(Atom.withLabel(`guest-share:available:${environmentId}`)),

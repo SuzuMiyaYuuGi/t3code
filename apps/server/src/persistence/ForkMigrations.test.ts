@@ -518,3 +518,39 @@ it.effect("drops V1 turns with legacy checkpoint rows that still reference them"
     ),
   ),
 );
+
+it.effect("keeps 0.1.13-d groups when slot 17 is also needed for scheduled messages", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations();
+    yield* sql`DROP TABLE orchestration_v2_scheduled_messages`;
+    yield* sql`DELETE FROM fork_sql_migrations WHERE migration_id IN (17,19)`;
+    yield* sql`UPDATE fork_sql_migrations SET migration_id = 17 WHERE name = 'ThreadGroups'`;
+    yield* sql`INSERT INTO thread_groups VALUES
+      ('legacy', 'Old group', 'blue', '{"kind":"lucide","name":"folder"}', 'a', 'then', 'then')`;
+    yield* sql`INSERT INTO orchestration_v2_projection_threads
+      (thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+       created_at, updated_at, payload_json)
+      VALUES ('a','p','t','codex','full-access','default','then','then','{"groupId":"legacy"}')`;
+    yield* runMigrations();
+    assert.deepStrictEqual(
+      yield* sql`SELECT name FROM fork_sql_migrations
+      WHERE migration_id IN (17,18) ORDER BY migration_id`,
+      [{ name: "ScheduledMessages" }, { name: "ThreadGroups" }],
+    );
+    assert.isNotEmpty(yield* sql`PRAGMA table_info(orchestration_v2_scheduled_messages)`);
+    assert.deepStrictEqual(
+      yield* sql`SELECT json_extract(payload_json, '$.group.id') AS id,
+      json_extract(payload_json, '$.group.icon.color') AS color
+      FROM orchestration_v2_projection_threads WHERE thread_id = 'a'`,
+      [{ id: "legacy", color: "blue" }],
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_remove(payload_json, '$.group')`;
+    yield* runMigrations();
+    assert.deepStrictEqual(
+      yield* sql`SELECT json_extract(payload_json, '$.group') AS value
+      FROM orchestration_v2_projection_threads WHERE thread_id = 'a'`,
+      [{ value: null }],
+    );
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);

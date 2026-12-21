@@ -412,3 +412,11 @@ describe("missingSettingsScope", () => {
     );
   });
 });
+
+// A malformed or non-leading block remains ordinary document text.
+it("strips only complete leading skill front matter", async () => {
+  const { stripSkillFrontMatter } = await import("./skillsSettings.logic");
+  expect(stripSkillFrontMatter("---\nname: demo\n---\n# Demo")).toBe("# Demo");
+  expect(stripSkillFrontMatter("# Demo\n---\nname: demo")).toBe("# Demo\n---\nname: demo");
+  expect(stripSkillFrontMatter("---\nname: demo")).toBe("---\nname: demo");
+});

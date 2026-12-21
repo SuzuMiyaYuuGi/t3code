@@ -191,11 +191,27 @@ export const OrchestratorMcpTerminalDelegatedTaskStatus = Schema.Literals([
 export type OrchestratorMcpTerminalDelegatedTaskStatus =
   typeof OrchestratorMcpTerminalDelegatedTaskStatus.Type;
 
+// Some providers send the whole target object as JSON text.
+const OrchestratorMcpTargetOrJson = Schema.Union([
+  OrchestratorMcpTarget,
+  Schema.fromJsonString(OrchestratorMcpTarget),
+]);
+const OrchestratorMcpFallbackTargets = Schema.Array(OrchestratorMcpTargetOrJson).check(
+  Schema.isMaxLength(3),
+);
+
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
-  // Some providers send the whole target object as JSON text.
-  target: Schema.optional(
-    Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
+  target: Schema.optional(OrchestratorMcpTargetOrJson),
+  // Each item, or the whole array, may also arrive as JSON text.
+  fallbackTargets: Schema.optional(
+    Schema.Union([
+      OrchestratorMcpFallbackTargets,
+      Schema.fromJsonString(OrchestratorMcpFallbackTargets),
+    ]).annotate({
+      description:
+        "Models to switch to, in order, when the child's model hits a usage limit, rate limit (429) or capacity error. The child continues in the same thread with the next model instead of retrying. Omitted: falls back to this thread's own model. [] disables fallback.",
+    }),
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),

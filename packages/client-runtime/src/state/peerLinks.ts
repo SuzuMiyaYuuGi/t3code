@@ -222,6 +222,18 @@ export function createThreadHandoffEnvironmentAtoms<R, E>(
               .pipe(Effect.ignore)
           : Effect.void,
     }),
+    clone: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:thread-handoff:clone",
+      tag: WS_METHODS.threadHandoffClone,
+      concurrency: sameThread,
+      onSuccess: (_target, registry, cloned) =>
+        adopt
+          .run(registry, {
+            environmentId: cloned.environmentId,
+            input: { threadId: cloned.threadId },
+          })
+          .pipe(Effect.ignore),
+    }),
     cancel: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:thread-handoff:cancel",
       tag: WS_METHODS.threadHandoffCancel,

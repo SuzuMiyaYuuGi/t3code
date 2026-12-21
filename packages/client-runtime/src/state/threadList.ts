@@ -39,6 +39,7 @@ export type VisibleThreadListThread = Pick<
 };
 
 export interface FilterVisibleThreadListOptions {
+  readonly includeArchived?: boolean | undefined;
   readonly environmentId?: EnvironmentId | null | undefined;
   readonly scopedProjectKeys?: ReadonlySet<string> | null | undefined;
   readonly delegatedUnderParent?: ReadonlySet<string> | undefined;
@@ -95,7 +96,7 @@ export function filterVisibleThreadListThreads<T extends VisibleThreadListThread
   const scopedProjectKeys = options.scopedProjectKeys ?? null;
   const listed = threads.filter(
     (thread) =>
-      thread.archivedAt === null &&
+      (options.includeArchived || thread.archivedAt === null) &&
       !isShownUnderParent(
         { environmentId: thread.environmentId, threadId: thread.id },
         thread.lineage,
@@ -165,6 +166,7 @@ export type PartitionableThread = Pick<
 };
 
 export interface PartitionThreadListInput<T extends PartitionableThread> {
+  readonly includeArchived?: boolean | undefined;
   readonly threads: readonly T[];
   readonly now: string;
   readonly environmentId?: EnvironmentId | null | undefined;
@@ -201,6 +203,7 @@ export function partitionThreadList<T extends PartitionableThread>(
   input: PartitionThreadListInput<T>,
 ): ThreadListPartition<T> {
   const visibleThreads = filterVisibleThreadListThreads(input.threads, {
+    includeArchived: input.includeArchived,
     environmentId: input.environmentId,
     scopedProjectKeys: input.scopedProjectKeys,
     delegatedUnderParent: input.delegatedUnderParent,

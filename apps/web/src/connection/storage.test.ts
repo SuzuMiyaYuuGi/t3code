@@ -60,7 +60,13 @@ describe("ConnectionStorage.makeCatalogStore", () => {
         write: () => Effect.void,
       });
 
+      const startup = ConnectionStorage.makeConnectionTargetStore(store);
+      expect(yield* startup.list).toEqual([]);
+      expect(yield* startup.listDisabled).toEqual([]);
+      expect(yield* startup.listRemoved).toEqual([]);
+      expect(yield* startup.listPinned).toEqual([]);
       expect(yield* Effect.flip(store.read)).toBe(failure);
+      expect(yield* Effect.flip(store.update((document) => document))).toBe(failure);
     }),
   );
 

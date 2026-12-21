@@ -1845,3 +1845,152 @@ it.live("an agent's accepted move that then fails does not read as accepted", ()
     }),
   ).pipe(Effect.provide(layerTestHost)),
 );
+
+/** A user message on the laptop's thread, which a moved or fenced thread refuses. */
+const sendHere = (
+  laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
+  id: string,
+  text: string,
+) =>
+  laptopEnv.orchestrator.dispatch({
+    type: "message.dispatch",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make(`command:send:${id}`),
+    threadId,
+    messageId: MessageId.make(`message:${id}`),
+    text,
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+  });
+
+it.live("a clone copies the conversation and work there and leaves the thread here as it was", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const boxTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const laptopTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), boxTurns);
+      const a = yield* makeLaptop(laptopRepo, laptopTurns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      yield* git(laptopRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+      yield* fileSystem.writeFileString(
+        path.join(laptopRepo, "app.ts"),
+        "export const version = 2;\n",
+      );
+      yield* git(laptopRepo, ["commit", "--quiet", "-am", "unpushed fix"]);
+      yield* fileSystem.writeFileString(
+        path.join(laptopRepo, "app.ts"),
+        "export const version = 3;\n",
+      );
+      yield* fileSystem.writeFileString(path.join(laptopRepo, "notes.md"), "# findings\n");
+      // The box has its own fix/login, which a move would refuse to overwrite.
+      yield* git(boxRepo, ["checkout", "--quiet", "-b", "fix/login"]);
+      yield* fileSystem.writeFileString(path.join(boxRepo, "box.ts"), "export const b = 1;\n");
+      yield* git(boxRepo, ["add", "."]);
+      yield* git(boxRepo, ["commit", "--quiet", "-m", "box fix"]);
+      yield* git(boxRepo, ["checkout", "--quiet", "main"]);
+      const statusBefore = yield* git(laptopRepo, ["status", "--porcelain"]);
+
+      const sourceGroup = { id: "work", name: "Work" };
+      yield* a.orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("clone-source-group"),
+        threadId,
+        group: sourceGroup,
+      });
+      const cloned = yield* a.handoff.clone({ threadId, environmentId: box.environmentId });
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.group).toEqual(
+        sourceGroup,
+      );
+      expect(
+        (yield* b.orchestrator.getThreadProjection(cloned.threadId)).thread.group ?? null,
+      ).toBeNull();
+      expect(cloned).toMatchObject({ environmentId: box.environmentId, label: "Box" });
+
+      // There: the conversation, a first run that knows it is a copy, and the work on its own branch.
+      const there = yield* idle(b.orchestrator, cloned.threadId);
+      expect(there.messages.some((message) => message.text.includes("LAPTOP_QUESTION"))).toBe(true);
+      const [firstTurn] = yield* Ref.get(boxTurns);
+      expect(firstTurn?.text).toContain("LAPTOP_QUESTION");
+      expect(firstTurn?.text).toContain("The original thread continues there.");
+      expect(there.thread.branch).toMatch(/^fix\/login-clone-[0-9a-f]{8}$/);
+      const worktree = there.thread.worktreePath!;
+      expect((yield* git(worktree, ["log", "-1", "--format=%s"])).trim()).toBe("unpushed fix");
+      expect(yield* fileSystem.readFileString(path.join(worktree, "app.ts"))).toBe(
+        "export const version = 3;\n",
+      );
+      expect(yield* fileSystem.readFileString(path.join(worktree, "notes.md"))).toBe(
+        "# findings\n",
+      );
+      expect((yield* git(boxRepo, ["log", "-1", "--format=%s", "fix/login"])).trim()).toBe(
+        "box fix",
+      );
+
+      // Here: no move state, the same checkout, and the thread still takes turns.
+      const here = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(here.thread.handoff).toBeUndefined();
+      expect(yield* git(laptopRepo, ["status", "--porcelain"])).toBe(statusBefore);
+      expect((yield* git(laptopRepo, ["branch", "--show-current"])).trim()).toBe("fix/login");
+      yield* sendHere(a, "after-clone", "Keep going here too.");
+      yield* idle(a.orchestrator, threadId);
+
+      // Each clone is a new thread there.
+      const again = yield* a.handoff.clone({ threadId, environmentId: box.environmentId });
+      expect(again.threadId).not.toBe(cloned.threadId);
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("a clone refused by the target leaves the source thread untouched", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const a = yield* makeLaptop(laptopRepo, turns);
+      yield* linkTo(a.links, b, "full-access");
+      yield* seedThread(a, laptopRepo);
+      const failed = yield* a.handoff
+        .clone({
+          threadId,
+          environmentId: box.environmentId,
+          projectId: ProjectId.make("project:missing"),
+        })
+        .pipe(Effect.flip);
+      expect(failed).toBeDefined();
+      expect((yield* a.orchestrator.getThreadProjection(threadId)).thread.handoff).toBeUndefined();
+      yield* sendHere(a, "after-failed-clone", "Still here.");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);
+
+it.live("cloning during a running turn does not stop or fence the source", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const { root, laptopRepo, boxRepo } = yield* makeRepos;
+      const turns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+      const b = yield* serveBox(boxRepo, path.join(root, "box-state"), turns);
+      const releases = yield* Queue.unbounded<void>();
+      const a = yield* makeLaptop(laptopRepo, turns, Queue.take(releases));
+      yield* linkTo(a.links, b, "full-access");
+      const seeding = yield* seedThread(a, laptopRepo).pipe(Effect.forkScoped);
+      yield* until(a.orchestrator, threadId, (projection) =>
+        projection.runs.some((run) => run.status === "running"),
+      );
+      const cloned = yield* a.handoff.clone({ threadId, environmentId: box.environmentId });
+      expect(cloned.threadId).toBeDefined();
+      const source = yield* a.orchestrator.getThreadProjection(threadId);
+      expect(source.thread.handoff).toBeUndefined();
+      expect(source.runs.some((run) => run.status === "running")).toBe(true);
+      yield* Queue.offer(releases, undefined);
+      yield* Fiber.join(seeding);
+      yield* sendHere(a, "after-running-clone", "Continue here.");
+    }),
+  ).pipe(Effect.provide(layerTestHost)),
+);

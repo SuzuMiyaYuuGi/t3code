@@ -24,8 +24,31 @@ export function readCanMoveThreads(environmentId: EnvironmentId): boolean {
   return appAtomRegistry.get(canMoveThreadsAtom(environmentId));
 }
 
+export function readCanCloneThreads(environmentId: EnvironmentId): boolean {
+  const config = appAtomRegistry.get(environmentPresentations.serverConfigsAtom).get(environmentId);
+  return (
+    offersLinkedEnvironments(config) &&
+    config?.environment.capabilities.threadClone === true &&
+    appAtomRegistry.get(threadHandoffEnvironment.clone.permissionAtom(environmentId))
+  );
+}
+
+export const threadCloneDialog = createThreadDialog("thread-clone:dialog-thread");
 export const threadHandoffDialog = createThreadDialog("thread-handoff:dialog-thread");
-export const openThreadHandoffDialog = threadHandoffDialog.open;
+export function openThreadCloneDialog(
+  threadRef: Parameters<typeof threadCloneDialog.open>[0],
+): void {
+  const other = appAtomRegistry.get(threadHandoffDialog.atom);
+  if (other) threadHandoffDialog.close(other);
+  threadCloneDialog.open(threadRef);
+}
+export function openThreadHandoffDialog(
+  threadRef: Parameters<typeof threadHandoffDialog.open>[0],
+): void {
+  const other = appAtomRegistry.get(threadCloneDialog.atom);
+  if (other) threadCloneDialog.close(other);
+  threadHandoffDialog.open(threadRef);
+}
 
 /** Failed moves this client closed, hidden until the environment clears them. */
 export const dismissedThreadHandoffsAtom = Atom.make<ReadonlySet<string>>(new Set<string>()).pipe(

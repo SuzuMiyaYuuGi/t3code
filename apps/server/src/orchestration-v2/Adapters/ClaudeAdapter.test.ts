@@ -9785,6 +9785,8 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
         yield* h.awaitTerminal(1);
 
         const subagents = h.harness.eventsOf("subagent.updated");
+        assert.equal(subagents[0]?.subagent.agentType, "general-purpose");
+        assert.equal(subagents.at(-1)?.subagent.agentType, "general-purpose");
         assert.equal(subagents[0]?.subagent.model, "claude-haiku-5-5");
         assert.equal(
           subagents.at(-1)?.subagent.model,

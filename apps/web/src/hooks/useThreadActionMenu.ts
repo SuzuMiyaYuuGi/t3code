@@ -48,7 +48,12 @@ import { buildThreadRouteParams } from "../threadRoutes";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
-import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
+import {
+  openThreadHandoffDialog,
+  openThreadCloneDialog,
+  readCanMoveThreads,
+  readCanCloneThreads,
+} from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
@@ -196,6 +201,8 @@ export function useThreadActionMenu(input: {
           readCanMoveThreadWorkspace(threadRef.environmentId),
         canContinueElsewhere:
           threadCanStartHandoff(thread.handoff) && readCanMoveThreads(threadRef.environmentId),
+        canCloneElsewhere:
+          threadCanStartHandoff(thread.handoff) && readCanCloneThreads(threadRef.environmentId),
         canTurnIntoProject: canTurnThreadIntoProject(threadRef),
         ...(shortcutLabel ? { shortcutLabel } : {}),
       },
@@ -271,7 +278,7 @@ export function useThreadActionMenu(input: {
         case "clone": {
           if (cloneInFlightRef.current) return;
           cloneInFlightRef.current = true;
-          try {
+          const cloneThread = async () => {
             // The menu can stay open while a run finishes or the thread changes. Re-read the
             // shell so the V2 fork uses a forkable run from the current snapshot.
             const currentThread = readThreadShell(threadRef);
@@ -324,9 +331,10 @@ export function useThreadActionMenu(input: {
               to: "/$environmentId/$threadId",
               params: buildThreadRouteParams(targetThreadRef),
             });
-          } finally {
+          };
+          await cloneThread().finally(() => {
             cloneInFlightRef.current = false;
-          }
+          });
           return;
         }
         case "group":
@@ -441,6 +449,9 @@ export function useThreadActionMenu(input: {
           return;
         case "continue-elsewhere":
           openThreadHandoffDialog(threadRef);
+          return;
+        case "clone-elsewhere":
+          openThreadCloneDialog(threadRef);
           return;
         case "share-guest":
           openGuestShareDialog(threadRef);

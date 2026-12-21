@@ -3481,3 +3481,28 @@ export function sameRowsInput(
   }
   return Object.keys(left).length === Object.keys(right).length;
 }
+
+function timelineRowHoldsId(row: MessagesTimelineRow, id: string): boolean {
+  switch (row.kind) {
+    case "message":
+      return row.message.id === id || row.projectedItem?.item.id === id;
+    case "work":
+      return row.groupedEntries.some((entry) => entry.id === id);
+    case "work-live":
+      return row.entry.id === id || row.groupedEntries.some((entry) => entry.id === id);
+    case "event":
+      return row.projectedItem.item.id === id;
+    default:
+      return row.id === id;
+  }
+}
+export function findTimelineRowIndexForIds(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  ids: ReadonlyArray<string>,
+): number {
+  for (const id of ids) {
+    const index = rows.findIndex((row) => timelineRowHoldsId(row, id));
+    if (index >= 0) return index;
+  }
+  return -1;
+}

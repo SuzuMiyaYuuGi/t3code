@@ -412,6 +412,7 @@ export function WorkspaceBrowserPreview(props: {
       pdf={pdf}
       isLocalFile={isLocalFile}
       threadRef={props.threadRef}
+      draftCwd={props.draft ? props.workspaceRoot : undefined}
       pdfActions={
         <WorkspacePdfSaveAction
           environmentId={props.environmentId}

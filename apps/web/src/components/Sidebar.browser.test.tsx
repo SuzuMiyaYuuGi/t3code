@@ -1,3 +1,4 @@
+import { ensureLocalApi } from "../localApi";
 import appCss from "../index.css?inline";
 import {
   createMemoryHistory,
@@ -161,7 +162,7 @@ describe("sidebar header new thread", () => {
   });
 });
 
-it("hides and restores an environment's threads and drafts from the project picker", async () => {
+it("hides and restores an environment's threads and drafts from the machine picker", async () => {
   using stack = new DisposableStack();
   const style = document.createElement("style");
   style.textContent = appCss;
@@ -205,13 +206,14 @@ it("hides and restores an environment's threads and drafts from the project pick
   const remoteThread = screen.getByText("Thread 1").first();
   await expect.element(draft).toBeInTheDocument();
   await expect.element(remoteThread).toBeInTheDocument();
-  await screen.getByRole("combobox", { name: "Projects", exact: true }).click();
-  await page.getByRole("button", { name: "All environments" }).click();
-  await page.getByRole("checkbox", { name: "Studio" }).click();
+  const machines = screen.getByRole("combobox", { name: "Choose machine…" });
+  await machines.click();
+  await page.getByRole("option", { name: /Laptop/ }).click();
   await expect.element(screen.getByText("Thread 0").first()).toBeInTheDocument();
   await expect.element(remoteThread).not.toBeInTheDocument();
   await expect.element(draft).not.toBeInTheDocument();
-  await page.getByRole("checkbox", { name: "All environments" }).click();
+  await machines.click();
+  await page.getByRole("option", { name: "All environments" }).click();
   await expect.element(remoteThread).toBeInTheDocument();
   await expect.element(draft).toBeInTheDocument();
 });
@@ -622,7 +624,11 @@ describe("sidebar render isolation", () => {
     expect(router.state.location.pathname).toBe("/local/thread-1");
 
     await act(() => selection.clearSelection());
-    await userEvent.click(row(1).getByRole("button", { name: "Settle thread", exact: true }));
+    const contextMenu = vi.spyOn(ensureLocalApi().contextMenu, "show").mockResolvedValue("settle");
+    stack.defer(() => contextMenu.mockRestore());
+    await userEvent.click(row(1), { button: "right" });
+    await vi.waitFor(() => expect(contextMenu).toHaveBeenCalled());
+    expect(JSON.stringify(contextMenu.mock.calls[0]?.[0])).toContain('"settle"');
     expect(settle).toHaveBeenCalledExactlyOnceWith({
       environmentId: settledThread.environmentId,
       input: { threadId: settledThread.id },
@@ -631,9 +637,9 @@ describe("sidebar render isolation", () => {
   });
 });
 
-describe("sidebar settle sweep", () => {
+describe("sidebar settle action", () => {
   // regression: #53960 dragging off the Settle button into the chat pane settled every row the cursor's y crossed
-  it("settles nothing when the press is released outside the sidebar", async () => {
+  it("keeps Settle off the row so a press cannot sweep over other threads", async () => {
     using stack = new DisposableStack();
     const previousSettings = getClientSettings();
     stack.defer(() => __setClientSettingsForTests(previousSettings));
@@ -680,7 +686,8 @@ describe("sidebar settle sweep", () => {
     const rowAt = (index: number) =>
       screen.container.querySelector<HTMLElement>(`[data-sidebar-row="${keys[index]}"]`)!;
     await expect.element(page.elementLocator(rowAt(3))).toBeInTheDocument();
-    const button = rowAt(0).querySelector<HTMLElement>('button[aria-label="Settle thread"]')!;
+    expect(rowAt(0).querySelector('button[aria-label="Settle thread"]')).toBeNull();
+    const button = rowAt(0);
     const start = button.getBoundingClientRect();
     const outsideX = rowAt(0).getBoundingClientRect().right + 400;
     const pointer = (type: string, x: number, y: number, buttons: number) =>

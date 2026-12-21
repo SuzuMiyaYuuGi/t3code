@@ -30,6 +30,7 @@ const scopes = vi.hoisted(() => ({
   browse: vi.fn().mockResolvedValue({ _tag: "Success", value: { entries: [] } }),
   moveWorkspace: vi.fn().mockResolvedValue({ _tag: "Success" }),
   createNewProject: vi.fn<() => Promise<typeof createdProject>>(),
+  createFolder: vi.fn().mockResolvedValue({ _tag: "Success", value: { path: "/workspace/fresh" } }),
   openDraft: vi.fn<(projectRef?: ReturnType<typeof scopeProjectRef>) => Promise<void>>(),
   addProject:
     vi.fn<
@@ -48,6 +49,7 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   scopes.browse.mockClear();
   scopes.moveWorkspace.mockClear();
   scopes.createNewProject.mockReset().mockResolvedValue(createdProject);
+  scopes.createFolder.mockClear();
   scopes.openDraft.mockReset().mockResolvedValue(undefined);
   scopes.addProject.mockReset().mockResolvedValue({
     _tag: "Success",
@@ -93,13 +95,15 @@ vi.mock("../connection/useDesktopLocalBootstraps", () => ({ useDesktopLocalBoots
 vi.mock("../state/use-atom-command", () => ({
   // The add-project destination step starts a clone and follows its project id.
   useAtomCommand: (command: unknown) =>
-    command === projectEnvironment.createNew
-      ? scopes.createNewProject
-      : command === projectEnvironment.create
-        ? scopes.addProject
-        : command === projectEnvironment.moveThreadWorkspace
-          ? scopes.moveWorkspace
-          : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
+    command === projectEnvironment.createFolder
+      ? scopes.createFolder
+      : command === projectEnvironment.createNew
+        ? scopes.createNewProject
+        : command === projectEnvironment.create
+          ? scopes.addProject
+          : command === projectEnvironment.moveThreadWorkspace
+            ? scopes.moveWorkspace
+            : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
   // Doubles as the add-project folder scan, which finds nothing to track.
@@ -283,5 +287,28 @@ it.each([
   );
   expect(scopes.openDraft).toHaveBeenLastCalledWith(
     expect.objectContaining({ environmentId, projectId: opened?.input.projectId }),
+  );
+});
+
+it("creates a new folder by name and adds it as a project", async () => {
+  setup();
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await act(() => openCommandPalette({ open: "add-project" }));
+  await page.getByText("New folder", { exact: true }).click();
+  const input = page.getByRole("combobox");
+  await input.fill("fresh");
+  await expect.element(page.getByText("Creates /workspace/fresh")).toBeInTheDocument();
+  await userEvent.keyboard("{Enter}");
+  await expect.poll(() => scopes.createFolder.mock.calls.length).toBe(1);
+  expect(scopes.createFolder).toHaveBeenCalledWith({
+    environmentId: "local",
+    input: { name: "fresh" },
+  });
+  await expect.poll(() => scopes.addProject.mock.calls.length).toBe(1);
+  expect(scopes.addProject).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId: "local",
+      input: expect.objectContaining({ workspaceRoot: "/workspace/fresh" }),
+    }),
   );
 });

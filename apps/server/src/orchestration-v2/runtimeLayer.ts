@@ -1,3 +1,4 @@
+import * as ThreadGroupService from "../threadGroups/ThreadGroupService.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -40,6 +41,7 @@ import * as Orchestrator from "./Orchestrator.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectStore from "./ProjectStore.ts";
+import * as PromptSuggestionFallback from "./PromptSuggestionFallback.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderContinuationService from "./ProviderContinuationService.ts";
@@ -459,6 +461,7 @@ export const layerProduction = Layer.mergeAll(
   layerThreadLaunchProvided,
   layerThreadImportProvided,
   layerScheduledTaskProvided,
+  ThreadGroupService.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   ScheduledMessageService.layer.pipe(Layer.provide(layerThreadManagementProvided)),
   layerWorkflowsProvided,
   layerThreadWorkspaceServiceProvided,
@@ -467,6 +470,18 @@ export const layerProduction = Layer.mergeAll(
   GuestShareService.layer.pipe(Layer.provide(layerOrchestratorProvided)),
   UsageLimitRecoveryWorker.layer.pipe(
     Layer.provide(Layer.merge(layerThreadManagementProvided, layerOrchestratorProvided)),
+  ),
+  PromptSuggestionFallback.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerThreadManagementProvided,
+        layerEventSink,
+        IdAllocator.layer,
+        ProjectStore.layer,
+        TextGeneration.layer.pipe(Layer.provide(ProviderInstallationGate.layer)),
+        ThreadCommandExecutor.layer,
+      ),
+    ),
   ),
   layerAgentSessionScannerProvided,
   layerAgentSessionImporterProvided,

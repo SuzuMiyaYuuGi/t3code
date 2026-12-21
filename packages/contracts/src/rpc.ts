@@ -9,6 +9,12 @@ import {
   ThreadScheduledMessagesSendNowResult,
 } from "./scheduledMessage.ts";
 import {
+  ThreadGroup,
+  ThreadGroupDeleteInput,
+  ThreadGroupError,
+  ThreadGroupListInput,
+  ThreadGroupListResult,
+  ThreadGroupUpsertInput,
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -337,6 +343,8 @@ import {
   OrchestrationV2ThreadLaunchError,
 } from "./orchestrationV2.ts";
 import {
+  ProjectCreateFolderInput,
+  ProjectCreateFolderResult,
   ProjectCreateNewInput,
   ProjectCreateNewResult,
   ProjectCreateFromThreadInput,
@@ -424,6 +432,9 @@ import {
   ServerConfigStreamEvent,
   DesktopUpdateCommitInput,
   OtlpEndpointCheckInput,
+  ServerReadSkillInput,
+  ServerReadSkillResult,
+  ServerReadSkillError,
   ServerPrepareTriageError,
   ServerPrepareTriageInput,
   ServerPrepareTriageResult,
@@ -573,6 +584,7 @@ export const WS_METHODS = {
   projectsMutate: "projects.mutate",
   projectsEnsureScratch: "projects.ensureScratch",
   projectsCreateNew: "projects.createNew",
+  projectsCreateFolder: "projects.createFolder",
   projectsCreateFromThread: "projects.createFromThread",
   threadsMoveWorkspace: "threads.moveWorkspace",
 
@@ -694,6 +706,7 @@ export const WS_METHODS = {
   threadHandoffStart: "threadHandoff.start",
   threadHandoffCancel: "threadHandoff.cancel",
   threadHandoffAdopt: "threadHandoff.adopt",
+  threadHandoffClone: "threadHandoff.clone",
   peerLinksLink: "peerLinks.link",
   peerLinksUnlink: "peerLinks.unlink",
   peerLinksAnswerRequest: "peerLinks.answerRequest",
@@ -726,6 +739,7 @@ export const WS_METHODS = {
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
+  serverReadSkill: "server.readSkill",
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
@@ -742,6 +756,9 @@ export const WS_METHODS = {
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
 
+  threadGroupsSubscribe: "threadGroups.subscribe",
+  threadGroupsUpsert: "threadGroups.upsert",
+  threadGroupsDelete: "threadGroups.delete",
   threadScheduledMessagesList: "thread.scheduledMessages.list",
   threadScheduledMessagesSchedule: "thread.scheduledMessages.schedule",
   threadScheduledMessagesCancel: "thread.scheduledMessages.cancel",
@@ -1153,6 +1170,20 @@ const WsThreadHandoffCancelRpc = Rpc.make(WS_METHODS.threadHandoffCancel, {
 });
 
 /** Makes a thread that was moved here over a limited link an ordinary thread of this environment. */
+const WsThreadHandoffCloneRpc = Rpc.make(WS_METHODS.threadHandoffClone, {
+  payload: Schema.Struct({
+    threadId: ThreadId,
+    environmentId: EnvironmentId,
+    projectId: Schema.optional(ProjectId),
+  }),
+  success: Schema.Struct({
+    environmentId: EnvironmentId,
+    label: Schema.String,
+    threadId: ThreadId,
+  }),
+  error: Schema.Union([ThreadHandoffError, EnvironmentAuthorizationError]),
+});
+
 const WsThreadHandoffAdoptRpc = Rpc.make(WS_METHODS.threadHandoffAdopt, {
   payload: Schema.Struct({ threadId: ThreadId }),
   success: Schema.Struct({}),
@@ -1379,6 +1410,12 @@ const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGen
   payload: ListTextGeneratorModelsInput,
   success: ListTextGeneratorModelsResult,
   error: Schema.Union([TextGeneratorError, EnvironmentAuthorizationError]),
+});
+
+const WsServerReadSkillRpc = Rpc.make(WS_METHODS.serverReadSkill, {
+  payload: ServerReadSkillInput,
+  success: ServerReadSkillResult,
+  error: Schema.Union([ServerReadSkillError, EnvironmentAuthorizationError]),
 });
 
 const WsServerPrepareTriageRpc = Rpc.make(WS_METHODS.serverPrepareTriage, {
@@ -1914,6 +1951,12 @@ const WsProjectsMutateRpc = Rpc.make(WS_METHODS.projectsMutate, {
 const WsProjectsEnsureScratchRpc = Rpc.make(WS_METHODS.projectsEnsureScratch, {
   payload: Schema.Struct({}),
   success: ProjectEnsureScratchResult,
+  error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectsCreateFolderRpc = Rpc.make(WS_METHODS.projectsCreateFolder, {
+  payload: ProjectCreateFolderInput,
+  success: ProjectCreateFolderResult,
   error: Schema.Union([OrchestrationDispatchCommandError, EnvironmentAuthorizationError]),
 });
 
@@ -2716,6 +2759,24 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsThreadGroupsSubscribeRpc = Rpc.make(WS_METHODS.threadGroupsSubscribe, {
+  payload: ThreadGroupListInput,
+  success: ThreadGroupListResult,
+  error: Schema.Union([ThreadGroupError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsThreadGroupsUpsertRpc = Rpc.make(WS_METHODS.threadGroupsUpsert, {
+  payload: ThreadGroupUpsertInput,
+  success: ThreadGroup,
+  error: Schema.Union([ThreadGroupError, EnvironmentAuthorizationError]),
+});
+
+const WsThreadGroupsDeleteRpc = Rpc.make(WS_METHODS.threadGroupsDelete, {
+  payload: ThreadGroupDeleteInput,
+  error: Schema.Union([ThreadGroupError, EnvironmentAuthorizationError]),
+});
+
 const WsThreadScheduledMessagesListRpc = Rpc.make(WS_METHODS.threadScheduledMessagesList, {
   payload: ThreadScheduledMessagesListInput,
   success: ThreadScheduledMessagesListResult,
@@ -2916,6 +2977,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadHandoffStartRpc,
   WsThreadHandoffCancelRpc,
   WsThreadHandoffAdoptRpc,
+  WsThreadHandoffCloneRpc,
   WsPeerLinksLinkRpc,
   WsPeerLinksUnlinkRpc,
   WsPeerLinksAnswerRequestRpc,
@@ -2947,6 +3009,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCheckOtlpEndpointRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
+  WsServerReadSkillRpc,
   WsServerGetUsageSummaryRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
@@ -2960,6 +3023,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsGetDefinitionRpc,
   WsWorkflowsSaveDefinitionRpc,
   WsWorkflowsDeleteDefinitionRpc,
+  WsThreadGroupsSubscribeRpc,
+  WsThreadGroupsUpsertRpc,
+  WsThreadGroupsDeleteRpc,
   WsThreadScheduledMessagesListRpc,
   WsThreadScheduledMessagesScheduleRpc,
   WsThreadScheduledMessagesCancelRpc,
@@ -3038,6 +3104,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsSearchEntriesRpc,
   WsProjectsEnsureScratchRpc,
   WsProjectsCreateNewRpc,
+  WsProjectsCreateFolderRpc,
   WsProjectsCreateFromThreadRpc,
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,

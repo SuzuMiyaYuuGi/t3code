@@ -99,7 +99,9 @@ vi.mock("../state/threadWorkspace", () => ({
 }));
 vi.mock("../state/threadHandoff", () => ({
   openThreadHandoffDialog: () => {},
+  openThreadCloneDialog: () => {},
   readCanMoveThreads: () => false,
+  readCanCloneThreads: () => false,
 }));
 vi.mock("../state/environments", () => ({ usePrimaryEnvironmentId: () => "primary" }));
 vi.mock("../state/threads", () => ({

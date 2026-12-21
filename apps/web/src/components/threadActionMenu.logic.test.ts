@@ -101,6 +101,19 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
 
+  it("offers a machine clone while a thread is running without enabling move", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      isRunning: true,
+      canContinueElsewhere: true,
+      canCloneElsewhere: true,
+    });
+    expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
+    const clone = items.find((item) => item.id === "clone-elsewhere");
+    expect(clone).toBeDefined();
+    expect(clone?.disabled).not.toBe(true);
+  });
+
   it("offers clone only when the caller has a stable run", () => {
     expect(
       buildThreadActionMenuItems({ ...baseState, canClone: true }).some(

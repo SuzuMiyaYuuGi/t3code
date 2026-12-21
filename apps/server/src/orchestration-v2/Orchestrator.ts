@@ -97,6 +97,11 @@ import {
   managedRuntimeModeCeilingMessage,
 } from "@t3tools/contracts";
 import { matchingAutoRetryTrigger } from "./AutoRetry.ts";
+import {
+  fallbackContinuationText,
+  isCapacityFailure,
+  nextFallbackSelection,
+} from "./delegatedTaskFallback.ts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { Quiescence } from "@t3tools/shared/Quiescence";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
@@ -11617,6 +11622,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         title: command.title ?? null,
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
+        ...(command.fallbackModelSelections === undefined
+          ? {}
+          : { fallbackModelSelections: command.fallbackModelSelections }),
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
         status: "running",
         result: null,
@@ -17680,8 +17688,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     runs: ReadonlyArray<OrchestrationV2Run>,
     resultRun: OrchestrationV2Run,
     settledContinuationOf?: RunId,
+    checkQuotaRecovery = true,
   ) {
-    if (resultRun.status === "failed" && (yield* usageLimitRecoveryPending(resultRun))) {
+    if (
+      checkQuotaRecovery &&
+      resultRun.status === "failed" &&
+      (yield* usageLimitRecoveryPending(resultRun))
+    ) {
       return true;
     }
     // A background task can settle before the terminal reaction has queued an unread steer.
@@ -18116,6 +18129,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           taskRuns.length === 0 ? childControls.runs : taskRuns,
           childRun,
           options?.settledContinuationOf,
+          // A delegated capacity fallback takes precedence over delayed recovery.
+          !options.task.fallbackModelSelections?.length,
         )
       ) {
         return;
@@ -18206,6 +18221,64 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           (transfer.sourcePoint.runId === childRun.id ||
             (options.task.id === forkedFrom.nodeId && transfer.sourcePoint.runId === undefined)),
       );
+      // Fork DL113: a model out of quota or capacity hands the task to the
+      // next fallback model, so the parent hears about the task once it ends.
+      if (
+        terminalStatus === "failed" &&
+        !cancelled &&
+        !stopped &&
+        existingResultTransfer === undefined
+      ) {
+        const capacityFailure = childResult.turnItems
+          .flatMap((item) =>
+            item.runId === childRun.id && item.type === "error" && isCapacityFailure(item.failure)
+              ? [item.failure]
+              : [],
+          )
+          .at(-1);
+        // The control window can miss models already tried; read every run then.
+        const fallback = nextFallbackSelection(
+          task,
+          childControls.runsFloor === undefined
+            ? childControls.runs
+            : (yield* projectionStore.getThreadRecords(childThreadId, ["runs"])).runs,
+        );
+        if (capacityFailure !== undefined && fallback !== undefined) {
+          // The parent lock is held. Taking messageIntake here would invert the
+          // normal user follow-up lock order. Only acquire the child dispatch lock.
+          const handedOff = yield* threadDispatch
+            .withLock(
+              childThreadId,
+              dispatchWithReceiptEffect({
+                type: "message.dispatch",
+                commandId: CommandId.make(`command:system:delegated-task-fallback:${childRun.id}`),
+                threadId: childThreadId,
+                messageId: MessageId.make(`message:delegated-task-fallback:${childRun.id}`),
+                text: fallbackContinuationText(childRun.modelSelection, capacityFailure),
+                attachments: [],
+                modelSelection: fallback,
+                dispatchMode: { type: "start_immediately" },
+                createdBy: "agent",
+                creationSource: "server",
+              }),
+            )
+            .pipe(
+              Effect.as(true),
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Delegated task model fallback failed", {
+                  taskId: options.task.id,
+                  cause,
+                }).pipe(Effect.as(false)),
+              ),
+            );
+          if (handedOff) return;
+        }
+        if (
+          options.task.fallbackModelSelections?.length &&
+          (yield* usageLimitRecoveryPending(childRun))
+        )
+          return;
+      }
       const now = yield* DateTime.now;
       const result = subagentResultForRun(childProjection, { ...childRun, status: outcome });
       if (existingResultTransfer !== undefined) {

@@ -40,7 +40,14 @@ export function adjacentGroupMembers<T extends Grouped>(
   const groups = threadGroups(threads);
   if (groups.size === 0) return threads;
   if (groupsFirst)
-    return [...groups.values()].flat().concat(threads.filter((thread) => !thread.group));
+    return [...groups.values()]
+      .sort((a, b) => {
+        const x = a[0]?.group?.orderKey ?? "~";
+        const y = b[0]?.group?.orderKey ?? "~";
+        return x < y ? -1 : x > y ? 1 : 0;
+      })
+      .flat()
+      .concat(threads.filter((thread) => !thread.group));
   const result: T[] = [];
   for (const thread of threads) {
     if (!thread.group) result.push(thread);

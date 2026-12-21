@@ -700,7 +700,9 @@ function OpenCommandPaletteDialog(props: {
   const [newProjectFlow, setNewProjectFlow] = useState<{
     readonly environmentId: EnvironmentId;
     readonly sourcesEnvironmentId: EnvironmentId | null;
+    readonly kind: "project" | "folder";
   } | null>(null);
+  const [newFolderError, setNewFolderError] = useState<string | null>(null);
   const [newProjectPublishes, setNewProjectPublishes] = useState(false);
   const [newProjectPublishKind, setNewProjectPublishKind] =
     useState<SourceControlProviderKind | null>(null);
@@ -788,6 +790,7 @@ function OpenCommandPaletteDialog(props: {
     await openSyncedProject(projectRef, project, projectOpen);
   };
   const createNewProject = useNewProject();
+  const createFolder = useAtomCommand(projectEnvironment.createFolder, { reportFailure: false });
   const cloneLookupGeneration = useRef(0);
   const [isRemoteProjectLookingUp, setIsRemoteProjectLookingUp] = useState(false);
   const [isRemoteProjectCloning, setIsRemoteProjectCloning] = useState(false);
@@ -1262,6 +1265,7 @@ function OpenCommandPaletteDialog(props: {
     setIsRemoteProjectLookingUp(false);
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);
+    setNewFolderError(null);
     if (viewStack.length <= 1) {
       setAddProjectEnvironmentId(null);
     } else if (newProjectFlow?.sourcesEnvironmentId) {
@@ -1272,6 +1276,7 @@ function OpenCommandPaletteDialog(props: {
   });
 
   function handleQueryChange(nextQuery: string, source: EventTarget | null): void {
+    setNewFolderError(null);
     browseNavigation.invalidate();
     setPendingBrowseItemValue(null);
     clearTypedHighlight();
@@ -1363,14 +1368,21 @@ function OpenCommandPaletteDialog(props: {
   const startNewProject = (
     environmentId: EnvironmentId,
     sourcesEnvironmentId: EnvironmentId | null,
+    kind: "project" | "folder" = "project",
   ): void => {
     setAddProjectEnvironmentId(environmentId);
     setAddProjectCloneFlow(null);
-    setNewProjectFlow({ environmentId, sourcesEnvironmentId });
+    setNewProjectFlow({ environmentId, sourcesEnvironmentId, kind });
+    setNewFolderError(null);
     setNewProjectPublishes(false);
     setNewProjectPublishKind(null);
     pushPaletteView({
-      addonIcon: <FolderGit2Icon className={ADDON_ICON_CLASS} />,
+      addonIcon:
+        kind === "folder" ? (
+          <FolderPlusIcon className={ADDON_ICON_CLASS} />
+        ) : (
+          <FolderGit2Icon className={ADDON_ICON_CLASS} />
+        ),
       groups: [],
     });
   };
@@ -1411,6 +1423,21 @@ function OpenCommandPaletteDialog(props: {
         keepOpen: true,
         run: async () => {
           startNewProject(environmentId, environmentId);
+        },
+      });
+    }
+
+    if (newProjectsRootFor(environmentId) !== null) {
+      sourceItems.push({
+        kind: "action",
+        value: `action:add-project:${environmentId}:new-folder`,
+        searchTerms: ["new folder", "create", "empty", "directory"],
+        title: gt`New folder`,
+        description: gt`Create an empty folder and add it as a project`,
+        icon: <FolderPlusIcon className={ITEM_ICON_CLASS} />,
+        keepOpen: true,
+        run: async () => {
+          startNewProject(environmentId, environmentId, "folder");
         },
       });
     }
@@ -2671,10 +2698,37 @@ function OpenCommandPaletteDialog(props: {
     newProjectFlow !== null &&
     newProjectName.length > 0 &&
     !isCreatingNewProject &&
+    (newProjectFlow.kind !== "folder" || canCreateProject) &&
     canCreateProjectInEnvironment(browseEnvironment?.connection.phase);
 
   async function submitNewProject(): Promise<void> {
     if (newProjectFlow === null || !canSubmitNewProject || newProjectSubmittingRef.current) {
+      return;
+    }
+    if (newProjectFlow.kind === "folder") {
+      const environmentId = newProjectFlow.environmentId;
+      const closeProjectView = captureProjectViewClose();
+      const isCurrent = captureProjectViewCurrent();
+      newProjectSubmittingRef.current = true;
+      setIsCreatingNewProject(true);
+      const created = await createFolder({ environmentId, input: { name: newProjectName } });
+      newProjectSubmittingRef.current = false;
+      setIsCreatingNewProject(false);
+      if (created._tag === "Failure") {
+        if (!isAtomCommandInterrupted(created) && isCurrent())
+          setNewFolderError(errorMessage(squashAtomCommandFailure(created), messages));
+        return;
+      }
+      if (!isCurrent()) return;
+      await handleAddProjectForEnvironment(
+        {
+          environmentId,
+          rawCwd: created.value.path,
+          platform: browseEnvironmentPlatform,
+          currentProjectCwd: null,
+        },
+        closeProjectView,
+      );
       return;
     }
     const closeProjectView = captureProjectViewClose();
@@ -2990,7 +3044,14 @@ function OpenCommandPaletteDialog(props: {
     group.value === "directories" ? { ...group, label: gt`Select where to clone` } : group,
   );
 
-  const newProjectsRoot = newProjectFlow ? newProjectsRootFor(newProjectFlow.environmentId) : null;
+  const newProjectsRoot = newProjectFlow
+    ? newProjectFlow.kind === "folder"
+      ? environments.find(
+          (environment) => environment.environmentId === newProjectFlow.environmentId,
+        )?.serverConfig?.settings.newFolderLocation ||
+        newProjectsRootFor(newProjectFlow.environmentId)
+      : newProjectsRootFor(newProjectFlow.environmentId)
+    : null;
   const newProjectPathPreview =
     newProjectsRoot === null ? null : getNewProjectPathPreview(newProjectsRoot, newProjectName);
   const newProjectPublishToggleValue = "new-project:publish";
@@ -3121,11 +3182,14 @@ function OpenCommandPaletteDialog(props: {
 
   let displayedGroups: CommandPaletteView["groups"] = filteredGroups;
   if (newProjectFlow !== null) {
-    displayedGroups = [
-      ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),
-      ...newProjectOptionGroups,
-      ...(newProjectExistingGroup ? [newProjectExistingGroup] : []),
-    ];
+    displayedGroups =
+      newProjectFlow.kind === "folder"
+        ? []
+        : [
+            ...(newProjectMachineGroup ? [newProjectMachineGroup] : []),
+            ...newProjectOptionGroups,
+            ...(newProjectExistingGroup ? [newProjectExistingGroup] : []),
+          ];
   } else if (addProjectCloneFlow?.step === "repository") {
     displayedGroups = [];
   } else if (addProjectCloneFlow?.step === "confirm") {
@@ -3141,7 +3205,9 @@ function OpenCommandPaletteDialog(props: {
     workspaceFolder !== null
       ? gt`Choose a workspace folder`
       : newProjectFlow !== null
-        ? gt`Project name`
+        ? newProjectFlow.kind === "folder"
+          ? gt`Folder name`
+          : gt`Project name`
         : (remoteProjectInputPlaceholder(addProjectCloneFlow, messages) ??
           getCommandPaletteInputPlaceholder(paletteMode, messages));
   const isSubmenu = paletteMode === "submenu" || paletteMode === "submenu-browse";
@@ -3802,6 +3868,7 @@ function OpenCommandPaletteDialog(props: {
           pathPreview={newProjectPathPreview}
           projectsRoot={newProjectsRoot}
           environmentLabel={newProjectEnvironmentLabel}
+          folder={newProjectFlow?.kind === "folder"}
         />
       ) : null}
       {addProjectCloneFlow?.step === "confirm" ? (
@@ -3812,6 +3879,11 @@ function OpenCommandPaletteDialog(props: {
           }
           description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
         />
+      ) : null}
+      {newFolderError ? (
+        <div role="alert" className="px-4 py-3 text-sm text-destructive">
+          {newFolderError}
+        </div>
       ) : null}
       {workspaceFolderError ? (
         <div role="alert" className="px-4 py-3 text-sm text-destructive">
@@ -3842,26 +3914,28 @@ function OpenCommandPaletteDialog(props: {
             setHighlightedItemValue(value);
             if (threadSearchQuery.length > 0) setInteractedSearchQuery(threadSearchQuery);
           }}
-          {...(addProjectCloneFlow?.step === "repository"
-            ? {
-                emptyStateMessage:
-                  addProjectCloneFlow.source === "url"
-                    ? gt`Enter a Git clone URL and press Enter to continue.`
-                    : gt`Enter a repository path and press Enter to look it up.`,
-              }
-            : addProjectCloneFlow?.step === "confirm"
-              ? { emptyStateMessage: gt`Choose a destination path and press Enter to clone.` }
-              : relativePathNeedsActiveProject
-                ? { emptyStateMessage: gt`Relative paths require an active project.` }
-                : willCreateProjectPath
-                  ? {
-                      emptyStateMessage: gt`Press Enter to create this folder and add it as a project.`,
-                    }
-                  : isThreadSearchPending
-                    ? { emptyStateMessage: gt`Searching thread messages…` }
-                    : isThreadSearchFailed
-                      ? { emptyStateMessage: gt`Couldn't search thread messages.` }
-                      : {})}
+          {...(newProjectFlow?.kind === "folder"
+            ? { emptyStateMessage: "" }
+            : addProjectCloneFlow?.step === "repository"
+              ? {
+                  emptyStateMessage:
+                    addProjectCloneFlow.source === "url"
+                      ? gt`Enter a Git clone URL and press Enter to continue.`
+                      : gt`Enter a repository path and press Enter to look it up.`,
+                }
+              : addProjectCloneFlow?.step === "confirm"
+                ? { emptyStateMessage: gt`Choose a destination path and press Enter to clone.` }
+                : relativePathNeedsActiveProject
+                  ? { emptyStateMessage: gt`Relative paths require an active project.` }
+                  : willCreateProjectPath
+                    ? {
+                        emptyStateMessage: gt`Press Enter to create this folder and add it as a project.`,
+                      }
+                    : isThreadSearchPending
+                      ? { emptyStateMessage: gt`Searching thread messages…` }
+                      : isThreadSearchFailed
+                        ? { emptyStateMessage: gt`Couldn't search thread messages.` }
+                        : {})}
         />
       </CommandPaletteThreadQueryContext>
     </CommandPaletteContent>

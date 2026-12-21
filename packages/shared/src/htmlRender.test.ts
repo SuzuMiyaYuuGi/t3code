@@ -169,3 +169,28 @@ describe("htmlRenderFromToolItem", () => {
     }
   });
 });
+
+describe("host-file links", () => {
+  it("only extracts same-origin non-API host paths", async () => {
+    const { htmlRenderHostFilePath } = await import("./htmlRender.ts");
+    const frame = "https://machine.example/api/assets/token";
+    expect(htmlRenderHostFilePath("https://machine.example/home/me/report%20a.docx", frame)).toBe(
+      "/home/me/report a.docx",
+    );
+    expect(htmlRenderHostFilePath("https://machine.example/C:/Work/a.pdf", frame)).toBe(
+      "C:/Work/a.pdf",
+    );
+    expect(htmlRenderHostFilePath("https://other.example/home/me/a.pdf", frame)).toBeNull();
+    expect(htmlRenderHostFilePath("https://machine.example/api/assets/x", frame)).toBeNull();
+    expect(htmlRenderHostFilePath("https://machine.example/home/me/", frame)).toBeNull();
+  });
+  it("inserts the bridge into a real head and requires a trusted click", async () => {
+    const { injectHostFileLinkBridge } = await import("./htmlRender.ts");
+    const result = injectHostFileLinkBridge(
+      "<html><head><title>Hi</title></head><body></body></html>",
+    );
+    expect(result).toContain("e.isTrusted");
+    expect(result.indexOf("t3-host-link-")).toBeLessThan(result.indexOf("</head>"));
+    expect(result).toContain('u.pathname.endsWith("/")');
+  });
+});

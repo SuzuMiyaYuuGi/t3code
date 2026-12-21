@@ -1,3 +1,5 @@
+import { findTimelineRowIndexForIds } from "./MessagesTimeline.logic";
+import { clearTimelineReveal, useTimelineRevealStore } from "../../timelineRevealStore";
 import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
@@ -350,7 +352,7 @@ interface MessagesTimelineProps {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
     readonly prompt: string;
-  }) => Promise<void>;
+  }) => Promise<boolean>;
   supportsConversationRollback: boolean;
   threadStartCheckpointAvailable?: boolean;
   availableRevertTurnCounts?: ReadonlyMap<RunId | null, number> | undefined;
@@ -915,6 +917,25 @@ const ConversationTimeline = memo(function ConversationTimeline({
   // release follow where nothing listens.
   const [attachedViewport, setAttachedViewport] = useState<TimelineViewport | null>(null);
   const navigateTimeline = () => viewportRef.current?.navigate({ releasesFollow: true });
+  const revealRequest = useTimelineRevealStore((state) =>
+    state.request?.threadKey === listIdentityKey ? state.request : null,
+  );
+  const revealRow = useEffectEvent((request: NonNullable<typeof revealRequest>) => {
+    clearTimelineReveal(request);
+    const index = findTimelineRowIndexForIds(rows, request.targetIds);
+    if (index < 0) return;
+    navigateTimeline();
+    void listRef.current?.scrollToIndex({
+      index,
+      animated: !window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+      viewOffset: TIMELINE_MINIMAP_TARGET_OFFSET,
+    });
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- scroll once per external request
+  useEffect(() => {
+    if (revealRequest) revealRow(revealRequest);
+  }, [revealRequest]);
+
   const restoreReady = restoringThreadPosition && rows.length > 0;
   const reportLeftEnd = useStableCallback(() => onIsAtEndChange(false));
   const [heldOpeningTarget, setHeldOpeningTarget] = useState<{

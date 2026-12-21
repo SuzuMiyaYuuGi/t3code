@@ -33,6 +33,7 @@ export type ThreadActionMenuId =
   | "share-guest"
   | "move-workspace"
   | "continue-elsewhere"
+  | "clone-elsewhere"
   | "copy"
   | "copy-path"
   | "copy-branch"
@@ -145,6 +146,7 @@ export interface ThreadActionMenuState {
   readonly canShareWithGuest?: boolean;
   /** The thread's machine offers links, this client may move threads, and no move is under way. */
   readonly canContinueElsewhere?: boolean;
+  readonly canCloneElsewhere?: boolean;
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
@@ -492,6 +494,9 @@ export function buildSidebarThreadMenuItems(
           },
         ]
       : []),
+    ...(state.canCloneElsewhere
+      ? [{ id: "clone-elsewhere" as const, label: resolve(msg("Clone to another machine…")) }]
+      : []),
     ...(state.canShareWithGuest
       ? [{ id: "share-guest" as const, label: resolve(msg("Share with guest…")) }]
       : []),
@@ -691,6 +696,15 @@ export function buildThreadActionMenuItems(
             icon: "monitor-up",
             // A move waits for nothing: the server refuses one while a turn runs.
             disabled: state.isRunning,
+          },
+        ]
+      : []),
+    ...(state.canCloneElsewhere
+      ? [
+          {
+            id: "clone-elsewhere" as const,
+            label: resolve(msg("Clone to another machine…")),
+            icon: "monitor-up" as const,
           },
         ]
       : []),

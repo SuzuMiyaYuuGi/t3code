@@ -1,3 +1,5 @@
+import { readLoopbackReach } from "~/state/portForwards";
+import { isRemoteLoopbackUrl } from "./remoteLoopbackLink";
 import type { ScopedThreadRef } from "@t3tools/contracts";
 import {
   isAtomCommandInterrupted,
@@ -35,6 +37,9 @@ export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
       event: options.event ?? NO_MODIFIER,
       preference: await resolveBrowserLinkTargetPreference(),
       canOpenInApp: canOpenLinksInApp(targetThreadRef),
+      remoteLoopback:
+        targetThreadRef != null &&
+        isRemoteLoopbackUrl(url, readLoopbackReach(targetThreadRef.environmentId)),
     });
     if (target === "app" && targetThreadRef) {
       const result = await openUrlInPreview({ threadRef: targetThreadRef, url, openPreview });

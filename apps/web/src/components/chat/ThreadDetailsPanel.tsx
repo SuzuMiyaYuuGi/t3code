@@ -1,3 +1,4 @@
+import type { ProviderMentionSkill } from "@t3tools/client-runtime/providerSkills";
 import type {
   EditorId,
   EnvironmentId,
@@ -26,6 +27,12 @@ import { ThreadRelationshipsPanel } from "./ThreadRelationshipsControl";
 import { ThreadRepositorySections } from "./ThreadRepositorySections";
 import { ThreadServersPanel } from "./ThreadServersPanel";
 import { ThreadOutputsSection } from "./ThreadOutputsSection";
+import { ThreadSkillHistorySection } from "./ThreadSkillHistorySection";
+import { ThreadDetailsSection } from "./ThreadDetailsSection";
+import FileBrowserPanel from "../files/FileBrowserPanel";
+import { useRightPanelStore } from "../../rightPanelStore";
+import { useLocalStorage } from "../../hooks/useLocalStorage";
+import * as Schema from "effect/Schema";
 import {
   ThreadDetailsContext,
   ThreadDetailsUsage,
@@ -108,6 +115,7 @@ interface ThreadDetailsPanelProps extends Pick<
   onDeleteProjectScript: (scriptId: string) => Promise<ProjectScriptActionResult>;
   usage: ThreadDetailsUsageInput;
   taskList: TaskListPlan | null;
+  skills?: ReadonlyArray<ProviderMentionSkill>;
 }
 
 const scratchWorkspaceRootAtomFamily = Atom.family((environmentId: EnvironmentId) =>
@@ -121,6 +129,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
   const gt = useGT();
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const order = useClientSettings(resolveThreadDetailsOrder);
+  const [filesOpen, setFilesOpen] = useLocalStorage(
+    "t3code:thread-details:files-open",
+    true,
+    Schema.Boolean,
+  );
   const [menuPosition, setMenuPosition] = useState<{ x: number; y: number } | null>(null);
   const t3File = useT3ProjectFileState(
     props.environmentId,
@@ -326,6 +339,37 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               showActions={visible.gitActions}
             />
           ) : null,
+          files:
+            density === "full" && visible.files && props.gitCwd ? (
+              <ThreadDetailsSection
+                headingId="thread-details-files-heading"
+                title={gt`Files`}
+                expanded={filesOpen}
+                onExpandedChange={setFilesOpen}
+              >
+                <div className="flex h-72 min-h-0 flex-col overflow-hidden rounded-md border border-border/60">
+                  <FileBrowserPanel
+                    environmentId={props.environmentId}
+                    cwd={props.gitCwd}
+                    projectName={props.activeProjectName ?? gt`Project`}
+                    selectedPath={null}
+                    selectedPathRevealId={0}
+                    onOpenFile={(path) =>
+                      useRightPanelStore.getState().openFile(activeThreadRef, path)
+                    }
+                    workspaceMutationId={props.workspaceMutationId}
+                  />
+                </div>
+              </ThreadDetailsSection>
+            ) : null,
+          skillHistory:
+            density === "full" && !props.draftId && visible.skillHistory ? (
+              <ThreadSkillHistorySection
+                environmentId={props.environmentId}
+                threadId={props.threadId}
+                skills={props.skills ?? []}
+              />
+            ) : null,
           outputs:
             density === "full" && !props.draftId && visible.outputs && props.gitCwd ? (
               <ThreadOutputsSection

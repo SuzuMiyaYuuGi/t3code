@@ -5,7 +5,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { discoverClaudeSkills as discoverSkills } from "./ClaudeSkills.ts";
+import {
+  discoverClaudeAgentDefinitions,
+  discoverClaudeSkills as discoverSkills,
+} from "./ClaudeSkills.ts";
 
 // Windows makes the managed directory fixture-controlled without reading host policy or skills.
 const discoverClaudeSkills = (
@@ -28,6 +31,28 @@ const writeSkill = Effect.fn(function* (
 });
 
 it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
+  it.effect("prefers project agent definitions to user definitions", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agent-definitions-" });
+      const home = path.join(tmp, "home"),
+        cwd = path.join(tmp, "project");
+      yield* fs.makeDirectory(path.join(home, "agents"), { recursive: true });
+      yield* fs.makeDirectory(path.join(cwd, ".claude", "agents"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(home, "agents", "review.md"),
+        "---\nmodel: old\neffort: low\n---\n",
+      );
+      yield* fs.writeFileString(
+        path.join(cwd, ".claude", "agents", "review.md"),
+        "---\nmodel: new\neffort: high\n---\n",
+      );
+      const definitions = yield* discoverClaudeAgentDefinitions({ homePath: home }, cwd, {});
+      assert.deepEqual(definitions.get("review"), { model: "new", effort: "high" });
+    }),
+  );
+
   it.effect("discovers the signed-in account's synced org skills under anthropic-skills", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

@@ -297,3 +297,8 @@ export function countProviderTools(input: {
     },
   };
 }
+
+/** Removes only a leading YAML front matter block. */
+export function stripSkillFrontMatter(contents: string): string {
+  return contents.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/u, "");
+}

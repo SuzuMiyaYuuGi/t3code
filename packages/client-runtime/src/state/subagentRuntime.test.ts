@@ -53,6 +53,12 @@ const groupsOf = (subagents: ReadonlyArray<ProjectedSubagent>) =>
   deriveWorkflowGroups(projectedSubagentsToRuntime(subagents));
 
 describe("projectedSubagentsToRuntime workflow expansion", () => {
+  it("retains the agent definition name in its runtime role", () => {
+    expect(projectedSubagentsToRuntime([subagent({ agentType: "opus-high" })])[0]?.role).toBe(
+      "opus-high",
+    );
+  });
+
   it("uses a settled member's wall-clock completion separately from its execution duration", () => {
     const [, settled, stopped, failed, reused] = projectedSubagentsToRuntime([
       subagent({

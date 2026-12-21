@@ -1697,6 +1697,29 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverGetProviderRuntimeModeLimits,
       staleTimeMs: 5_000,
     }),
+    threadGroupsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:thread-groups:live",
+      tag: WS_METHODS.threadGroupsSubscribe,
+    }),
+    upsertThreadGroup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:thread-group:upsert",
+      tag: WS_METHODS.threadGroupsUpsert,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+    deleteThreadGroup: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:thread-group:delete",
+      tag: WS_METHODS.threadGroupsDelete,
+      scheduler: configScheduler,
+      concurrency: configConcurrency,
+    }),
+
+    readSkill: createEnvironmentQueryAtomFamily(runtime, {
+      label: "environment-data:server:read-skill",
+      idleTtlMs: 0,
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.serverReadSkill>) =>
+        requestGuarded(WS_METHODS.serverReadSkill, input),
+    }),
     traceDiagnostics: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:trace-diagnostics",
       tag: WS_METHODS.serverGetTraceDiagnostics,
