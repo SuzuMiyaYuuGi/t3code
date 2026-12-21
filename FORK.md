@@ -46,10 +46,10 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/shortcuts/chatRouteCommands.test.ts`, and
 `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts`.
 
-**Recorded validation:** 90 focused tests pass in `CommandPalette.logic.test.ts`,
-`Sidebar.logic.test.ts`, `Sidebar.drag.test.ts`, and `chatRouteCommands.test.ts`. The changed web
-files pass the targeted type-aware check, and the web production bundle builds successfully from
-the vendored Words archive. The hook's machine-scope result stays optional for existing test
+**Recorded validation:** `Sidebar.logic.test.ts` passes 53 focused tests, including the
+cross-machine route-reveal case. The changed web files pass the targeted type-aware check, and
+the web and server production bundles build successfully from the vendored Words archive. The
+hook's machine-scope result stays optional for existing test
 doubles, while the production action context requires an explicit resolved scope. Sidebar thread,
 draft, settled thread, route-reveal, Command Palette fallback, and SnapShot creation paths apply
 the selected machine independently from the project filter. Route reveal ignores an out-of-scope

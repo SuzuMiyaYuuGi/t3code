@@ -303,12 +303,7 @@ import { onNavigationBlocked } from "../lib/navigationBlockers";
 import { restoreFocusOnThreadReenter } from "../lib/terminalFocus";
 import { SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { SidebarProjectScopeMenu } from "./sidebar/SidebarProjectScopeMenu";
-import {
-  composerDraftHasUserContent,
-  DraftId,
-  useComposerDraftStore,
-  usePromotingDraftThreadKeys,
-} from "../composerDraftStore";
+import { DraftId, useComposerDraftStore, usePromotingDraftThreadKeys } from "../composerDraftStore";
 import { useComposerHandleContext } from "../composerHandleContext";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
@@ -319,7 +314,6 @@ import {
   type SidebarSweepAction,
 } from "./sidebar/SidebarThreadRow";
 import {
-  draftTerminalLabel,
   SidebarDraftBlock,
   useDraftTerminalLabels,
   useSidebarDrafts,
@@ -1286,17 +1280,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       isPrimary: environment.environmentId === primaryEnvironmentId,
     }),
   );
-  const machineProjectKeys =
-    environmentScopeId === null
-      ? null
-      : new Set(
-          projects
-            .filter(
-              (project) =>
-                project.environmentId === environmentScopeId && project.archivedAt == null,
-            )
-            .map((project) => `${project.environmentId}:${project.id}`),
-        );
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
@@ -1390,6 +1373,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     environmentScopeId,
     primaryEnvironmentId,
   );
+  const machineProjectKeys =
+    environmentScopeId === null
+      ? null
+      : new Set(
+          pickableProjectGroups(machineScopedProjectGroups).flatMap((group) =>
+            group.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
+          ),
+        );
   const scopeGroups = pickableProjectGroups(machineScopedProjectGroups);
   const {
     projectScopeKeys: chosenProjectScopeKeys,
@@ -1456,7 +1447,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // already lists the row; the active row's ref callback scrolls to it.
   const { widensScope: revealWidensScope } = resolveSidebarRouteReveal({
     reveal: routeReveal,
-    routeKey: routeOutsideMachineScope ? null : routeRevealKey,
+    routeKey: routeRevealKey,
+    ignoreReveal: routeOutsideMachineScope,
     routeKeyInPlace,
     isSearching: isSearchingThreads,
     environmentId: environmentScopeId,
@@ -2773,20 +2765,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     !hasProjectFolders &&
     pinnedThreads.length + activeThreads.length + workingThreads.length + snoozedThreads.length ===
       0 &&
-    (settledCount === 0 || scopedProjectGroups.length > 0);
-  const showEmptyState = useComposerDraftStore(
-    (store) =>
-      canShowEmptyState &&
-      !Object.entries(store.draftThreadsByThreadKey).some(
-        ([draftKey, session]) =>
-          session.promotedTo == null &&
-          (environmentScopeId === null || session.environmentId === environmentScopeId) &&
-          (scopedProjectKeys === null ||
-            scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
-          (draftTerminalLabel(session, draftTerminalLabels) !== null ||
-            composerDraftHasUserContent(store.draftsByThreadKey[draftKey])),
-      ),
-  );
+    (settledCount === 0 || visibleProjectGroups.length > 0);
+  const showEmptyState = canShowEmptyState && draftIds.length === 0;
   const sidebarListItemsFresh = ((): readonly SidebarListItem[] => {
     const rowsOf = (
       list: readonly EnvironmentThreadShell[],

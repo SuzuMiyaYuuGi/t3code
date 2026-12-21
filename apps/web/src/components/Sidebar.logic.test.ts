@@ -1082,6 +1082,24 @@ describe("resolveSidebarRouteReveal", () => {
       }),
     ).toEqual({ pendingKey: hiddenKey, widensScope: false });
   });
+
+  it("records an ignored cross-machine route without leaving a pending reveal", () => {
+    const reveal = { observedKey: "environment-test:other", pendingKey: null };
+    expect(
+      resolveSidebarRouteReveal({
+        reveal,
+        routeKey: hiddenKey,
+        ignoreReveal: true,
+        routeKeyInPlace: false,
+        isSearching: false,
+        environmentId: EnvironmentId.make("environment-selected"),
+        scopedProjectKeys,
+        delegatedUnderParent: new Set(),
+        findThread,
+      }),
+    ).toEqual({ pendingKey: null, widensScope: false });
+    expect(reveal).toEqual({ observedKey: hiddenKey, pendingKey: null, pendingInPlace: false });
+  });
 });
 
 describe("groupSidebarThreadsByProject", () => {

@@ -114,6 +114,7 @@ type RevealableThread = VisibleThreadListThread;
 export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   readonly reveal: SidebarRouteReveal;
   readonly routeKey: string | null;
+  readonly ignoreReveal?: boolean;
   readonly routeKeyInPlace: boolean;
   readonly isSearching: boolean;
   readonly environmentId: EnvironmentId | null;
@@ -131,6 +132,10 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
     findThread,
   } = input;
   const pendingKey = pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
+  if (input.ignoreReveal) {
+    completeSidebarRouteReveal(reveal);
+    return { pendingKey: null, widensScope: false };
+  }
   // Search results replace the thread list; the reveal waits for it to return.
   const thread = pendingKey === null || isSearching ? undefined : findThread(pendingKey);
   const widensScope =
