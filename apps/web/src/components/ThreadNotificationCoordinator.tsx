@@ -538,10 +538,17 @@ export function startThreadNotifications(
       ),
     );
     // Machine scope is enforced separately so it remains active while project snapshots load.
+    const selectedProjectKeys = new Set(
+      selectedGroups.flatMap((group) =>
+        group.memberProjectRefs.map((ref) => `${ref.environmentId}:${ref.projectId}`),
+      ),
+    );
     scopedProjectKeys =
       scope.projectGroups.length > 0 && selectedGroups.length === 0
         ? null
-        : scope.scopedProjectKeys;
+        : scope.scopedProjectKeys === null
+          ? null
+          : new Set([...scope.scopedProjectKeys].filter((key) => selectedProjectKeys.has(key)));
     closeHiddenPending();
   };
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {

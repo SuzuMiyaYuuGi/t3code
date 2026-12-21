@@ -1278,7 +1278,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? null
       : new Set(
           projects
-            .filter((project) => project.environmentId === environmentScopeId)
+            .filter(
+              (project) =>
+                project.environmentId === environmentScopeId && project.archivedAt == null,
+            )
             .map((project) => `${project.environmentId}:${project.id}`),
         );
   const projectGroupsRef = useRef(projectGroups);
@@ -1462,7 +1465,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : [...projectScopeKeys, key],
     ),
   );
-  const revealActiveRow = useActiveRowReveal(routeReveal, routeRevealKey, routeKeyInPlace);
+  // Route reveals temporarily widen the list. Persist that widening so the revealed
+  // thread remains visible after the reveal marker is consumed.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes persisted scope with route reveal
+  useEffect(() => {
+    if (!revealWidensScope) return;
+    clearSelection();
+    setPersistedProjectScopeKeys([]);
+  }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
+  const revealActiveRow = useActiveRowReveal(
+    routeReveal,
+    routeOutsideMachineScope ? null : routeRevealKey,
+    routeKeyInPlace,
+  );
   const [departingThreadKey, setDepartingThreadKey] = useState<string | null>(null);
   if (departingThreadKey !== null && departingThreadKey !== routeThreadKey) {
     setDepartingThreadKey(null);
@@ -1472,7 +1487,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(machineScopedProjectGroups);
   const rowLayout = resolveCachedSidebarRowLayout(storedRowLayout);
-  const visibleProjectGroups = revealWidensScope ? [] : scopedProjectGroups;
+  const visibleProjectGroups = revealWidensScope ? machineScopedProjectGroups : scopedProjectGroups;
   const scopedProjectRefs = visibleProjectGroups.flatMap((project) => project.memberProjectRefs);
   const scopedProjectKeys = revealWidensScope ? machineProjectKeys : projectScopeKeysForMachine;
   const searchEnvironmentIds =
@@ -1525,10 +1540,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : machineScopedProjectGroups.find((group) => group.projectKey === draggedProjectKey);
   const dropProject = useStableCallback((target: SidebarProjectSnapshot) => {
     if (!draggedProject) return;
-    const from = projectGroups.findIndex((group) => group.projectKey === draggedProject.projectKey);
-    const to = projectGroups.findIndex((group) => group.projectKey === target.projectKey);
+    const from = machineScopedProjectGroups.findIndex(
+      (group) => group.projectKey === draggedProject.projectKey,
+    );
+    const to = machineScopedProjectGroups.findIndex(
+      (group) => group.projectKey === target.projectKey,
+    );
     if (from < 0 || to < 0) return;
-    useUiStateStore.getState().reorderProjects(projectGroups, from, to);
+    useUiStateStore.getState().reorderProjects(machineScopedProjectGroups, from, to);
     setDraggedProjectKey(null);
   });
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
@@ -1551,8 +1570,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ) => {
       const api = readLocalApi();
       if (!api) return;
-      const pinGroup =
-        projectGroups.find((candidate) => candidate.projectKey === group.projectKey) ?? group;
+      const pinGroup = group;
       void (async () => {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
@@ -1561,7 +1579,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               { id: "copy-path", label: gt`Copy path` },
               ...(canPinProject(pinGroup)
                 ? [
-                    group.pinned
+                    pinGroup.pinned
                       ? { id: "unpin", label: gt`Unpin project`, icon: "pin-off" }
                       : { id: "pin", label: gt`Pin project`, icon: "pin" },
                   ]
@@ -4079,7 +4097,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const scopedProjectRef = resolveScopedNewThreadProjectRef({
       shiftKey: event?.shiftKey ?? false,
       // The folder sidebar's header button always opens the picker.
-      scopedProjectGroups: boringSidebarEnabled ? [] : scopedProjectGroups,
+      scopedProjectGroups: boringSidebarEnabled ? [] : visibleProjectGroups,
       viewed: newThreadContext.activeThread ?? newThreadContext.activeDraftThread,
     });
     if (scopedProjectRef) {
@@ -4101,6 +4119,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         activeThread: newThreadContext.activeThread ?? undefined,
         defaultProjectRef: newThreadContext.defaultProjectRef,
         handleNewThread,
+        environmentScopeId: newThreadContext.environmentScopeId ?? null,
       }).then((started) => {
         if (!started) openCommandPalette({ open: "new-thread-in" });
       });
@@ -4204,9 +4223,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               hasProjects={machineScopedProjectGroups.length > 0}
               projectScope={
                 <SidebarProjectScopeMenu
-                  allProjectGroups={projectGroups}
                   scopeGroups={scopeGroups}
-                  scopedProjectGroups={scopedProjectGroups}
+                  scopedProjectGroups={visibleProjectGroups}
                   projectScopeKeys={projectScopeKeys}
                   showProjectEnvironments={showProjectEnvironments}
                   primaryEnvironmentId={primaryEnvironmentId}
@@ -4361,16 +4379,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     <T>Add project</T>
                   </button>
                 </>
-              ) : scopedProjectGroups.length > 0 ? (
+              ) : visibleProjectGroups.length > 0 ? (
                 <>
                   <span>
                     {settledCount > 0
-                      ? scopedProjectGroups.length > 1
+                      ? visibleProjectGroups.length > 1
                         ? gt`No active threads in these projects`
-                        : gt`No active threads in ${{ project: scopedProjectGroups[0]!.displayName }}`
-                      : scopedProjectGroups.length > 1
+                        : gt`No active threads in ${{ project: visibleProjectGroups[0]!.displayName }}`
+                      : visibleProjectGroups.length > 1
                         ? gt`No threads in these projects yet`
-                        : gt`No threads in ${{ project: scopedProjectGroups[0]!.displayName }} yet`}
+                        : gt`No threads in ${{ project: visibleProjectGroups[0]!.displayName }} yet`}
                   </span>
                   <button
                     type="button"

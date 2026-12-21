@@ -579,8 +579,13 @@ function OpenCommandPaletteDialog(props: {
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
-  const { activeDraftThread, activeThread, defaultProjectRef, handleNewThread } =
-    useHandleNewThread();
+  const {
+    activeDraftThread,
+    activeThread,
+    environmentScopeId: newThreadEnvironmentScopeId,
+    defaultProjectRef,
+    handleNewThread,
+  } = useHandleNewThread();
   const paletteRouteTarget = useThreadRouteTarget();
   const projects = useProjects();
   const issuesPanelEnvironmentId =
@@ -788,6 +793,7 @@ function OpenCommandPaletteDialog(props: {
     activeThread: activeThread ?? undefined,
     defaultProjectRef,
     handleNewThread,
+    environmentScopeId: newThreadEnvironmentScopeId ?? null,
   });
   const projectPickerEntries = buildSidebarProjectPickerEntries({
     groups: pickableProjectGroups(machineScopedProjectGroups),
@@ -810,10 +816,7 @@ function OpenCommandPaletteDialog(props: {
     projectGroupByTargetKey.get(item.value.slice(prefix.length + 1))?.projectKey ?? item.value;
   const projectPin = (project: CommandPaletteProject) => {
     const scopedGroup = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
-    const group = scopedGroup
-      ? (projectGroups.find((candidate) => candidate.projectKey === scopedGroup.projectKey) ??
-        scopedGroup)
-      : undefined;
+    const group = scopedGroup;
     return group && canPinProjectGroup(group)
       ? {
           name: group.displayName,
@@ -1606,7 +1609,7 @@ function OpenCommandPaletteDialog(props: {
   if (machineScopedProjectGroups.length > 0) {
     const activeProjectTitle =
       projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
-      currentProject?.title ??
+      (currentProjectEnvironmentId === environmentScopeId ? currentProject?.title : null) ??
       null;
 
     if (activeProjectTitle) {
@@ -1630,6 +1633,7 @@ function OpenCommandPaletteDialog(props: {
             activeThread: activeThread ?? undefined,
             defaultProjectRef,
             handleNewThread,
+            environmentScopeId: newThreadEnvironmentScopeId ?? null,
           });
         },
       });
@@ -2168,17 +2172,14 @@ function OpenCommandPaletteDialog(props: {
           ),
         )
       : null) ?? null;
-  const currentProjectPinGroup = currentProjectGroup
-    ? (projectGroups.find((group) => group.projectKey === currentProjectGroup.projectKey) ??
-      currentProjectGroup)
-    : null;
+  const currentProjectPinGroup = currentProjectGroup;
   if (currentProjectPinGroup && canPinProjectGroup(currentProjectPinGroup)) {
     actionItems.push({
       kind: "action",
       value: "action:project-pin",
       searchTerms: ["pin", "unpin", "project", "favorite"],
       title: currentProjectPinGroup.pinned ? gt`Unpin project` : gt`Pin project`,
-      description: currentProjectPinGroup.displayName,
+      description: currentProjectGroup?.displayName ?? currentProjectPinGroup.displayName,
       icon: currentProjectPinGroup.pinned ? (
         <PinOffIcon className={ITEM_ICON_CLASS} />
       ) : (

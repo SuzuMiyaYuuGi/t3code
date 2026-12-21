@@ -65,7 +65,6 @@ function ProjectScopeRowIcon(props: {
 }
 
 export interface SidebarProjectScopeMenuProps {
-  readonly allProjectGroups: readonly SidebarProjectSnapshot[];
   readonly scopeGroups: readonly SidebarProjectSnapshot[];
   readonly scopedProjectGroups: readonly SidebarProjectSnapshot[];
   readonly projectScopeKeys: readonly string[];
@@ -85,7 +84,6 @@ export interface SidebarProjectScopeMenuProps {
  */
 export function SidebarProjectScopeMenu({
   scopeGroups,
-  allProjectGroups,
   scopedProjectGroups,
   projectScopeKeys,
   showProjectEnvironments,
@@ -120,8 +118,7 @@ export function SidebarProjectScopeMenu({
   const projectGroupByScopeKey: ReadonlyMap<string, SidebarProjectSnapshot> = hasPopupContent
     ? new Map(scopeGroups.map((project) => [project.projectKey, project] as const))
     : EMPTY_PROJECT_GROUP_MAP;
-  const groupForPin = (project: SidebarProjectSnapshot) =>
-    allProjectGroups.find((group) => group.projectKey === project.projectKey) ?? project;
+  const groupForPin = (project: SidebarProjectSnapshot) => project;
 
   // Pinning from a row keeps rows in place while the menu is open.
   const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);

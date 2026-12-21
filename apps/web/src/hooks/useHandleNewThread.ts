@@ -536,8 +536,9 @@ export function useHandleNewThread() {
   return {
     activeDraftThread,
     activeThread,
-    environmentScopeId:
-      sidebarEnvironmentScopeId === null ? null : EnvironmentId.make(sidebarEnvironmentScopeId),
+    ...(sidebarEnvironmentScopeId === null
+      ? {}
+      : { environmentScopeId: EnvironmentId.make(sidebarEnvironmentScopeId) }),
     defaultProjectRef,
     defaultProjectFallbackReady,
     handleNewThread,

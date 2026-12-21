@@ -46,17 +46,21 @@ scoped sidebar until the machine selector changes.
 
 **Recorded validation:** 78 focused tests pass across project grouping, new-thread, sidebar logic,
 UI state, and notification logic. The notification test is pure logic and does not exercise the
-coordinator's live subscriptions. The changed web files pass the targeted type-aware check, and the
-web production bundle builds successfully from the vendored Words
-archive. A clean Linux desktop build
-could not run on this host because the required Rust target and `libsecret` development headers
-are unavailable. The existing host-specific AppImage in `release/` was built with
+coordinator's live subscriptions. The changed web files and their browser-test callers pass the
+targeted type-aware check, and the web production bundle builds successfully from the vendored
+Words archive. The hook's machine-scope result stays optional for existing test doubles, while
+every production action passes the resolved scope explicitly. Route reveal ignores an out-of-scope
+machine and persists a same-machine widening before consuming the reveal marker. A clean Linux
+desktop build could not run on this host because the required Rust target and `libsecret`
+development headers are unavailable. Browser verification could not start because this host's
+Node `24.21.0` rejects the repository's TypeScript dependency import under `node_modules` before
+the dev server starts. The repository-wide `vp run check` still reports unrelated errors in
+`mobile-nitro`, `mobile`, and `server`; the changed web files pass their focused check. The
+existing host-specific AppImage in `release/` was built with
 `T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true`, so it is not a release artifact and is not evidence of a
-portable or cut-over installation. Browser verification and the repository-wide `vp run check`
-remain outstanding. The latter currently reports pre-existing mobile-nitro, mobile, and server
-type errors outside this change. The existing `release/T3-Code-x86_64.AppImage` and
-`release/T3-Code-0.1.16-amd64.deb` are older host-specific untrusted artifacts and do not contain
-the latest notification-scope commit. They are not release evidence.
+portable or cut-over installation. The existing `release/T3-Code-x86_64.AppImage`,
+`release/T3-Code-0.1.16-amd64.deb`, and `/home/yuugi/.local/bin/t3code-fork` are older
+host-specific untrusted artifacts and are not release evidence.
 
 **Last updated:** 2026-12-21
 
