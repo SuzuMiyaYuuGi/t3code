@@ -57,7 +57,10 @@ machine and only widens a project scope for a same-machine route. A clean Linux
 desktop build could not run on this host because the required Rust target and `libsecret`
 development headers are unavailable. Browser verification could not start because this host's
 Node `24.21.0` rejects the repository's TypeScript dependency import under `node_modules` before
-the dev server starts. The repository-wide `vp run check` still reports unrelated errors in
+the dev server starts. The focused browser runner also reports an unhandled Playwright launch
+error because this host does not have
+`/home/yuugi/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell`
+installed, so no browser tests run. The repository-wide `vp run check` still reports unrelated errors in
 `mobile-nitro`, `mobile`, and `server`; the changed web files pass their focused check. The
 existing host-specific AppImage in `release/` was built with
 `T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true`, so it is not a release artifact and is not evidence of a

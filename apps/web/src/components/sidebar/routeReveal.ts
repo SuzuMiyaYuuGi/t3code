@@ -15,6 +15,7 @@ import {
 export interface SidebarRouteReveal {
   observedKey: string | null;
   pendingKey: string | null;
+  ignoredKey?: string | null;
   // A draft's first send names its thread without navigating; the user is not looking for it.
   pendingInPlace?: boolean;
 }
@@ -131,11 +132,18 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
     delegatedUnderParent,
     findThread,
   } = input;
-  const pendingKey = pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
   if (input.ignoreReveal) {
+    pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
+    reveal.ignoredKey = routeKey;
     completeSidebarRouteReveal(reveal);
     return { pendingKey: null, widensScope: false };
   }
+  if (routeKey !== null && reveal.ignoredKey === routeKey) {
+    reveal.ignoredKey = null;
+    reveal.pendingKey = routeKey;
+    reveal.pendingInPlace = input.routeKeyInPlace;
+  }
+  const pendingKey = pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
   // Search results replace the thread list; the reveal waits for it to return.
   const thread = pendingKey === null || isSearching ? undefined : findThread(pendingKey);
   const widensScope =

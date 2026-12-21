@@ -1083,7 +1083,7 @@ describe("resolveSidebarRouteReveal", () => {
     ).toEqual({ pendingKey: hiddenKey, widensScope: false });
   });
 
-  it("records an ignored cross-machine route without leaving a pending reveal", () => {
+  it("re-arms an ignored route when its machine becomes selected", () => {
     const reveal = { observedKey: "environment-test:other", pendingKey: null };
     expect(
       resolveSidebarRouteReveal({
@@ -1098,7 +1098,24 @@ describe("resolveSidebarRouteReveal", () => {
         findThread,
       }),
     ).toEqual({ pendingKey: null, widensScope: false });
-    expect(reveal).toEqual({ observedKey: hiddenKey, pendingKey: null, pendingInPlace: false });
+    expect(
+      resolveSidebarRouteReveal({
+        reveal,
+        routeKey: hiddenKey,
+        routeKeyInPlace: false,
+        isSearching: false,
+        environmentId: EnvironmentId.make("environment-test"),
+        scopedProjectKeys,
+        delegatedUnderParent: new Set(),
+        findThread,
+      }),
+    ).toEqual({ pendingKey: hiddenKey, widensScope: true });
+    expect(reveal).toEqual({
+      observedKey: hiddenKey,
+      pendingKey: hiddenKey,
+      pendingInPlace: false,
+      ignoredKey: null,
+    });
   });
 });
 
