@@ -38,11 +38,11 @@ describe("buildThreadActionMenuItems", () => {
     ["queued", false],
     ["starting", false],
     ["running", false],
-    ["waiting", false],
+    ["waiting", true],
     ["completed", true],
-    ["interrupted", false],
-    ["failed", false],
-    ["cancelled", false],
+    ["interrupted", true],
+    ["failed", true],
+    ["cancelled", true],
     ["rolled_back", false],
   ] as const)("allows clone only for completed runs (%s)", (status, expected) => {
     expect(isCloneableThreadRunStatus(status)).toBe(expected);

@@ -279,7 +279,7 @@ export function useThreadActionMenu(input: {
             if (
               !currentThread ||
               runId == null ||
-              currentThread.latestRun?.status !== "completed" ||
+              !isCloneableThreadRunStatus(currentThread.latestRun?.status) ||
               !threadRuntimeCanArchive(currentThread.runtime)
             )
               return;

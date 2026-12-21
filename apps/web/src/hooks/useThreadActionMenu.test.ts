@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   EnvironmentId,
+  RunId,
   ThreadId,
   type ContextMenuItem,
 } from "@t3tools/contracts";
@@ -20,7 +21,11 @@ function deferred<T>() {
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
-  latestRun: null as { readonly status: string; readonly completedAt: string | null } | null,
+  latestRun: null as {
+    readonly status: string;
+    readonly completedAt: string | null;
+    readonly runId: RunId;
+  } | null,
   completed: deferred<void>(),
   show: vi.fn<
     (
@@ -56,7 +61,14 @@ vi.mock("react", async (importOriginal) => ({
 }));
 vi.mock("../threadPopoutActions", () => ({ popOutThread: vi.fn() }));
 vi.mock("@tanstack/react-router", () => ({
-  useRouter: () => ({ navigate: async () => recordEffect("project-settings") }),
+  useRouter: () => ({
+    state: {
+      resolvedLocation: { pathname: "/secondary/thread" },
+      location: { pathname: "/secondary/thread" },
+    },
+    latestLocation: { pathname: "/secondary/thread" },
+    navigate: async () => recordEffect("project-settings"),
+  }),
 }));
 vi.mock("../state/session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
@@ -78,6 +90,7 @@ vi.mock("../state/entities", () => ({
     latestRun: state.latestRun,
   }),
   readProjects: () => [{ id: "project", environmentId: "secondary" }],
+  waitForThreadShell: async () => true,
 }));
 vi.mock("../state/threadWorkspace", () => ({
   openThreadWorkspaceDialog: () => recordEffect("move-workspace"),
@@ -205,6 +218,15 @@ beforeEach(() => {
 });
 
 describe("thread menu permissions", () => {
+  it("executes clone for a server-supported failed run", async () => {
+    state.granted.add("secondary");
+    state.latestRun = { status: "failed", completedAt: null, runId: RunId.make("run") };
+    state.show.mockResolvedValue("clone");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    expect(state.effects).toContain("fork");
+  });
+
   it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
     state.granted.add("secondary");
     const choice = deferred<ThreadActionMenuId | null>();

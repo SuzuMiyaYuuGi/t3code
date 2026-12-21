@@ -217,7 +217,13 @@ export function isThreadTriageAction(action: string): boolean {
 }
 
 export function isCloneableThreadRunStatus(status: string | null | undefined): boolean {
-  return status === "completed";
+  return (
+    status === "completed" ||
+    status === "waiting" ||
+    status === "failed" ||
+    status === "interrupted" ||
+    status === "cancelled"
+  );
 }
 
 /** Lists the groups to join. With none to join, the entry opens the dialog for a new group. */
