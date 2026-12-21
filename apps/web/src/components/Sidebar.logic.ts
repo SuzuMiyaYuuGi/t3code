@@ -49,6 +49,7 @@ import {
   pinOrderKeyBetween,
   planPinnedReorder,
   sortActiveThreadsByOrderKey,
+  sortThreads,
   toSortableTimestamp,
   type ThreadSortInput,
 } from "@t3tools/client-runtime/state/thread-sort";
@@ -1181,13 +1182,13 @@ export function isSidebarNestedLinkClick(target: EventTarget | null): boolean {
   return nodeClosest(parent, "a[href]") !== null;
 }
 
-/** An environment filter restricts automatic targets to the visible groups. */
+/** The "New thread in" picker opens unless there is one open project or none; then the current context decides. */
 export function shouldCreateNewThreadInCurrentProject(
-  hasEnvironmentFilter: boolean,
+  shiftKey: boolean,
   openProjectGroupCount: number,
   projectGroupCount: number,
 ): boolean {
-  return !hasEnvironmentFilter && (openProjectGroupCount === 1 || projectGroupCount === 0);
+  return shiftKey || openProjectGroupCount === 1 || projectGroupCount === 0;
 }
 
 /**
@@ -1215,6 +1216,7 @@ export function resolveScopedNewThreadProjectRef<
   return (
     (input.viewed && memberAt(input.viewed.environmentId, input.viewed.projectId)) ??
     memberAt(group.environmentId, group.id) ??
+    group.memberProjectRefs[0] ??
     null
   );
 }
@@ -1265,14 +1267,24 @@ export function resolveAdjacentThreadId<T>(input: {
 }): T | null {
   const { currentThreadId, direction, threadIds } = input;
 
-  const currentIndex = currentThreadId === null ? -1 : threadIds.indexOf(currentThreadId);
-  if (currentIndex === -1) {
+  if (threadIds.length === 0) {
+    return null;
+  }
+
+  if (currentThreadId === null) {
     return direction === "previous" ? (threadIds.at(-1) ?? null) : (threadIds[0] ?? null);
   }
 
-  if (threadIds.length === 1) return null;
-  const step = direction === "previous" ? -1 : 1;
-  return threadIds[(currentIndex + step + threadIds.length) % threadIds.length] ?? null;
+  const currentIndex = threadIds.indexOf(currentThreadId);
+  if (currentIndex === -1) {
+    return null;
+  }
+
+  if (direction === "previous") {
+    return currentIndex > 0 ? (threadIds[currentIndex - 1] ?? null) : null;
+  }
+
+  return currentIndex < threadIds.length - 1 ? (threadIds[currentIndex + 1] ?? null) : null;
 }
 
 /** What the window title says the open thread is doing, in the words its announcer uses. */
@@ -1658,7 +1670,7 @@ export function getFallbackThreadIdAfterDelete<
   }
 
   return (
-    newestThread(
+    sortThreads(
       threads.filter(
         (thread) =>
           thread.projectId === deletedThread.projectId &&
@@ -1673,26 +1685,9 @@ export function getFallbackThreadIdAfterDelete<
           ),
       ),
       sortOrder,
-    )?.id ?? null
+    )[0]?.id ?? null
   );
 }
-
-function newestThread<T extends ThreadSortInput & { readonly id: string }>(
-  threads: readonly T[],
-  sortOrder: SidebarThreadSortOrder,
-): T | undefined {
-  let best: T | undefined;
-  let latest = Number.NEGATIVE_INFINITY;
-  for (const thread of threads) {
-    const timestamp = getThreadSortTimestamp(thread, sortOrder);
-    if (!best || timestamp > latest || (timestamp === latest && thread.id > best.id)) {
-      best = thread;
-      latest = timestamp;
-    }
-  }
-  return best;
-}
-
 function getProjectSortTimestamp(
   project: SidebarProject,
   projectThreads: readonly ThreadSortInput[],
@@ -1713,10 +1708,14 @@ function getProjectSortTimestamp(
 
 function sortProjectsByActivity<TProject extends SidebarProject>(
   projects: readonly TProject[],
-  sortOrder: Exclude<SidebarProjectSortOrder, "manual">,
+  sortOrder: SidebarProjectSortOrder,
   getProjectThreads: (project: TProject) => readonly ThreadSortInput[],
   compareTies: (left: TProject, right: TProject) => number,
 ): TProject[] {
+  if (sortOrder === "manual") {
+    return [...projects];
+  }
+
   // Project timestamps scan all threads; compute once per project instead of per comparison.
   return projects
     .map((project) => ({
@@ -1739,7 +1738,6 @@ export function sortScopedProjectsForSidebar<
   threads: readonly TThread[],
   sortOrder: SidebarProjectSortOrder,
 ): TProject[] {
-  if (projects.length < 2 || sortOrder === "manual") return [...projects];
   const scopedKey = (environmentId: string, projectId: string) =>
     `${environmentId}\u0000${projectId}`;
   const threadsByProject = new Map<string, TThread[]>();
@@ -1844,4 +1842,9 @@ export function threadGroupDestinations(input: {
   }));
 }
 
-export { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
+export {
+  pickScopedAddProjectEnvironmentId,
+  pickScopedDefaultProject,
+  resolveSidebarEnvironmentScope,
+  resolveSidebarScopedProjectKeys,
+} from "../sidebarEnvironmentScope";

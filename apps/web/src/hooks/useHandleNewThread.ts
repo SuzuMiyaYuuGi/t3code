@@ -1,10 +1,12 @@
 import {
+  parseScopedProjectKey,
   scopedProjectKey,
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type ScopedProjectRef,
   type T3ProjectFile,
   type ThreadGroup,
@@ -19,9 +21,9 @@ import {
   type DraftThreadState,
   useComposerDraftStore,
 } from "../composerDraftStore";
-import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+import { pickScopedDefaultProject } from "../sidebarEnvironmentScope";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
@@ -61,6 +63,8 @@ import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { useEnvironments } from "../state/environments";
+import { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
 
 export const LAST_USED_PROJECT_STORAGE_KEY = "t3code:last-used-project:v1";
 export const lastUsedProjectKeySchema = Schema.NullOr(Schema.String);
@@ -139,12 +143,10 @@ export function createNewThreadHandler(router: AnyRouter) {
       setModelSelection,
       setPrompt,
     } = useComposerDraftStore.getState();
-    const hasContent = (id: DraftId) =>
-      hasPendingKeys(id) || composerDraftHasUserContent(getComposerDraft(id));
     // Never over text the user wrote: a draft can gain some while this awaits.
     const seedPrompt = (draftId: DraftId) => {
       if (options?.prompt === undefined) return;
-      if (hasContent(draftId)) return;
+      if (composerDraftHasUserContent(getComposerDraft(draftId))) return;
       setPrompt(draftId, options.prompt);
     };
     const currentRouteTarget = getCurrentRouteTarget();
@@ -292,7 +294,8 @@ export function createNewThreadHandler(router: AnyRouter) {
       markPromotedDraftThreadByRef(storedDraftThreadRef);
     }
     const emptyStoredDraftThread =
-      reusableStoredDraftThread && !hasContent(reusableStoredDraftThread.draftId)
+      reusableStoredDraftThread &&
+      !composerDraftHasUserContent(getComposerDraft(reusableStoredDraftThread.draftId))
         ? reusableStoredDraftThread
         : null;
     const latestActiveDraftThread: DraftThreadState | null = currentRouteTarget
@@ -386,7 +389,7 @@ export function createNewThreadHandler(router: AnyRouter) {
       // An open group draft stays that group's draft; an ordinary draft does not become one.
       latestActiveDraftThread.group?.id === group?.id &&
       latestActiveDraftThread.promotedTo == null &&
-      !hasContent(currentRouteTarget.draftId)
+      !composerDraftHasUserContent(getComposerDraft(currentRouteTarget.draftId))
     ) {
       if (
         hasBranchOption ||
@@ -453,16 +456,21 @@ export function resolveDefaultProjectRef(
   lastUsedProjectKey: string | null,
   fallbackReady = true,
   groupingSettings?: ProjectGroupingSettings,
+  environmentScopeId: string | null = null,
 ): ScopedProjectRef | null {
   const lastUsed = projects.find(
     (project) =>
       project.archivedAt == null &&
+      (environmentScopeId === null || project.environmentId === environmentScopeId) &&
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
-  if (!fallbackReady) return null;
+  const lastUsedProjectIsInSelectedEnvironment =
+    environmentScopeId === null ||
+    parseScopedProjectKey(lastUsedProjectKey ?? "")?.environmentId === environmentScopeId;
+  if (!fallbackReady && lastUsedProjectIsInSelectedEnvironment) return null;
   const liveProjects = projects.filter((project) => project.archivedAt == null);
-  const [firstProject] = orderItemsByPreferredIds({
+  const orderedLiveProjects = orderItemsByPreferredIds({
     items: liveProjects,
     preferredIds: projectOrder,
     getId: getProjectOrderKey,
@@ -471,15 +479,23 @@ export function resolveDefaultProjectRef(
       legacyProjectCwdPreferenceKey(project.workspaceRoot),
     ],
   });
+  const firstProject = pickScopedDefaultProject(orderedLiveProjects, environmentScopeId);
   if (!firstProject) return null;
+  const scopedLiveProjects =
+    environmentScopeId === null
+      ? liveProjects
+      : liveProjects.filter((project) => project.environmentId === environmentScopeId);
   const defaultProject = groupingSettings
-    ? resolveGroupDefaultProject(firstProject, liveProjects, groupingSettings)
+    ? resolveGroupDefaultProject(firstProject, scopedLiveProjects, groupingSettings)
     : firstProject;
   return scopeProjectRef(defaultProject.environmentId, defaultProject.id);
 }
 
 export function useHandleNewThread() {
   const projectOrder = useUiStateStore((store) => store.projectOrder);
+  const sidebarEnvironmentScopeSetting = useUiStateStore(
+    (store) => store.sidebarEnvironmentScopeId,
+  );
   const [lastUsedProjectKey] = useLocalStorage(
     LAST_USED_PROJECT_STORAGE_KEY,
     null,
@@ -501,19 +517,28 @@ export function useHandleNewThread() {
       : null,
   );
   const projects = useProjects();
+  const { environments } = useEnvironments();
   const handleNewThread = useNewThreadHandler();
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const sidebarEnvironmentScopeId = resolveSidebarEnvironmentScope(
+    sidebarEnvironmentScopeSetting,
+    environments.map((environment) => environment.environmentId),
+  );
   const defaultProjectRef = resolveDefaultProjectRef(
     projects,
     projectOrder,
     lastUsedProjectKey,
     defaultProjectFallbackReady,
     groupingSettings,
+    sidebarEnvironmentScopeId,
   );
 
   return {
     activeDraftThread,
     activeThread,
+    ...(sidebarEnvironmentScopeId === null
+      ? {}
+      : { environmentScopeId: EnvironmentId.make(sidebarEnvironmentScopeId) }),
     defaultProjectRef,
     defaultProjectFallbackReady,
     handleNewThread,
