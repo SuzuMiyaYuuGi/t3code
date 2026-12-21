@@ -234,6 +234,7 @@ it.effect("refreshes only the file search index when VCS refresh is skipped", ()
         }),
         Layer.mock(PullRequestService.PullRequestService)({
           refreshAfterTurn: () => Effect.void,
+          pollsChecks: () => false,
         }),
         Layer.mock(VcsStatusBroadcaster.VcsStatusBroadcaster)({
           refreshLocalStatus: () => Effect.die("a non-repository must not refresh VCS status"),

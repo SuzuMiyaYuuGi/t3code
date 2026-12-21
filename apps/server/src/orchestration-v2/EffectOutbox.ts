@@ -317,11 +317,11 @@ export interface EffectOutboxV2Shape {
   readonly getUnsettledSteerIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
-  /** A message's first steer effect: it records which runs were queued before the message. */
-  readonly firstSteer: (
+  /** Each message's first steer effect: it records which runs were queued before the message. */
+  readonly firstSteers: (
     threadId: ThreadId,
-    messageId: MessageId,
-  ) => Effect.Effect<Option.Option<OrchestrationEffectV2>, EffectOutboxError>;
+    messageIds: ReadonlyArray<MessageId>,
+  ) => Effect.Effect<ReadonlyMap<MessageId, OrchestrationEffectV2>, EffectOutboxError>;
   readonly cancelUnsettled: (input: {
     readonly threadId: ThreadId;
     readonly threadIds?: ReadonlyArray<ThreadId>;
@@ -694,19 +694,34 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             (cause) => new EffectOutboxError({ operation: "unsettled-steers", cause }),
           ),
         ),
-      firstSteer: (threadId, messageId) =>
-        sql<EffectRow>`
-          SELECT *
-          FROM orchestration_v2_effect_outbox
-          WHERE thread_id = ${threadId}
-            AND effect_type = 'provider-turn.steer'
-            AND json_extract(payload_json, '$.messageId') = ${messageId}
-          ORDER BY rowid ASC
-          LIMIT 1
-        `.pipe(
+      firstSteers: (threadId, messageIds) =>
+        (messageIds.length === 0
+          ? Effect.succeed([])
+          : sql<EffectRow>`
+              SELECT *
+              FROM orchestration_v2_effect_outbox
+              WHERE rowid IN (
+                SELECT MIN(rowid)
+                FROM orchestration_v2_effect_outbox
+                WHERE thread_id = ${threadId}
+                  AND effect_type = 'provider-turn.steer'
+                  AND json_extract(payload_json, '$.messageId') IN ${sql.in(messageIds)}
+                GROUP BY json_extract(payload_json, '$.messageId')
+              )
+            `
+        ).pipe(
           NodeSqliteClient.readOnly,
           Effect.flatMap((rows) => decodeRows("first-steer", rows)),
-          Effect.map((effects) => Option.fromNullishOr(effects[0])),
+          Effect.map(
+            (effects) =>
+              new Map(
+                effects.flatMap((effect) =>
+                  effect.request.type === "provider-turn.steer"
+                    ? [[effect.request.messageId, effect] as const]
+                    : [],
+                ),
+              ),
+          ),
           Effect.mapError((cause) =>
             isEffectOutboxError(cause)
               ? cause

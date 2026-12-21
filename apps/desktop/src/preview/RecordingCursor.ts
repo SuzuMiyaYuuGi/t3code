@@ -7,6 +7,7 @@ import {
   DEFAULT_RECORDING_INPUT_OPTIONS,
   recordingKeyLabel,
   recordingKeysAreSensitive,
+  type RecordingKeyPress,
   type RecordingInputOptions,
 } from "./RecordingInput.ts";
 import { createSvg } from "./SvgIcon.ts";
@@ -125,6 +126,7 @@ export function installRecordingCursor(
     agentCursor.style.setProperty("--recording-cursor-background", theme?.background ?? "white");
   };
   let lastKeyLabel: string | null = null;
+  let heldKey: { readonly code: string; readonly withCommand: boolean } | null = null;
   let pointerHeld = false;
   let pointerFrame: number | undefined;
   let pendingPointer: DesktopPreviewRecordingInput | undefined;
@@ -132,6 +134,15 @@ export function installRecordingCursor(
     if (pointerFrame !== undefined) window.cancelAnimationFrame(pointerFrame);
     pointerFrame = undefined;
     pendingPointer = undefined;
+  };
+  const keyPress = (input: RecordingKeyPress, held = false) => {
+    if (!options.showKeyPresses) return;
+    const label = recordingKeysAreSensitive(document)
+      ? null
+      : recordingKeyLabel(input, /Mac/.test(window.navigator.platform));
+    lastKeyLabel = label;
+    heldKey = null;
+    emit({ type: "key", label, held, width: window.innerWidth });
   };
   const pointer = (
     point: { readonly x: number; readonly y: number },
@@ -196,14 +207,16 @@ export function installRecordingCursor(
     if (event.pointerType !== "touch") press({ x: event.clientX, y: event.clientY }, "up");
   };
   const keyDown = (event: KeyboardEvent) => {
-    if (!options.showKeyPresses || event.isComposing || event.repeat) return;
-    lastKeyLabel = recordingKeysAreSensitive(document)
-      ? null
-      : recordingKeyLabel(event, /Mac/.test(window.navigator.platform));
-    emit({ type: "key", label: lastKeyLabel, held: true, width: window.innerWidth });
+    if (event.isComposing || event.repeat) return;
+    keyPress(event, true);
+    heldKey = { code: event.code || event.key, withCommand: event.metaKey && event.key !== "Meta" };
   };
-  const keyUp = () => {
-    if (!options.showKeyPresses) return;
+  const keyUp = (event: KeyboardEvent) => {
+    if (!options.showKeyPresses || heldKey === null) return;
+    // macOS never sends keyup for a key pressed with Command, so releasing Command ends it too.
+    const commandReleased = heldKey.withCommand && event.key === "Meta";
+    if (heldKey.code !== (event.code || event.key) && !commandReleased) return;
+    heldKey = null;
     emit({
       type: "key",
       label: recordingKeysAreSensitive(document) ? null : lastKeyLabel,
@@ -212,6 +225,7 @@ export function installRecordingCursor(
     });
   };
   const hide = () => {
+    heldKey = null;
     cursor.style.display = "none";
     pointerHeld = false;
     cancelPendingPointer();
@@ -231,6 +245,7 @@ export function installRecordingCursor(
   return {
     move,
     press,
+    keyPress,
     setController,
     setTheme,
     dispose: () => {

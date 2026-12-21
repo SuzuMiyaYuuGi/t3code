@@ -121,6 +121,7 @@ function OpenCheckpointMenu() {
     threadPullRequests: undefined,
     compactSlashCommandAvailable: false,
     freshSessionAvailable: false,
+    forkAvailable: false,
     selectedProvider: ProviderDriverKind.make("codex"),
     selectedProviderSkills: [],
     selectedProviderSlashCommands: [],

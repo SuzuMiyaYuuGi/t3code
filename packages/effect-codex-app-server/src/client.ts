@@ -1,5 +1,6 @@
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
@@ -27,6 +28,8 @@ export interface CodexAppServerClientOptions {
     event: CodexProtocol.CodexAppServerProtocolLogEvent,
   ) => Effect.Effect<void, never>;
   readonly onTermination?: (error: CodexError.CodexAppServerError) => Effect.Effect<void, never>;
+  /** Bounds graceful stdin shutdown for short-lived probes that must release their process immediately. */
+  readonly shutdownTimeout?: Duration.Input;
 }
 
 interface CodexAppServerClientRaw {
@@ -321,12 +324,17 @@ export const layerChildProcess = (
 export const shutdownChildProcess = Effect.fnUntraced(function* (
   handle: ChildProcessSpawner.ChildProcessHandle,
   closeInput: Effect.Effect<void> = Stream.empty.pipe(Stream.run(handle.stdin), Effect.ignore),
+  shutdownTimeout: Duration.Input = "3 seconds",
 ) {
   if (!(yield* handle.isRunning.pipe(Effect.orElseSucceed(() => true)))) return;
+  if (Duration.toMillis(Duration.fromInputUnsafe(shutdownTimeout)) <= 0) {
+    yield* handle.kill({ killSignal: "SIGKILL", forceKillAfter: "2 seconds" }).pipe(Effect.ignore);
+    return;
+  }
   yield* closeInput.pipe(
     Effect.ignore,
     Effect.andThen(handle.exitCode),
-    Effect.timeoutOption("3 seconds"),
+    Effect.timeoutOption(shutdownTimeout),
     Effect.ignore,
   );
   if (yield* handle.isRunning.pipe(Effect.orElseSucceed(() => true))) {
@@ -342,6 +350,6 @@ const makeChildProcessClient = Effect.fn(
     makeChildStdio(handle, stderrTail.awaitDrained),
     options,
     makeTerminationError(handle, stderrTail.read),
-    (closeInput) => shutdownChildProcess(handle, closeInput),
+    (closeInput) => shutdownChildProcess(handle, closeInput, options.shutdownTimeout),
   );
 });

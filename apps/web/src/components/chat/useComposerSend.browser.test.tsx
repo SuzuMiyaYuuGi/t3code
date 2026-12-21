@@ -62,6 +62,7 @@ function inputFor(prompt: string, navigate: Input["onCheckpointNavigation"]): In
   } as Partial<ChatComposerHandle> as ChatComposerHandle;
   return {
     onCheckpointNavigation: navigate,
+    onForkLatest: undefined,
     sideChatDisabledReason: null,
     freshSessionAvailable: false,
     worktreeRepositories: undefined,

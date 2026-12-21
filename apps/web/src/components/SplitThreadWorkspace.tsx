@@ -19,7 +19,7 @@ import {
 import { cn } from "~/lib/utils";
 import { buildDraftThreadRouteParams, buildThreadRouteParams } from "~/threadRoutes";
 import { useThreadPopout, useThreadPopoutStore } from "~/threadPopoutStore";
-import { resolveThreadSyncPhase } from "~/threadSync";
+import { resolveThreadSyncPhase } from "@t3tools/client-runtime/state/threads";
 
 import {
   beginSplitThreadDrag,

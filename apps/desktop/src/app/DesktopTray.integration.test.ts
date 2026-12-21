@@ -205,6 +205,7 @@ describe("DesktopTray authentication integration", () => {
           }),
           backendReady: yield* Ref.make(false),
           quitting: yield* Ref.make(false),
+          quitClosedWindows: yield* Ref.make(false),
           canInstallUpdates: yield* Ref.make(false),
           databaseMigrationProgress: yield* Ref.make<DatabaseMigrationProgress | null>(null),
         });
