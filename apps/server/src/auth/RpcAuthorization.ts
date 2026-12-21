@@ -345,6 +345,12 @@ const requiredScopesForRpcCall = (
   method: string,
   payload: unknown,
 ): ReadonlyArray<AuthEnvironmentScope> => {
+  if (method === WS_METHODS.projectsListThreadOutputs) {
+    return [AuthOrchestrationReadScope, AuthFilesystemReadScope];
+  }
+  if (method === WS_METHODS.projectsUploadOutput) {
+    return [AuthFilesystemReadScope, AuthFilesystemWriteScope];
+  }
   if (method === WS_METHODS.serverRetryResourceTelemetry) {
     return [AuthEnvironmentMaintainScope, AuthDiagnosticsReadScope];
   }

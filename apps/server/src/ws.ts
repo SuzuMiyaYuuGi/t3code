@@ -3366,6 +3366,7 @@ const layerWsRpc = (
         const applicationEvents = yield* OrchestrationEventStore.OrchestrationEventStore;
         const projectStore = yield* ProjectStore.ProjectStoreV2;
         const projectService = yield* ProjectService.ProjectService;
+        const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
         const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
         const threadWorkspace = yield* ThreadWorkspaceService.ThreadWorkspaceService;
         const threadSearch = yield* ThreadSearch.ThreadSearch;
@@ -4743,7 +4744,8 @@ const layerWsRpc = (
                   }),
               ),
             ),
-          [WS_METHODS.projectsListThreadOutputs]: (input) => listThreadOutputs(sql, input),
+          [WS_METHODS.projectsListThreadOutputs]: (input) =>
+            listThreadOutputs(sql, input, knownWorkspaces),
           [WS_METHODS.projectsMutate]: (mutation) =>
             startup.enqueueCommand(mutateProject(mutation)).pipe(
               Effect.mapError(

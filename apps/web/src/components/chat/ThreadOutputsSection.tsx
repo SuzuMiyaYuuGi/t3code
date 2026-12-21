@@ -16,6 +16,7 @@ import { THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS } from "./threadDetailsPanelStyl
 
 // Coalesces the item bursts of a running turn into one listing.
 const REFRESH_DELAY_MS = 1500;
+const isUploadable = (path: string) => !path.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(path);
 
 type ThreadOutputFile = ProjectThreadOutputFile;
 
@@ -28,7 +29,12 @@ export function ThreadOutputsSection(props: {
   const gt = useGT();
   const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const rows = useQuietThreadVisibleTurnItems(threadRef);
-  const [menu, setMenu] = useState<{ file: ThreadOutputFile; x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{
+    file: ThreadOutputFile;
+    x: number;
+    y: number;
+    listingKey: string;
+  } | null>(null);
   // The server reads the whole thread history; loaded rows only tell when to ask again.
   const [listing, setListing] = useState<{
     key: string;
@@ -40,9 +46,11 @@ export function ThreadOutputsSection(props: {
   const { upload, uploading } = useSuzumiyaUpload(props);
   const listingKey = `${props.environmentId}:${props.threadId}:${props.cwd}`;
   const refreshSequence = useRef(0);
+  const previousListingKey = useRef<string | null>(null);
   const lastRow = rows.at(-1);
   const historyVersion = `${rows.length}:${lastRow?.item.id ?? ""}:${lastRow?.item.status ?? ""}`;
   const files = listing?.key === listingKey ? listing.files : [];
+  const activeMenu = menu?.listingKey === listingKey ? menu : null;
 
   const refresh = useStableCallback(async (key: string) => {
     const sequence = ++refreshSequence.current;
@@ -54,11 +62,21 @@ export function ThreadOutputsSection(props: {
       setListing({ key, files: result.value.files });
     }
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a debounce timer re-reads the server's listing while the section is open and the thread's history grows
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes the server output listing and its refresh timer with thread history changes
   useEffect(() => {
-    void refresh(listingKey);
+    const keyChanged = previousListingKey.current !== listingKey;
+    previousListingKey.current = listingKey;
+    if (keyChanged) {
+      void refresh(listingKey);
+      return () => {
+        refreshSequence.current += 1;
+      };
+    }
     const timer = setTimeout(() => void refresh(listingKey), REFRESH_DELAY_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      refreshSequence.current += 1;
+    };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- historyVersion is the re-read trigger
   }, [listingKey, historyVersion, refresh]);
 
@@ -83,7 +101,7 @@ export function ThreadOutputsSection(props: {
                 event.preventDefault();
                 // The card's own menu would open too.
                 event.stopPropagation();
-                setMenu({ file, x: event.clientX, y: event.clientY });
+                setMenu({ file, x: event.clientX, y: event.clientY, listingKey });
               }}
             >
               <button
@@ -97,50 +115,57 @@ export function ThreadOutputsSection(props: {
                   {file.extension}
                 </span>
               </button>
-              <Tooltip>
-                <TooltipTrigger
-                  delay={200}
-                  render={
-                    <button
-                      type="button"
-                      aria-label={gt`Upload ${{ name: file.name }} to Suzumiya File`}
-                      disabled={uploading.has(file.path)}
-                      onClick={() => uploadFile(file)}
-                      className="absolute end-1 flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 disabled:cursor-wait disabled:opacity-60 group-hover/output:opacity-100 pointer-coarse:opacity-100"
-                    />
-                  }
-                >
-                  <CloudUploadIcon className="size-3.5" aria-hidden />
-                </TooltipTrigger>
-                <TooltipPopup>
-                  <T>Upload to Suzumiya File</T>
-                </TooltipPopup>
-              </Tooltip>
+              {isUploadable(file.path) ? (
+                <Tooltip>
+                  <TooltipTrigger
+                    delay={200}
+                    render={
+                      <button
+                        type="button"
+                        aria-label={gt`Upload ${{ name: file.name }} to Suzumiya File`}
+                        disabled={uploading.has(file.path)}
+                        onClick={() => uploadFile(file)}
+                        className="absolute end-1 flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 disabled:cursor-wait disabled:opacity-60 group-hover/output:opacity-100 pointer-coarse:opacity-100"
+                      />
+                    }
+                  >
+                    <CloudUploadIcon className="size-3.5" aria-hidden />
+                  </TooltipTrigger>
+                  <TooltipPopup>
+                    <T>Upload to Suzumiya File</T>
+                  </TooltipPopup>
+                </Tooltip>
+              ) : null}
             </li>
           ))}
         </ul>
       )}
-      <Menu open={menu !== null} onOpenChange={(next) => !next && setMenu(null)}>
+      <Menu open={activeMenu !== null} onOpenChange={(next) => !next && setMenu(null)}>
         <MenuPopup
           anchor={
-            menu ? { getBoundingClientRect: () => new DOMRect(menu.x, menu.y, 0, 0) } : undefined
+            activeMenu
+              ? { getBoundingClientRect: () => new DOMRect(activeMenu.x, activeMenu.y, 0, 0) }
+              : undefined
           }
           align="start"
           side="bottom"
         >
+          {activeMenu && isUploadable(activeMenu.file.path) ? (
+            <MenuItem
+              disabled={uploading.has(activeMenu.file.path)}
+              onClick={() => {
+                uploadFile(activeMenu.file);
+                setMenu(null);
+              }}
+            >
+              <CloudUploadIcon aria-hidden />
+              <T>Upload to Suzumiya File</T>
+            </MenuItem>
+          ) : null}
           <MenuItem
-            disabled={menu !== null && uploading.has(menu.file.path)}
             onClick={() => {
-              if (menu) uploadFile(menu.file);
-              setMenu(null);
-            }}
-          >
-            <CloudUploadIcon aria-hidden />
-            <T>Upload to Suzumiya File</T>
-          </MenuItem>
-          <MenuItem
-            onClick={() => {
-              if (menu) useRightPanelStore.getState().openFile(threadRef, menu.file.path);
+              if (activeMenu)
+                useRightPanelStore.getState().openFile(threadRef, activeMenu.file.path);
               setMenu(null);
             }}
           >

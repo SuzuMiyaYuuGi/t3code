@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 
@@ -49,11 +50,13 @@ export interface ThreadOutputCandidate {
 export function commandOutputPaths(text: string): string[] {
   const plain = text.replace(URL_TEXT, " ");
   const found = new Set<string>();
-  for (const match of plain.matchAll(QUOTED_PATH)) {
-    const candidate = match[1]!.trim();
-    if (!/[;&|<>]/.test(candidate)) found.add(candidate);
-  }
-  for (const match of plain.replace(QUOTED_PATH, " ").matchAll(BARE_PATH)) found.add(match[1]!);
+  const masked = plain.replace(QUOTED_PATH, (full, value: string) => {
+    const candidate = value.trim();
+    if (/[;&|<>]/.test(candidate)) return full;
+    found.add(candidate);
+    return " ".repeat(full.length);
+  });
+  for (const match of masked.matchAll(BARE_PATH)) found.add(match[1]!);
   return [...found].filter((path) => !/^(?:\/\/|\\\\)/.test(path));
 }
 
@@ -143,12 +146,9 @@ export async function existingThreadOutputs(
       continue;
     }
     // One second of slack for filesystems that round modification times.
-    if (
-      candidate.changedSince !== null &&
-      Number.isFinite(Date.parse(candidate.changedSince)) &&
-      stat.mtimeMs < Date.parse(candidate.changedSince) - 1000
-    ) {
-      continue;
+    if (candidate.changedSince !== null) {
+      const changedSince = Date.parse(candidate.changedSince);
+      if (!Number.isFinite(changedSince) || stat.mtimeMs < changedSince - 1000) continue;
     }
     seen.add(key);
     const relative = path.relative(cwd, absolute);
@@ -170,7 +170,15 @@ export async function existingThreadOutputs(
 export const listThreadOutputs = Effect.fn("listThreadOutputs")(function* (
   sql: SqlClient.SqlClient,
   input: ProjectListThreadOutputsInput,
+  knownWorkspaces: KnownWorkspaces.KnownWorkspaces["Service"],
 ) {
+  yield* knownWorkspaces
+    .assertContains(input.cwd)
+    .pipe(
+      Effect.mapError(
+        (cause) => new ProjectListThreadOutputsError({ message: cause.message, cause }),
+      ),
+    );
   const rows = yield* sql<ThreadOutputRow>`
     SELECT
       type,
@@ -185,6 +193,7 @@ export const listThreadOutputs = Effect.fn("listThreadOutputs")(function* (
     FROM orchestration_v2_projection_turn_items
     WHERE thread_id = ${input.threadId}
       AND type IN ('file_change', 'dynamic_tool', 'command_execution')
+      AND status NOT IN ('failed', 'cancelled', 'interrupted')
       AND json_valid(payload_json)
     ORDER BY ordinal
   `.pipe(

@@ -267,7 +267,9 @@ export default function FileBrowserPanel({
         const clicked = await api.contextMenu.show(
           [
             ...(isFile ? [{ id: "open-in-new-tab", label: gt`Open in new tab` }] : []),
-            ...(isFile ? [{ id: "upload-suzumiya", label: gt`Upload to Suzumiya File` }] : []),
+            ...(isFile && !hostFolder
+              ? [{ id: "upload-suzumiya", label: gt`Upload to Suzumiya File` }]
+              : []),
             ...(canOpenPreview ? [{ id: "open-preview", label: gt`Open preview` }] : []),
             ...fileMenuItems,
             ...(downloadFile && item.kind !== "directory"

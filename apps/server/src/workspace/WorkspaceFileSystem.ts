@@ -46,6 +46,7 @@ const PROJECT_READ_FILE_MAX_BYTES = 1024 * 1024;
 // the default four-thread pool to the rest of the server.
 const FILE_READ_LANES = 2;
 const FILE_READ_TIMEOUT = "10 seconds";
+const PROJECT_OUTPUT_MAX_BYTES = 512 * 1024 * 1024;
 
 // NTFS reaches .git through trailing dots/spaces, stream suffixes and GIT~1; compare uppercased names.
 const isGitMetadataName = (segment: string) => {
@@ -728,7 +729,11 @@ export const make = Effect.gen(function* () {
   )(function* (input) {
     yield* knownWorkspaces.assertContains(input.cwd);
     // Reading follows readFile's rules, so an upload reaches no file a read could not.
-    const target = yield* resolveReadTarget({ cwd: input.cwd, relativePath: input.relativePath });
+    const target = yield* resolveReadTarget({
+      cwd: input.cwd,
+      relativePath: input.relativePath,
+      allowMissing: true,
+    });
     const source = target.realTargetPath;
     if (source === null) {
       return yield* new ProjectUploadOutputError({
@@ -759,17 +764,30 @@ export const make = Effect.gen(function* () {
         relativePath: input.relativePath,
       });
     }
-    const root = suzumiyaFilesRoot(yield* HostProcess.Environment, yield* HostProcess.Platform);
+    const environmentRoot = yield* HostProcess.Environment;
+    const platform = yield* HostProcess.Platform;
+    const root = suzumiyaFilesRoot(environmentRoot, platform);
     const folder = shareSafeName(input.projectName, "Project");
     const name = shareSafeName(path.basename(source), "output");
     const destinationDir = path.join(root, SUZUMIYA_OUTPUT_FOLDER, folder);
     const sharePath = yield* Effect.tryPromise({
       try: async () => {
-        if (!(await NodeFSP.stat(source)).isFile()) throw new Error("Only files can be uploaded.");
+        const sourceStat = await NodeFSP.stat(source);
+        if (!sourceStat.isFile()) throw new Error("Only files can be uploaded.");
+        if (sourceStat.size > PROJECT_OUTPUT_MAX_BYTES) {
+          throw new Error(`The file is larger than ${PROJECT_OUTPUT_MAX_BYTES} bytes.`);
+        }
         // The root is a mount or share; creating it would write to the local disk instead.
         await NodeFSP.access(root).catch((cause) => {
           throw new Error(`Suzumiya Files is not reachable at '${root}'.`, { cause });
         });
+        if (
+          environmentRoot.T3_SUZUMIYA_FILES_ROOT === undefined &&
+          platform !== "win32" &&
+          (await NodeFSP.stat(root)).dev === (await NodeFSP.stat(path.dirname(root))).dev
+        ) {
+          throw new Error(`Suzumiya Files is not mounted at '${root}'.`);
+        }
         await NodeFSP.mkdir(destinationDir, { recursive: true });
         for (let n = 0; n < 1000; n++) {
           const candidate = numberedName(name, n);

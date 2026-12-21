@@ -1,7 +1,7 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { toastManager } from "~/components/ui/toast";
 import { ensureLocalApi } from "~/localApi";
@@ -18,13 +18,15 @@ export function useSuzumiyaUpload(props: {
 }) {
   const gt = useGT();
   const [uploading, setUploading] = useState<ReadonlySet<string>>(new Set());
+  const inFlight = useRef(new Set<string>());
   const command = useAtomCommand(filesystemEnvironment.uploadOutput, { reportFailure: false });
 
   const upload = async (path: string) => {
-    if (uploading.has(path)) return;
+    if (inFlight.current.has(path)) return;
     const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
+    inFlight.current.add(path);
     setUploading((current) => new Set(current).add(path));
-    let result;
+    let result: Awaited<ReturnType<typeof command>>;
     try {
       result = await command({
         environmentId: props.environmentId,
@@ -36,6 +38,7 @@ export function useSuzumiyaUpload(props: {
         next.delete(path);
         return next;
       });
+      inFlight.current.delete(path);
     }
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
