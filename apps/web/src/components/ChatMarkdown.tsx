@@ -1855,7 +1855,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
                 event,
                 preference: linkTargetPreference,
                 canOpenInApp: canOpenInPreview,
-                remoteLoopback:
+                remoteLoopback: () =>
                   environmentId !== null &&
                   isRemoteLoopbackUrl(href, readLoopbackReach(environmentId)),
               }) !== "app"

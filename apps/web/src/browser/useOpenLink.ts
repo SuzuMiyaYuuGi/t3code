@@ -37,7 +37,7 @@ export function useOpenLink(threadRef: ScopedThreadRef | null | undefined): (
       event: options.event ?? NO_MODIFIER,
       preference: await resolveBrowserLinkTargetPreference(),
       canOpenInApp: canOpenLinksInApp(targetThreadRef),
-      remoteLoopback:
+      remoteLoopback: () =>
         targetThreadRef != null &&
         isRemoteLoopbackUrl(url, readLoopbackReach(targetThreadRef.environmentId)),
     });

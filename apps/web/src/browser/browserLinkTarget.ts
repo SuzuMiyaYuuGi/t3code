@@ -22,7 +22,7 @@ export interface ResolveLinkTargetInput {
   };
   readonly preference: BrowserLinkTarget;
   readonly canOpenInApp: boolean;
-  readonly remoteLoopback?: boolean;
+  readonly remoteLoopback?: () => boolean;
 }
 
 export function resolveLinkTarget(input: ResolveLinkTargetInput): BrowserLinkTarget {
@@ -34,9 +34,9 @@ export function resolveLinkTarget(input: ResolveLinkTargetInput): BrowserLinkTar
     input.event.button === 1
   )
     return "system";
-  if (input.preference !== "app" && !input.remoteLoopback) return "system";
   if (!input.canOpenInApp) return "system";
   if (!isWebUrl(input.url)) return "system";
+  if (input.preference !== "app" && !input.remoteLoopback?.()) return "system";
   return "app";
 }
 

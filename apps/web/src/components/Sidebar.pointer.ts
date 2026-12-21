@@ -1,5 +1,6 @@
 import { type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
+import { isPressMove } from "../lib/pressPointer";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { attachSidebarTree } from "../lib/sidebarTree";
 import { createSidebarListMotion } from "./Sidebar.motion";
@@ -80,7 +81,7 @@ export class SidebarPointerSensor {
   private clearSelection = () => this.document.getSelection()?.removeAllRanges();
 
   private move = (event: PointerEvent) => {
-    if (this.phase === "finished" || event.pointerId !== this.pointer.pointerId) return;
+    if (this.phase === "finished" || !isPressMove(this.pointer, event)) return;
     const coordinates = { x: event.clientX, y: event.clientY };
     // Desktop can report release on the final move. A missed release must not apply a sweep.
     if ((event.buttons & 1) === 0) {
