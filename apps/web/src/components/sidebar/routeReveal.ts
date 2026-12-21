@@ -1,4 +1,5 @@
 import { useRef } from "react";
+import type { EnvironmentId } from "@t3tools/contracts";
 
 import { observeResize } from "~/lib/observeResize";
 
@@ -115,20 +116,31 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
   readonly routeKey: string | null;
   readonly routeKeyInPlace: boolean;
   readonly isSearching: boolean;
+  readonly environmentId: EnvironmentId | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly findThread: (key: string) => T | undefined;
 }): { readonly pendingKey: string | null; readonly widensScope: boolean } {
-  const { reveal, routeKey, isSearching, scopedProjectKeys, delegatedUnderParent, findThread } =
-    input;
+  const {
+    reveal,
+    routeKey,
+    isSearching,
+    environmentId,
+    scopedProjectKeys,
+    delegatedUnderParent,
+    findThread,
+  } = input;
   const pendingKey = pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
   // Search results replace the thread list; the reveal waits for it to return.
   const thread = pendingKey === null || isSearching ? undefined : findThread(pendingKey);
   const widensScope =
     thread !== undefined &&
     scopedProjectKeys !== null &&
-    filterVisibleThreadListThreads([thread], { scopedProjectKeys, delegatedUnderParent }).length ===
-      0 &&
-    filterVisibleThreadListThreads([thread], { delegatedUnderParent }).length === 1;
+    filterVisibleThreadListThreads([thread], {
+      environmentId,
+      scopedProjectKeys,
+      delegatedUnderParent,
+    }).length === 0 &&
+    filterVisibleThreadListThreads([thread], { environmentId, delegatedUnderParent }).length === 1;
   return { pendingKey, widensScope };
 }

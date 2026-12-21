@@ -1609,7 +1609,9 @@ function OpenCommandPaletteDialog(props: {
   if (machineScopedProjectGroups.length > 0) {
     const activeProjectTitle =
       projectPickerEntries.find((entry) => entry.isPreferred)?.group.displayName ??
-      (currentProjectEnvironmentId === environmentScopeId ? currentProject?.title : null) ??
+      (environmentScopeId === null || currentProjectEnvironmentId === environmentScopeId
+        ? currentProject?.title
+        : null) ??
       null;
 
     if (activeProjectTitle) {

@@ -37,6 +37,8 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/hooks/useHandleNewThread.ts`, `apps/web/src/hooks/useScratchProject.ts`,
 `apps/web/src/lib/chatThreadActions.ts`, `apps/web/src/sidebarEnvironmentScope.ts`,
 `apps/web/src/components/ThreadNotificationCoordinator.tsx`, `apps/web/src/shortcuts/chatRouteCommands.ts`,
+`apps/web/src/components/desktop/SnapShotCoordinator.tsx`, `apps/web/src/components/sidebar/routeReveal.ts`,
+`apps/web/src/components/sidebar/SidebarDraftBlock.tsx`,
 `apps/web/src/uiStateStore.ts`, `apps/web/src/sidebarProjectGrouping.ts`, and the vendored
 `apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`. Focused tests are
 `apps/web/src/components/Sidebar.logic.test.ts`, `apps/web/src/hooks/useHandleNewThread.test.ts`,
@@ -44,13 +46,15 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/shortcuts/chatRouteCommands.test.ts`, and
 `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts`.
 
-**Recorded validation:** 78 focused tests pass across project grouping, new-thread, sidebar logic,
+**Recorded validation:** 90 focused tests pass across project grouping, new-thread, sidebar logic,
 UI state, and notification logic. The notification test is pure logic and does not exercise the
 coordinator's live subscriptions. The changed web files and their browser-test callers pass the
 targeted type-aware check, and the web production bundle builds successfully from the vendored
 Words archive. The hook's machine-scope result stays optional for existing test doubles, while
-every production action passes the resolved scope explicitly. Route reveal ignores an out-of-scope
-machine and persists a same-machine widening before consuming the reveal marker. A clean Linux
+the production action context requires an explicit resolved scope. Sidebar thread, draft, settled
+thread, route-reveal, Command Palette fallback, and SnapShot creation paths apply the selected
+machine independently from the project filter. Route reveal ignores an out-of-scope machine and
+only widens a project scope for a same-machine route. A clean Linux
 desktop build could not run on this host because the required Rust target and `libsecret`
 development headers are unavailable. Browser verification could not start because this host's
 Node `24.21.0` rejects the repository's TypeScript dependency import under `node_modules` before

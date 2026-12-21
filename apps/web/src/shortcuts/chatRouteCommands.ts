@@ -125,6 +125,8 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
         environmentScopeId,
       ),
       handleNewThread,
+      environmentScopeId:
+        environmentScopeId === null ? null : EnvironmentId.make(environmentScopeId),
     };
   };
   // Grouped like the sidebar, so the shortcut and the New thread button agree.

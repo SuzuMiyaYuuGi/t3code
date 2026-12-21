@@ -35,7 +35,7 @@ export interface ChatThreadActionContext {
   readonly activeThread: ThreadContextLike | undefined;
   readonly defaultProjectRef: ScopedProjectRef | null;
   readonly handleNewThread: NewThreadHandler;
-  readonly environmentScopeId?: EnvironmentId | null;
+  readonly environmentScopeId: EnvironmentId | null;
 }
 
 export function resolveNewDraftStartFromOrigin(input: {
@@ -92,12 +92,10 @@ export function resolveThreadActionProjectRef(
 ): ScopedProjectRef | null {
   const activeThreadInScope =
     context.activeThread === undefined ||
-    context.environmentScopeId === undefined ||
     context.environmentScopeId === null ||
     context.activeThread.environmentId === context.environmentScopeId;
   const activeDraftInScope =
     context.activeDraftThread === null ||
-    context.environmentScopeId === undefined ||
     context.environmentScopeId === null ||
     context.activeDraftThread.environmentId === context.environmentScopeId;
   if (context.activeThread && activeThreadInScope) {

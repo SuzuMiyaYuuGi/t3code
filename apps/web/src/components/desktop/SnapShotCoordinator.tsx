@@ -295,6 +295,7 @@ function Active({
     defaultProjectRef,
     defaultProjectFallbackReady,
     handleNewThread,
+    environmentScopeId,
     routeThreadRef,
   } = useHandleNewThread();
   const captureSound = useClientSettings((settings) =>
@@ -328,6 +329,7 @@ function Active({
       activeThread: activeThread ?? undefined,
       defaultProjectRef,
       handleNewThread,
+      environmentScopeId: environmentScopeId ?? null,
     });
     if (!projectRef) return null;
     const created = await handleNewThread(projectRef);
