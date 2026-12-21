@@ -30,6 +30,7 @@ export interface ThreadOutputRow {
   readonly type: string;
   readonly fileName: string | null;
   readonly changes: string | null;
+  readonly operation: string | null;
   readonly toolName: string | null;
   readonly inputPath: string | null;
   readonly command: string | null;
@@ -48,7 +49,10 @@ export interface ThreadOutputCandidate {
 export function commandOutputPaths(text: string): string[] {
   const plain = text.replace(URL_TEXT, " ");
   const found = new Set<string>();
-  for (const match of plain.matchAll(QUOTED_PATH)) found.add(match[1]!.trim());
+  for (const match of plain.matchAll(QUOTED_PATH)) {
+    const candidate = match[1]!.trim();
+    if (!/[;&|<>]/.test(candidate)) found.add(candidate);
+  }
   for (const match of plain.replace(QUOTED_PATH, " ").matchAll(BARE_PATH)) found.add(match[1]!);
   return [...found].filter((path) => !/^(?:\/\/|\\\\)/.test(path));
 }
@@ -69,7 +73,7 @@ export function threadOutputCandidates(
       if (changes.length > 0) {
         for (const change of changes) add(change.path, /delet/i.test(change.operation), null);
       } else if (row.fileName) {
-        add(row.fileName, false, null);
+        add(row.fileName, /delet/i.test(row.operation ?? ""), null);
       }
     } else if (row.type === "dynamic_tool") {
       if (row.inputPath && /html_(?:render|preview)$/.test(row.toolName ?? "")) {
@@ -141,13 +145,18 @@ export async function existingThreadOutputs(
     // One second of slack for filesystems that round modification times.
     if (
       candidate.changedSince !== null &&
+      Number.isFinite(Date.parse(candidate.changedSince)) &&
       stat.mtimeMs < Date.parse(candidate.changedSince) - 1000
     ) {
       continue;
     }
     seen.add(key);
     const relative = path.relative(cwd, absolute);
-    const inside = relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative);
+    const inside =
+      relative !== "" &&
+      relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative);
     const name = path.basename(absolute);
     files.push({
       path: inside ? relative.split(path.sep).join("/") : absolute,
@@ -167,6 +176,7 @@ export const listThreadOutputs = Effect.fn("listThreadOutputs")(function* (
       type,
       json_extract(payload_json, '$.fileName') AS "fileName",
       json_extract(payload_json, '$.changes') AS "changes",
+      json_extract(payload_json, '$.operation') AS "operation",
       json_extract(payload_json, '$.toolName') AS "toolName",
       json_extract(payload_json, '$.input.path') AS "inputPath",
       substr(json_extract(payload_json, '$.input'), 1, 20000) AS "command",

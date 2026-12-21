@@ -173,6 +173,7 @@ export class WorkspaceFileSystem extends Context.Service<
       | ProjectUploadOutputError
       | WorkspaceFileSystemError
       | WorkspacePaths.WorkspacePathOutsideRootError
+      | KnownWorkspaces.UnknownWorkspaceError
     >;
   }
 >()("t3/workspace/WorkspaceFileSystem") {}
@@ -725,6 +726,7 @@ export const make = Effect.gen(function* () {
   const uploadOutput: WorkspaceFileSystem["Service"]["uploadOutput"] = Effect.fn(
     "WorkspaceFileSystem.uploadOutput",
   )(function* (input) {
+    yield* knownWorkspaces.assertContains(input.cwd);
     // Reading follows readFile's rules, so an upload reaches no file a read could not.
     const target = yield* resolveReadTarget({ cwd: input.cwd, relativePath: input.relativePath });
     const source = target.realTargetPath;
@@ -734,6 +736,24 @@ export const make = Effect.gen(function* () {
       });
     }
     if (yield* isServerInternalPath(source)) {
+      return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
+        workspaceRoot: input.cwd,
+        relativePath: input.relativePath,
+      });
+    }
+    const realWorkspaceRoot = yield* Effect.tryPromise({
+      try: () => realpathWithFallback(input.cwd),
+      catch: (cause) =>
+        new WorkspaceFileSystemOperationError({
+          workspaceRoot: input.cwd,
+          relativePath: input.relativePath,
+          resolvedPath: input.cwd,
+          operationPath: input.cwd,
+          operation: "realpath-workspace-root",
+          cause,
+        }),
+    });
+    if (!isInsideRealRoot(realWorkspaceRoot, source)) {
       return yield* new WorkspacePaths.WorkspacePathOutsideRootError({
         workspaceRoot: input.cwd,
         relativePath: input.relativePath,

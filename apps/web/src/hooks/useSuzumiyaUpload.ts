@@ -21,17 +21,22 @@ export function useSuzumiyaUpload(props: {
   const command = useAtomCommand(filesystemEnvironment.uploadOutput, { reportFailure: false });
 
   const upload = async (path: string) => {
+    if (uploading.has(path)) return;
     const name = path.slice(Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\")) + 1);
     setUploading((current) => new Set(current).add(path));
-    const result = await command({
-      environmentId: props.environmentId,
-      input: { cwd: props.cwd, relativePath: path, projectName: props.projectName },
-    });
-    setUploading((current) => {
-      const next = new Set(current);
-      next.delete(path);
-      return next;
-    });
+    let result;
+    try {
+      result = await command({
+        environmentId: props.environmentId,
+        input: { cwd: props.cwd, relativePath: path, projectName: props.projectName },
+      });
+    } finally {
+      setUploading((current) => {
+        const next = new Set(current);
+        next.delete(path);
+        return next;
+      });
+    }
     if (result._tag === "Failure") {
       const error = squashAtomCommandFailure(result);
       toastManager.add({

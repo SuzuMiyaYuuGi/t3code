@@ -15,6 +15,7 @@ import {
 const row = (fields: Partial<ThreadOutputRow> & { type: string }): ThreadOutputRow => ({
   fileName: null,
   changes: null,
+  operation: null,
   toolName: null,
   inputPath: null,
   command: null,

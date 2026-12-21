@@ -1,7 +1,7 @@
 import type { EnvironmentId, ProjectThreadOutputFile, ThreadId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { CloudUploadIcon, FileOutputIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useSuzumiyaUpload } from "../../hooks/useSuzumiyaUpload";
@@ -39,19 +39,24 @@ export function ThreadOutputsSection(props: {
   });
   const { upload, uploading } = useSuzumiyaUpload(props);
   const listingKey = `${props.environmentId}:${props.threadId}:${props.cwd}`;
+  const refreshSequence = useRef(0);
   const lastRow = rows.at(-1);
   const historyVersion = `${rows.length}:${lastRow?.item.id ?? ""}:${lastRow?.item.status ?? ""}`;
   const files = listing?.key === listingKey ? listing.files : [];
 
   const refresh = useStableCallback(async (key: string) => {
+    const sequence = ++refreshSequence.current;
     const result = await listOutputs({
       environmentId: props.environmentId,
       input: { cwd: props.cwd, threadId: props.threadId },
     });
-    if (result._tag === "Success") setListing({ key, files: result.value.files });
+    if (sequence === refreshSequence.current && result._tag === "Success") {
+      setListing({ key, files: result.value.files });
+    }
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a debounce timer re-reads the server's listing while the section is open and the thread's history grows
   useEffect(() => {
+    void refresh(listingKey);
     const timer = setTimeout(() => void refresh(listingKey), REFRESH_DELAY_MS);
     return () => clearTimeout(timer);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- historyVersion is the re-read trigger

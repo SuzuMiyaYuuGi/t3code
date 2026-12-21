@@ -194,7 +194,10 @@ export default function FileBrowserPanel({
   const composerRef = useComposerHandleContext();
   const fileContextMenu = useFileContextMenu(environmentId);
   const downloadFile = useFileDownload(environmentId);
-  const suzumiya = useSuzumiyaUpload({ environmentId, cwd, projectName });
+  const uploadProjectName = hostFolder
+    ? (cwd.split(/[\\/]/).filter(Boolean).at(-1) ?? projectName)
+    : projectName;
+  const suzumiya = useSuzumiyaUpload({ environmentId, cwd, projectName: uploadProjectName });
   const {
     entries: directoryEntries,
     load,
@@ -264,9 +267,7 @@ export default function FileBrowserPanel({
         const clicked = await api.contextMenu.show(
           [
             ...(isFile ? [{ id: "open-in-new-tab", label: gt`Open in new tab` }] : []),
-            ...(item.kind !== "directory"
-              ? [{ id: "upload-suzumiya", label: gt`Upload to Suzumiya File` }]
-              : []),
+            ...(isFile ? [{ id: "upload-suzumiya", label: gt`Upload to Suzumiya File` }] : []),
             ...(canOpenPreview ? [{ id: "open-preview", label: gt`Open preview` }] : []),
             ...fileMenuItems,
             ...(downloadFile && item.kind !== "directory"
