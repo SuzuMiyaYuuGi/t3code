@@ -27,6 +27,7 @@ import {
 } from "@t3tools/contracts";
 import { useRouter } from "@tanstack/react-router";
 import { type M, useMessages, msg } from "gt-react";
+import { useRef } from "react";
 
 import { pickSnoozePreset, resolveSnoozePresets } from "../components/Sidebar.snooze";
 import {
@@ -48,7 +49,6 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
-import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
@@ -119,9 +119,10 @@ export function useThreadActionMenu(input: {
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
     reportFailure: false,
   });
-  const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
+  const forkThreadFromRun = useOrchestrationCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
+  const cloneInFlightRef = useRef(false);
   const handleNewThread = useNewThreadHandler();
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
   const confirmThreadArchive = useClientSettings((s) => s.confirmThreadArchive);
@@ -267,48 +268,64 @@ export function useThreadActionMenu(input: {
       };
       switch (action) {
         case "clone": {
-          const runId = thread.latestRun?.runId;
-          if (runId == null || thread.latestRun?.status !== "completed") return;
-          const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
-          const targetThreadId = newThreadId();
-          const targetThreadRef = {
-            environmentId: threadRef.environmentId,
-            threadId: targetThreadId,
-          } as const;
-          const result = await forkThreadFromRun({
-            environmentId: threadRef.environmentId,
-            input: {
-              sourceThreadId: threadRef.threadId,
-              targetThreadId,
-              runId,
-              title: m(msg`${{ title: thread.title }} clone`),
-            },
-          });
-          if (result._tag === "Failure") {
-            if (!isAtomCommandInterrupted(result)) {
-              failureToast(m(msg("Failed to clone thread")), squashAtomCommandFailure(result), m);
+          if (cloneInFlightRef.current) return;
+          cloneInFlightRef.current = true;
+          try {
+            // The menu can stay open while a run finishes or the thread changes. Re-read the
+            // shell so the V2 fork uses a completed run from the current snapshot.
+            const currentThread = readThreadShell(threadRef);
+            const runId = currentThread?.latestRun?.runId;
+            if (
+              !currentThread ||
+              runId == null ||
+              currentThread.latestRun?.status !== "completed" ||
+              !threadRuntimeCanArchive(currentThread.runtime)
+            )
+              return;
+            const sourcePathname = (router.state.resolvedLocation ?? router.state.location)
+              .pathname;
+            const targetThreadId = newThreadId();
+            const targetThreadRef = {
+              environmentId: threadRef.environmentId,
+              threadId: targetThreadId,
+            } as const;
+            const result = await forkThreadFromRun({
+              environmentId: threadRef.environmentId,
+              input: {
+                sourceThreadId: threadRef.threadId,
+                targetThreadId,
+                runId,
+                title: m(msg`${{ title: currentThread.title }} clone`),
+              },
+            });
+            if (result._tag === "Failure") {
+              if (!isAtomCommandInterrupted(result)) {
+                failureToast(m(msg("Failed to clone thread")), squashAtomCommandFailure(result), m);
+              }
+              return;
             }
-            return;
-          }
-          if (!(await waitForThreadShell(targetThreadRef))) {
-            failureToast(
-              m(msg("Failed to clone thread")),
-              new Error(
-                m(
-                  msg(
-                    "The clone was created, but its thread data did not reach this client. Reconnect and open it from the sidebar.",
+            if (!(await waitForThreadShell(targetThreadRef))) {
+              failureToast(
+                m(msg("Failed to clone thread")),
+                new Error(
+                  m(
+                    msg(
+                      "The clone was created, but its thread data did not reach this client. Reconnect and open it from the sidebar.",
+                    ),
                   ),
                 ),
-              ),
-              m,
-            );
-            return;
+                m,
+              );
+              return;
+            }
+            if (router.latestLocation.pathname !== sourcePathname) return;
+            await router.navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(targetThreadRef),
+            });
+          } finally {
+            cloneInFlightRef.current = false;
           }
-          if (router.latestLocation.pathname !== sourcePathname) return;
-          await router.navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(targetThreadRef),
-          });
           return;
         }
         case "group":

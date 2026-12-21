@@ -9,6 +9,7 @@ import {
   type EnvironmentId,
   isThreadMoveMessage,
   type MessageId,
+  type RunId,
   type ScheduledTaskId,
   type ServerProviderSkill,
   ThreadId,
@@ -53,10 +54,19 @@ import {
   LinkIcon,
 } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
-import { Dialog, DialogFooter, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
+import {
+  Dialog,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
 import { Textarea } from "../ui/textarea";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
-import { FreshSessionRow, useModelSwitchNote, type HandoffTimelineRun } from "./V2LifecycleRow";
+import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
+import { isForkableHandoffRun } from "@t3tools/client-runtime/handoff";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
@@ -1092,10 +1102,18 @@ function UserTimelineRow({
         )}
         {row.projectedItem?.item.type === "user_message" &&
         row.projectedItem.item.runId !== null &&
-        row.projectedItem.item.runId !== undefined ? (
+        row.projectedItem.item.runId !== undefined &&
+        row.projectedItem.visibility === "local" &&
+        row.projectedItem.sourceThreadId === ctx.threadRef?.threadId ? (
           <EditAndForkMessageButton
             runId={
-              ctx.runs.findLast((run) => run.ordinal < row.projectedItem!.item.ordinal) ?? null
+              ctx.runs.findLast(
+                (run) =>
+                  isForkableHandoffRun(run) &&
+                  run.ordinal <
+                    (ctx.runs.find((candidate) => candidate.id === row.projectedItem!.item.runId)
+                      ?.ordinal ?? 0),
+              )?.id ?? null
             }
             prompt={plainText}
             sourceThreadId={row.projectedItem.sourceThreadId}
@@ -1471,7 +1489,7 @@ function EditAndForkMessageButton({
   prompt,
   sourceThreadId,
 }: {
-  readonly runId: HandoffTimelineRun | null;
+  readonly runId: RunId | null;
   readonly prompt: string;
   readonly sourceThreadId: ThreadId | null;
 }) {
@@ -1505,12 +1523,18 @@ function EditAndForkMessageButton({
       </SharedTooltipTrigger>
       <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
         <DialogPopup className="max-w-lg">
-          <DialogTitle>{gt`Edit and fork`}</DialogTitle>
+          <DialogHeader>
+            <DialogTitle>{gt`Edit and fork`}</DialogTitle>
+            <DialogDescription>
+              <T>The original thread stays unchanged. Attachments are not copied.</T>
+            </DialogDescription>
+          </DialogHeader>
           <DialogPanel>
             <Textarea
               autoFocus
               value={edited}
               rows={6}
+              disabled={busy}
               aria-label={gt`Prompt`}
               onChange={(event) => setEdited(event.target.value)}
             />
@@ -1533,12 +1557,15 @@ function EditAndForkMessageButton({
                 setBusy(true);
                 void ctx.onEditAndFork!({
                   sourceThreadId,
-                  runId: runId.id,
+                  runId,
                   prompt: edited,
-                }).finally(() => {
-                  setBusy(false);
-                  setOpen(false);
-                });
+                })
+                  .then((succeeded) => {
+                    if (succeeded) setOpen(false);
+                  })
+                  .finally(() => {
+                    setBusy(false);
+                  });
               }}
             >
               {busy ? <T>Forking…</T> : <T>Fork and edit</T>}

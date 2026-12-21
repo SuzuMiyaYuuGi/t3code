@@ -101,7 +101,7 @@ export interface TimelineRowSharedState {
         readonly sourceThreadId: ThreadId;
         readonly runId: RunId;
         readonly prompt: string;
-      }) => Promise<void>)
+      }) => Promise<boolean>)
     | undefined;
   onToggleTurnFold: (runId: RunId) => void;
   onToggleAttemptFold: (attemptId: RunAttemptId) => void;

@@ -23518,5 +23518,16 @@
   ],
   "1d39176684bf17b3": "スキルの指示を挿入できませんでした。読み取り可能な完全なローカルスキルファイルを選択してください。",
   "215ec8bfe5df602c": "スキルの指示をまだこのメッセージに挿入しています。",
-  "3f03e263cdc77407": "下書きに表示されたら、もう一度送信してください。"
+  "3f03e263cdc77407": "下書きに表示されたら、もう一度送信してください。",
+  "9df803246152e33b": "Clone thread",
+  "948ab3b4d0e98975": [["title"], " clone"],
+  "ab027d5f50ae84c5": "Failed to clone thread",
+  "493932d5029d6cf3": "The clone was created, but its thread data did not reach this client. Reconnect and open it from the sidebar.",
+  "a7fada17ae8961d3": "Edit and fork",
+  "424ae7cde62100d6": "Edit and fork",
+  "da1371ac94742003": "The original thread stays unchanged. Attachments are not copied.",
+  "7dfeff3da973887b": "Forking…",
+  "0afe371201cd880c": "Fork and edit",
+  "282fcc30525529d6": "Failed to edit and fork this message.",
+  "44c1e2162432e654": "The fork was created, but its thread data did not reach this client."
 }

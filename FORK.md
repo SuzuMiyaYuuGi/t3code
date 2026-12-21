@@ -74,19 +74,26 @@ untrusted artifacts and are not release evidence.
 ### DL090 — Edit and fork sent prompts through orchestration V2
 
 The web timeline exposes **Edit and fork** for user messages after a prior V2 run. It opens an
-accessible multiline dialog, forks the prior source run through the existing V2 `thread.fork`
-command, waits for the new thread projection, stores the edited prompt in that thread's composer
-draft, and opens the new thread. The original thread remains unchanged and message attachments are
-not copied. The first user message has no prior run and therefore does not show this action.
+accessible multiline dialog, limits the action to local rows in the current source thread, finds the
+run immediately before the message's own run by V2 run ordinal, forks through the existing V2
+`thread.fork` command, and stores the edited prompt in the new thread's composer draft before
+waiting for its projection. The original thread remains unchanged and message attachments are not
+copied. The first user message has no prior run and therefore does not show this action. The action
+requires `AuthOrchestrationOperateScope` and disables duplicate submission while the fork is in
+flight.
 
 **Implementation evidence:** `apps/web/src/components/chat/TimelineUserMessageRow.tsx`,
 `apps/web/src/components/chat/MessagesTimeline.tsx`,
 `apps/web/src/components/chat/timelineRowContext.ts`,
-`apps/web/src/components/chat/useTimelineRewind.ts`, and `apps/web/src/components/ChatView.tsx`.
+`apps/web/src/components/chat/useTimelineRewind.ts`, and `apps/web/src/components/ChatView.tsx`,
+plus the generated web locale catalogs.
 
 **Recorded validation:** the changed web files pass the targeted type-aware check and
-`git diff --check`. The existing timeline browser suite was not used as release evidence because
-this host has no Playwright Chromium headless shell. Repository-wide checks retain the unrelated
+`git diff --check`; the thread-action unit suite passes 5 tests. The timeline browser runner
+reports an unhandled Playwright launch error because this host has no Chromium headless shell, so
+its 5 tests are not release evidence. `vp run i18n:check` remains unavailable in this checkout
+because the app-local `gt` package is missing after the existing dependency install, while the
+generated catalogs contain the 11 new message keys. Repository-wide checks retain the unrelated
 baseline failures recorded in DL088.
 
 **Last updated:** 2026-12-21
@@ -94,17 +101,21 @@ baseline failures recorded in DL088.
 ### DL089 — Clone settled threads through orchestration V2
 
 The web thread action menu exposes **Clone thread** for a thread with a completed stable run. It
-dispatches the existing V2 `thread.fork` command with that run as the source, waits for the new
-thread projection, and navigates to the clone. This keeps the fork's clone workflow on the V2
-orchestration path and avoids restoring the retired V1 fork service.
+re-reads the current thread shell when the action is invoked, rejects a stale or running snapshot,
+guards duplicate submissions, dispatches the existing V2 `thread.fork` command with that run as
+the source, waits for the new thread projection, and navigates to the clone. This keeps the fork's
+clone workflow on the V2 orchestration path and avoids restoring the retired V1 fork service.
 
 **Implementation evidence:** `apps/web/src/components/threadActionMenu.logic.ts`,
 `apps/web/src/hooks/useThreadActionMenu.ts`, and
 `apps/web/src/components/threadActionMenu.logic.test.ts`.
 
-**Recorded validation:** focused type-aware check passes for the changed web files and the thread
-action menu suite passes 5 tests. The repository-wide changed check still reports unrelated
-baseline errors in mobile, mobile-nitro, and server packages.
+**Recorded validation:** focused type-aware check passes for the changed web files, the thread
+action menu suite passes 5 tests, and the web production build passes from the current tree. The
+repository-wide changed check still reports unrelated baseline errors in mobile, mobile-nitro, and
+server packages. Browser verification remains unavailable because the host lacks the Playwright
+Chromium headless shell, and desktop artifact creation remains blocked by missing native build
+prerequisites.
 
 **Last updated:** 2026-12-21
 

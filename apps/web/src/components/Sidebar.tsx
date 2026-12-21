@@ -131,7 +131,7 @@ import {
   threadTraversalDirectionFromCommand,
 } from "../keybindings";
 import { isModelPickerOpen } from "../modelPickerVisibility";
-import { isMacPlatform } from "~/lib/utils";
+import { isMacPlatform, newThreadId } from "~/lib/utils";
 import { readLocalApi } from "../localApi";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { useSidebarPendingFileDropStore } from "../sidebarPendingFileDropStore";
@@ -186,6 +186,7 @@ import {
 } from "../state/environments";
 import {
   readThreadShell,
+  waitForThreadShell,
   useAllEnvironmentProjectSnapshotsReady,
   useDelegatedUnderParent,
   useProjects,
@@ -197,6 +198,7 @@ import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
+import { isForkableHandoffRun } from "@t3tools/client-runtime/handoff";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -1194,6 +1196,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     reportFailure: false,
   });
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const forkThreadFromRun = useOrchestrationCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
   const setThreadGroup = useOrchestrationCommand(threadEnvironment.setGroup, {
@@ -3753,6 +3758,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   ...(readEnvironmentThreadGroupsEnabled(thread.environmentId)
                     ? { grouped: !!thread.group }
                     : {}),
+                  canClone:
+                    thread.latestRun?.runId != null &&
+                    thread.latestRun.status === "completed" &&
+                    threadRuntimeCanArchive(thread.runtime),
                   branch: thread.branch ?? null,
                   isPinned,
                   isSettled,
@@ -3879,6 +3888,46 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           case "group":
             openThreadGroupDialog({ kind: "add", threads: [thread] });
             return;
+          case "clone": {
+            const current = readThreadShell(threadRef);
+            const run = current?.latestRun;
+            if (
+              !current ||
+              run?.runId == null ||
+              !isForkableHandoffRun({ status: run.status }) ||
+              !threadRuntimeCanArchive(current.runtime)
+            )
+              return;
+            const targetThreadRef = {
+              environmentId: threadRef.environmentId,
+              threadId: newThreadId(),
+            } as const;
+            const result = await forkThreadFromRun({
+              environmentId: threadRef.environmentId,
+              input: {
+                sourceThreadId: threadRef.threadId,
+                targetThreadId: targetThreadRef.threadId,
+                runId: run.runId,
+                title: gt`${{ title: current.title }} clone`,
+              },
+            });
+            if (result._tag === "Failure") {
+              if (!isAtomCommandInterrupted(result)) {
+                const error = squashAtomCommandFailure(result);
+                toastManager.add(
+                  stackedThreadToast({
+                    type: "error",
+                    title: gt`Failed to clone thread`,
+                    description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+                  }),
+                );
+              }
+              return;
+            }
+            if (!(await waitForThreadShell(targetThreadRef))) return;
+            void navigateToThread(targetThreadRef, { replace: true });
+            return;
+          }
           case "ungroup":
             void setThreadGroups(ungrouped([thread]));
             return;

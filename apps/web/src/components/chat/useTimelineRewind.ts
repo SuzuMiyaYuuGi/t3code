@@ -36,7 +36,6 @@ import { waitForThreadShell } from "../../state/entities";
 import { openRevertConfirm } from "./ChatOverlayHosts";
 import { assetEnvironment } from "../../state/assets";
 import { readEnvironmentScope } from "../../state/session";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
 import { rewindToMessage } from "./chatViewSend";
@@ -98,7 +97,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
   const revertThreadCheckpoint = useOrchestrationCommand(threadEnvironment.revertCheckpoint, {
     reportFailure: false,
   });
-  const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
+  const forkThreadFromRun = useOrchestrationCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
 
@@ -309,7 +308,12 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
   }) => {
-    if (!activeThread || activeEnvironmentUnavailable) return;
+    if (
+      !activeThread ||
+      activeEnvironmentUnavailable ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
+    )
+      return;
     const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
     const targetThreadId = newThreadId();
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
@@ -356,14 +360,14 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
     readonly prompt: string;
-  }) => {
+  }): Promise<boolean> => {
     if (
       !activeThread ||
       activeEnvironmentUnavailable ||
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
       input.prompt.trim().length === 0
     )
-      return;
+      return false;
     const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
     const targetThreadId = newThreadId();
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
@@ -384,22 +388,23 @@ export function useTimelineRewind(input: TimelineRewindInput) {
           thrownErrorMessage(error, m) ?? m(msg("Failed to edit and fork this message.")),
         );
       }
-      return;
+      return false;
     }
+    useComposerDraftStore.getState().setPrompt(targetThreadRef, input.prompt);
     const targetThreadReady = await waitForThreadShell(targetThreadRef);
     if (!targetThreadReady) {
       setThreadError(
         activeThread.id,
         m(msg("The fork was created, but its thread data did not reach this client.")),
       );
-      return;
+      return false;
     }
-    useComposerDraftStore.getState().setPrompt(targetThreadRef, input.prompt);
-    if (router.latestLocation.pathname !== sourcePathname) return;
+    if (router.latestLocation.pathname !== sourcePathname) return false;
     await navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(targetThreadRef),
     });
+    return true;
   };
   const onEditAndForkStable = useStableCallback(onEditAndFork);
   const onRevertTimelineTurn = (targetTurnCount: number, messageId: MessageId) => {

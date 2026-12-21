@@ -20,7 +20,24 @@ import { REASONING_EFFORT_OPTION_IDS } from "./state/threadExecution.ts";
 export type HandoffTimelineRun = Pick<
   OrchestrationV2Run,
   "id" | "ordinal" | "providerInstanceId" | "modelSelection"
->;
+> & {
+  /** Included by the web timeline when fork actions need to reject rolled-back runs. */
+  readonly status?: OrchestrationV2Run["status"];
+};
+
+const FORKABLE_RUN_STATUSES = new Set<OrchestrationV2Run["status"]>([
+  "completed",
+  "waiting",
+  "failed",
+  "interrupted",
+  "cancelled",
+]);
+
+export function isForkableHandoffRun(
+  run: Pick<OrchestrationV2Run, "status"> | { readonly status?: OrchestrationV2Run["status"] },
+): boolean {
+  return run.status !== undefined && FORKABLE_RUN_STATUSES.has(run.status);
+}
 
 export type HandoffEndpoints = ReturnType<typeof resolveHandoffEndpoints>;
 

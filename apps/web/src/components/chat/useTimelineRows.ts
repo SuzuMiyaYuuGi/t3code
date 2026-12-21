@@ -26,6 +26,7 @@ function createHandoffRunsProjector() {
       value = runs.map((run) => ({
         id: run.id,
         ordinal: run.ordinal,
+        status: run.status,
         providerInstanceId: run.providerInstanceId,
         modelSelection: run.modelSelection,
       }));
