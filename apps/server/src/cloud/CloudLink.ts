@@ -982,7 +982,7 @@ const make = Effect.fn("CloudLink.make")(function* (options?: {
       ) {
         return null;
       }
-      yield* setCliDesiredCloudLink(true, mode).pipe(withSecrets);
+      // Rewriting CLI intent here changes its watched revision and triggers another relink.
       yield* installLink(relayUrl, link, { confirmedOrigin: parsedOrigin.origin });
       return mode;
     },

@@ -309,6 +309,9 @@ describe("releaseManagedTunnelOnShutdown", () => {
     },
   );
 
+  const cloudMintPublicKey =
+    "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ2u2LjMoAyG2QTHXmITJ9w6RzZtVUAv394XCcPV0zE=\n-----END PUBLIC KEY-----";
+
   const managedLinkSecrets = [
     [CLOUD_ENDPOINT_RUNTIME_CONFIG, "runtime-config"],
     [CLOUD_ENDPOINT_CONFIRMED_ORIGIN, "confirmed-origin"],
@@ -375,24 +378,51 @@ describe("releaseManagedTunnelOnShutdown", () => {
     }).pipe(provideReleaseHarness({ store, applyConfigCalls, requests }));
   });
 
-  it.effect("does not restore CLI intent removed while the relay provisions a link", () => {
-    const { store, values } = makeMemorySecretStore([[CLOUD_CLI_DESIRED_LINK_SECRET, "managed"]]);
+  it.effect.each([
+    {
+      name: "does not restore CLI intent removed while the relay provisions a link",
+      remove: true,
+      mode: "managed",
+    },
+    {
+      name: "does not rewrite observed CLI intent when reconciling a managed link",
+      remove: false,
+      mode: "managed",
+    },
+    {
+      name: "does not rewrite observed CLI intent when reconciling a publish-only link",
+      remove: false,
+      mode: "publish_only",
+    },
+  ] as const)("$name", ({ remove, mode }) => {
+    const { store, values } = makeMemorySecretStore([[CLOUD_CLI_DESIRED_LINK_SECRET, mode]]);
+    const written: string[] = [];
     const applyConfigCalls: Array<unknown> = [];
     const requests: Array<HttpClientRequest.HttpClientRequest> = [];
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
-      expect(yield* link.reconcileDesiredLinkIfStillDesired("http://127.0.0.1:3773")).toBeNull();
-      expect(values.has(CLOUD_CLI_DESIRED_LINK_SECRET)).toBe(false);
-      expect(values.has(CLOUD_LINKED_USER_ID)).toBe(false);
-      expect(applyConfigCalls).toEqual([]);
+      expect(yield* link.reconcileDesiredLinkIfStillDesired("http://127.0.0.1:3773")).toBe(
+        remove ? null : mode,
+      );
+      expect(written).not.toContain(CLOUD_CLI_DESIRED_LINK_SECRET);
+      expect(values.has(CLOUD_CLI_DESIRED_LINK_SECRET)).toBe(!remove);
+      expect(values.has(CLOUD_LINKED_USER_ID)).toBe(!remove);
+      if (remove) expect(applyConfigCalls).toEqual([]);
     }).pipe(
       provideReleaseHarness({
-        store,
+        store: {
+          ...store,
+          set: (name, value) =>
+            Effect.gen(function* () {
+              written.push(name);
+              yield* store.set(name, value);
+            }),
+        },
         applyConfigCalls,
         requests,
         onRequest: (request) =>
           Effect.sync(() => {
-            if (request.url.endsWith("/environment-links"))
+            if (remove && request.url.endsWith("/environment-links"))
               values.delete(CLOUD_CLI_DESIRED_LINK_SECRET);
           }),
         respond: () =>
@@ -410,7 +440,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
                 endpointRuntime: null,
                 relayIssuer: "https://relay.example.test",
                 environmentCredential: "credential",
-                cloudMintPublicKey: "key",
+                cloudMintPublicKey,
               }),
       }),
       Effect.provide(
@@ -659,8 +689,6 @@ describe("releaseManagedTunnelOnShutdown", () => {
       ...(revoked ? [[CLOUD_LINK_REVOKED, "true"] as const] : []),
       [CLOUD_CLI_DESIRED_LINK_SECRET, startup ? "publish_only" : "managed"],
     ]);
-    const cloudMintPublicKey =
-      "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAqZ2u2LjMoAyG2QTHXmITJ9w6RzZtVUAv394XCcPV0zE=\n-----END PUBLIC KEY-----";
 
     return Effect.gen(function* () {
       const link = yield* CloudLink.CloudLink;
