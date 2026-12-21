@@ -1090,6 +1090,7 @@ function UserTimelineRow({
           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
         )}
         {row.projectedItem?.item.type === "user_message" &&
+        row.projectedItem.item.runId !== null &&
         row.projectedItem.item.runId !== undefined ? (
           <EditAndForkMessageButton
             runId={row.projectedItem.item.runId}
