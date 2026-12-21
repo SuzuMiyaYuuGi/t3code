@@ -11,7 +11,6 @@ import {
   type MessageId,
   type ScheduledTaskId,
   type ServerProviderSkill,
-  type RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -54,8 +53,10 @@ import {
   LinkIcon,
 } from "lucide-react";
 import { Button, InlineButton } from "../ui/button";
+import { Dialog, DialogFooter, DialogPanel, DialogPopup, DialogTitle } from "../ui/dialog";
+import { Textarea } from "../ui/textarea";
 import { TimelineSystemDivider } from "./TimelineSystemDivider";
-import { FreshSessionRow, useModelSwitchNote } from "./V2LifecycleRow";
+import { FreshSessionRow, useModelSwitchNote, type HandoffTimelineRun } from "./V2LifecycleRow";
 import { useAssetUrlRefresh, useAssetUrls, useAssetUrlState } from "../../assets/assetUrls";
 import { AttachmentImage } from "../media/AttachmentImage";
 import { MediaVideoPlayer } from "../media/MediaVideoPlayer";
@@ -1093,9 +1094,11 @@ function UserTimelineRow({
         row.projectedItem.item.runId !== null &&
         row.projectedItem.item.runId !== undefined ? (
           <EditAndForkMessageButton
-            runId={row.projectedItem.item.runId}
+            runId={
+              ctx.runs.findLast((run) => run.ordinal < row.projectedItem!.item.ordinal) ?? null
+            }
             prompt={plainText}
-            sourceThreadId={ctx.threadRef?.threadId ?? null}
+            sourceThreadId={row.projectedItem.sourceThreadId}
           />
         ) : null}
         {copyText && (
@@ -1468,39 +1471,82 @@ function EditAndForkMessageButton({
   prompt,
   sourceThreadId,
 }: {
-  readonly runId: RunId;
+  readonly runId: HandoffTimelineRun | null;
   readonly prompt: string;
   readonly sourceThreadId: ThreadId | null;
 }) {
   const ctx = use(TimelineRowCtx);
   const activity = use(TimelineRowActivityCtx);
   const gt = useGT();
-  if (!ctx.onEditAndFork || sourceThreadId === null || prompt.trim().length === 0) return null;
+  const [open, setOpen] = useState(false);
+  const [edited, setEdited] = useState(prompt);
+  const [busy, setBusy] = useState(false);
+  if (!ctx.onEditAndFork || sourceThreadId === null || runId === null || prompt.trim().length === 0)
+    return null;
   return (
-    <SharedTooltipTrigger
-      render={
-        <Button
-          type="button"
-          size="xs"
-          variant="ghost"
-          disabled={activity.isRevertingCheckpoint || activity.isWorking}
-          onClick={() => {
-            const edited = window.prompt(gt`Edit and fork`, prompt);
-            if (edited !== null && edited.trim().length > 0) {
-              void ctx.onEditAndFork!({
-                sourceThreadId,
-                runId,
-                prompt: edited,
-              });
-            }
-          }}
-          aria-label={gt`Edit and fork`}
-        />
-      }
-      label={<T>Edit and fork</T>}
-    >
-      <GitForkIcon className="size-3" />
-    </SharedTooltipTrigger>
+    <>
+      <SharedTooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="xs"
+            variant="ghost"
+            disabled={activity.isRevertingCheckpoint || activity.isWorking || busy}
+            onClick={() => {
+              setEdited(prompt);
+              setOpen(true);
+            }}
+            aria-label={gt`Edit and fork`}
+          />
+        }
+        label={<T>Edit and fork</T>}
+      >
+        <GitForkIcon className="size-3" />
+      </SharedTooltipTrigger>
+      <Dialog open={open} onOpenChange={(next) => !busy && setOpen(next)}>
+        <DialogPopup className="max-w-lg">
+          <DialogTitle>{gt`Edit and fork`}</DialogTitle>
+          <DialogPanel>
+            <Textarea
+              autoFocus
+              value={edited}
+              rows={6}
+              aria-label={gt`Prompt`}
+              onChange={(event) => setEdited(event.target.value)}
+            />
+          </DialogPanel>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={busy}
+              onClick={() => setOpen(false)}
+            >
+              <T>Cancel</T>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || edited.trim().length === 0}
+              onClick={() => {
+                setBusy(true);
+                void ctx.onEditAndFork!({
+                  sourceThreadId,
+                  runId: runId.id,
+                  prompt: edited,
+                }).finally(() => {
+                  setBusy(false);
+                  setOpen(false);
+                });
+              }}
+            >
+              {busy ? <T>Forking…</T> : <T>Fork and edit</T>}
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+    </>
   );
 }
 

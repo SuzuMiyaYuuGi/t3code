@@ -357,7 +357,13 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     readonly runId: RunId;
     readonly prompt: string;
   }) => {
-    if (!activeThread || activeEnvironmentUnavailable || input.prompt.trim().length === 0) return;
+    if (
+      !activeThread ||
+      activeEnvironmentUnavailable ||
+      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
+      input.prompt.trim().length === 0
+    )
+      return;
     const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
     const targetThreadId = newThreadId();
     const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);

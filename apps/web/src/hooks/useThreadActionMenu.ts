@@ -166,7 +166,10 @@ export function useThreadActionMenu(input: {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
-        canClone: thread.latestRun?.runId != null && threadRuntimeCanArchive(thread.runtime),
+        canClone:
+          thread.latestRun?.runId != null &&
+          thread.latestRun.status === "completed" &&
+          threadRuntimeCanArchive(thread.runtime),
         // With Labs off, an open window still offers its way back.
         canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
         isPoppedOut: wasPoppedOut,
@@ -265,7 +268,8 @@ export function useThreadActionMenu(input: {
       switch (action) {
         case "clone": {
           const runId = thread.latestRun?.runId;
-          if (runId == null) return;
+          if (runId == null || thread.latestRun?.status !== "completed") return;
+          const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
           const targetThreadId = newThreadId();
           const targetThreadRef = {
             environmentId: threadRef.environmentId,
@@ -286,12 +290,25 @@ export function useThreadActionMenu(input: {
             }
             return;
           }
-          if (await waitForThreadShell(targetThreadRef)) {
-            await router.navigate({
-              to: "/$environmentId/$threadId",
-              params: buildThreadRouteParams(targetThreadRef),
-            });
+          if (!(await waitForThreadShell(targetThreadRef))) {
+            failureToast(
+              m(msg("Failed to clone thread")),
+              new Error(
+                m(
+                  msg(
+                    "The clone was created, but its thread data did not reach this client. Reconnect and open it from the sidebar.",
+                  ),
+                ),
+              ),
+              m,
+            );
+            return;
           }
+          if (router.latestLocation.pathname !== sourcePathname) return;
+          await router.navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(targetThreadRef),
+          });
           return;
         }
         case "group":

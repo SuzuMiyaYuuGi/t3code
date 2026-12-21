@@ -73,13 +73,15 @@ untrusted artifacts and are not release evidence.
 
 ### DL090 — Edit and fork sent prompts through orchestration V2
 
-The web timeline exposes **Edit and fork** for user messages that belong to a V2 run. It asks for
-an edited prompt, forks the source run through the existing V2 `thread.fork` command, waits for the
-new thread projection, stores the edited prompt in that thread's composer draft, and opens the new
-thread. The original thread remains unchanged and message attachments are not copied.
+The web timeline exposes **Edit and fork** for user messages after a prior V2 run. It opens an
+accessible multiline dialog, forks the prior source run through the existing V2 `thread.fork`
+command, waits for the new thread projection, stores the edited prompt in that thread's composer
+draft, and opens the new thread. The original thread remains unchanged and message attachments are
+not copied. The first user message has no prior run and therefore does not show this action.
 
 **Implementation evidence:** `apps/web/src/components/chat/TimelineUserMessageRow.tsx`,
 `apps/web/src/components/chat/MessagesTimeline.tsx`,
+`apps/web/src/components/chat/timelineRowContext.ts`,
 `apps/web/src/components/chat/useTimelineRewind.ts`, and `apps/web/src/components/ChatView.tsx`.
 
 **Recorded validation:** the changed web files pass the targeted type-aware check and

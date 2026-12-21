@@ -4616,7 +4616,7 @@ export default function ChatView(props: ChatViewProps) {
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   // A fork would promote the side chat.
                   {...(embedded ? {} : { onForkFromRun: onForkFromRunStable })}
-                  {...(embedded ? {} : { onEditAndFork: onEditAndForkStable })}
+                  {...(!embedded && canOperateThread ? { onEditAndFork: onEditAndForkStable } : {})}
                   onOpenThread={onOpenRelatedThreadStable}
                   subagentRequests={subagentRequests}
                   parentThreadLink={parentThreadLink}
