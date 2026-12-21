@@ -1215,7 +1215,6 @@ export function resolveScopedNewThreadProjectRef<
   return (
     (input.viewed && memberAt(input.viewed.environmentId, input.viewed.projectId)) ??
     memberAt(group.environmentId, group.id) ??
-    group.memberProjectRefs[0] ??
     null
   );
 }
@@ -1844,10 +1843,3 @@ export function threadGroupDestinations(input: {
       machines.size > 1 ? input.environmentLabel(destination.projectRef.environmentId) : null,
   }));
 }
-
-export {
-  pickScopedAddProjectEnvironmentId,
-  pickScopedDefaultProject,
-  resolveSidebarEnvironmentScope,
-  resolveSidebarScopedProjectKeys,
-} from "../sidebarEnvironmentScope";

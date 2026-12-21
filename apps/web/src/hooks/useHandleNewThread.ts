@@ -1,12 +1,10 @@
 import {
-  parseScopedProjectKey,
   scopedProjectKey,
   scopeProjectRef,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
 import {
   DEFAULT_SERVER_SETTINGS,
-  EnvironmentId,
   type ScopedProjectRef,
   type T3ProjectFile,
   type ThreadGroup,
@@ -24,7 +22,6 @@ import {
 import { hasPendingKeys } from "../components/chat/pendingKeys";
 import { newDraftId, newThreadId } from "../lib/utils";
 import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
-import { pickScopedDefaultProject } from "../sidebarEnvironmentScope";
 import {
   deriveLogicalProjectKeyFromSettings,
   getProjectOrderKey,
@@ -64,8 +61,6 @@ import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
-import { useEnvironments } from "../state/environments";
-import { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
 
 export const LAST_USED_PROJECT_STORAGE_KEY = "t3code:last-used-project:v1";
 export const lastUsedProjectKeySchema = Schema.NullOr(Schema.String);
@@ -458,21 +453,16 @@ export function resolveDefaultProjectRef(
   lastUsedProjectKey: string | null,
   fallbackReady = true,
   groupingSettings?: ProjectGroupingSettings,
-  environmentScopeId: string | null = null,
 ): ScopedProjectRef | null {
   const lastUsed = projects.find(
     (project) =>
       project.archivedAt == null &&
-      (environmentScopeId === null || project.environmentId === environmentScopeId) &&
       scopedProjectKey(scopeProjectRef(project.environmentId, project.id)) === lastUsedProjectKey,
   );
   if (lastUsed) return scopeProjectRef(lastUsed.environmentId, lastUsed.id);
-  const lastUsedProjectIsInSelectedEnvironment =
-    environmentScopeId === null ||
-    parseScopedProjectKey(lastUsedProjectKey ?? "")?.environmentId === environmentScopeId;
-  if (!fallbackReady && lastUsedProjectIsInSelectedEnvironment) return null;
+  if (!fallbackReady) return null;
   const liveProjects = projects.filter((project) => project.archivedAt == null);
-  const orderedLiveProjects = orderItemsByPreferredIds({
+  const [firstProject] = orderItemsByPreferredIds({
     items: liveProjects,
     preferredIds: projectOrder,
     getId: getProjectOrderKey,
@@ -481,23 +471,15 @@ export function resolveDefaultProjectRef(
       legacyProjectCwdPreferenceKey(project.workspaceRoot),
     ],
   });
-  const firstProject = pickScopedDefaultProject(orderedLiveProjects, environmentScopeId);
   if (!firstProject) return null;
-  const scopedLiveProjects =
-    environmentScopeId === null
-      ? liveProjects
-      : liveProjects.filter((project) => project.environmentId === environmentScopeId);
   const defaultProject = groupingSettings
-    ? resolveGroupDefaultProject(firstProject, scopedLiveProjects, groupingSettings)
+    ? resolveGroupDefaultProject(firstProject, liveProjects, groupingSettings)
     : firstProject;
   return scopeProjectRef(defaultProject.environmentId, defaultProject.id);
 }
 
 export function useHandleNewThread() {
   const projectOrder = useUiStateStore((store) => store.projectOrder);
-  const sidebarEnvironmentScopeSetting = useUiStateStore(
-    (store) => store.sidebarEnvironmentScopeId,
-  );
   const [lastUsedProjectKey] = useLocalStorage(
     LAST_USED_PROJECT_STORAGE_KEY,
     null,
@@ -519,28 +501,19 @@ export function useHandleNewThread() {
       : null,
   );
   const projects = useProjects();
-  const { environments } = useEnvironments();
   const handleNewThread = useNewThreadHandler();
   const groupingSettings = useClientSettings(selectProjectGroupingSettings);
-  const sidebarEnvironmentScopeId = resolveSidebarEnvironmentScope(
-    sidebarEnvironmentScopeSetting,
-    environments.map((environment) => environment.environmentId),
-  );
   const defaultProjectRef = resolveDefaultProjectRef(
     projects,
     projectOrder,
     lastUsedProjectKey,
     defaultProjectFallbackReady,
     groupingSettings,
-    sidebarEnvironmentScopeId,
   );
 
   return {
     activeDraftThread,
     activeThread,
-    ...(sidebarEnvironmentScopeId === null
-      ? {}
-      : { environmentScopeId: EnvironmentId.make(sidebarEnvironmentScopeId) }),
     defaultProjectRef,
     defaultProjectFallbackReady,
     handleNewThread,

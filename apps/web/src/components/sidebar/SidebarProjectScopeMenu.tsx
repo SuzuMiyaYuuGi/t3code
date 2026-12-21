@@ -148,7 +148,6 @@ export function SidebarProjectScopeMenu({
   const projectGroupByScopeKey: ReadonlyMap<string, SidebarProjectSnapshot> = hasPopupContent
     ? new Map(scopeGroups.map((project) => [project.projectKey, project] as const))
     : EMPTY_PROJECT_GROUP_MAP;
-  const groupForPin = (project: SidebarProjectSnapshot) => project;
 
   // Pinning from a row keeps rows in place while the menu is open.
   const orderedKeys = useOrderWhileOpen(baseKeys, identityKey, hasPopupContent);
@@ -341,12 +340,12 @@ export function SidebarProjectScopeMenu({
             // The thread pin shortcut pins the highlighted project here.
             if (
               project &&
-              canPinProjectGroup(groupForPin(project)) &&
+              canPinProjectGroup(project) &&
               isProjectPinShortcut(event, keybindings)
             ) {
               event.preventDefault();
               event.stopPropagation();
-              toggleProjectGroupPin(groupForPin(project));
+              toggleProjectGroupPin(project);
               return;
             }
             if (event.ctrlKey || event.altKey || event.metaKey) return;
@@ -445,12 +444,12 @@ export function SidebarProjectScopeMenu({
                 {project ? (
                   <ProjectRowActions
                     pin={
-                      canPinProjectGroup(groupForPin(project)) ? (
+                      canPinProjectGroup(project) ? (
                         <ProjectPinButton
                           name={project.displayName}
-                          pinned={groupForPin(project).pinned}
+                          pinned={project.pinned}
                           shortcutLabel={pinShortcutLabel}
-                          onToggle={() => toggleProjectGroupPin(groupForPin(project))}
+                          onToggle={() => toggleProjectGroupPin(project)}
                         />
                       ) : null
                     }
