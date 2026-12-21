@@ -1348,6 +1348,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // A release over a split pane or outside the sidebar places or detaches the
   // thread there; dnd-kit's drag end must then leave the sidebar order alone.
   const pointerDropHandledRef = useRef(false);
+  const cloneInFlightRef = useRef(false);
   const folderMoveRowRef = useRef<HTMLElement | null>(null);
   const dragScrollRef = useRef<{
     readonly viewport: Element;
@@ -3889,44 +3890,62 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             openThreadGroupDialog({ kind: "add", threads: [thread] });
             return;
           case "clone": {
-            const current = readThreadShell(threadRef);
-            const run = current?.latestRun;
-            if (
-              !current ||
-              run?.runId == null ||
-              !isForkableHandoffRun({ status: run.status }) ||
-              !threadRuntimeCanArchive(current.runtime)
-            )
-              return;
-            const targetThreadRef = {
-              environmentId: threadRef.environmentId,
-              threadId: newThreadId(),
-            } as const;
-            const result = await forkThreadFromRun({
-              environmentId: threadRef.environmentId,
-              input: {
-                sourceThreadId: threadRef.threadId,
-                targetThreadId: targetThreadRef.threadId,
-                runId: run.runId,
-                title: gt`${{ title: current.title }} clone`,
-              },
-            });
-            if (result._tag === "Failure") {
-              if (!isAtomCommandInterrupted(result)) {
-                const error = squashAtomCommandFailure(result);
+            if (cloneInFlightRef.current) return;
+            cloneInFlightRef.current = true;
+            const sourcePathname = (router.state.resolvedLocation ?? router.state.location)
+              .pathname;
+            try {
+              const current = readThreadShell(threadRef);
+              const run = current?.latestRun;
+              if (
+                !current ||
+                run?.runId == null ||
+                !isForkableHandoffRun({ status: run.status }) ||
+                !threadRuntimeCanArchive(current.runtime)
+              )
+                return;
+              const targetThreadRef = {
+                environmentId: threadRef.environmentId,
+                threadId: newThreadId(),
+              } as const;
+              const result = await forkThreadFromRun({
+                environmentId: threadRef.environmentId,
+                input: {
+                  sourceThreadId: threadRef.threadId,
+                  targetThreadId: targetThreadRef.threadId,
+                  runId: run.runId,
+                  title: gt`${{ title: current.title }} clone`,
+                },
+              });
+              if (result._tag === "Failure") {
+                if (!isAtomCommandInterrupted(result)) {
+                  const error = squashAtomCommandFailure(result);
+                  toastManager.add(
+                    stackedThreadToast({
+                      type: "error",
+                      title: gt`Failed to clone thread`,
+                      description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+                    }),
+                  );
+                }
+                return;
+              }
+              if (!(await waitForThreadShell(targetThreadRef))) {
                 toastManager.add(
                   stackedThreadToast({
                     type: "error",
                     title: gt`Failed to clone thread`,
-                    description: thrownErrorMessage(error, messages) ?? gt`An error occurred.`,
+                    description: gt`The clone was created, but its thread data did not reach this client. Reconnect and open it from the sidebar.`,
                   }),
                 );
+                return;
               }
+              if (router.latestLocation.pathname !== sourcePathname) return;
+              void navigateToThread(targetThreadRef, { replace: true });
               return;
+            } finally {
+              cloneInFlightRef.current = false;
             }
-            if (!(await waitForThreadShell(targetThreadRef))) return;
-            void navigateToThread(targetThreadRef, { replace: true });
-            return;
           }
           case "ungroup":
             void setThreadGroups(ungrouped([thread]));

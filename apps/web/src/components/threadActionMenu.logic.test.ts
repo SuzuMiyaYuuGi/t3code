@@ -100,6 +100,25 @@ describe("buildThreadActionMenuItems", () => {
 });
 
 describe("buildSidebarThreadMenuItems", () => {
+  it("offers clone only when the caller has a stable run", () => {
+    expect(
+      buildSidebarThreadMenuItems({
+        ...baseState,
+        canClone: true,
+        confirmsDelete: true,
+        supports: { settlement: true, snooze: true, pinning: true, titleRegeneration: true },
+      }).some((item) => item.id === "clone"),
+    ).toBe(true);
+    expect(
+      buildSidebarThreadMenuItems({
+        ...baseState,
+        canClone: false,
+        confirmsDelete: true,
+        supports: { settlement: true, snooze: true, pinning: true, titleRegeneration: true },
+      }).some((item) => item.id === "clone"),
+    ).toBe(false);
+  });
+
   it("keeps guest sharing, copying and triage open to read-only clients", () => {
     const items = buildSidebarThreadMenuItems({
       ...baseState,

@@ -440,6 +440,7 @@ export function buildSidebarThreadMenuItems(
       : []),
   ];
   const organize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+    ...(state.canClone ? [{ id: "clone" as const, label: resolve(msg("Clone thread")) }] : []),
     ...(state.grouped !== undefined
       ? [
           {
