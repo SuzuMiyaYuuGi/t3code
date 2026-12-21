@@ -273,7 +273,7 @@ export function useThreadActionMenu(input: {
           cloneInFlightRef.current = true;
           try {
             // The menu can stay open while a run finishes or the thread changes. Re-read the
-            // shell so the V2 fork uses a completed run from the current snapshot.
+            // shell so the V2 fork uses a forkable run from the current snapshot.
             const currentThread = readThreadShell(threadRef);
             const runId = currentThread?.latestRun?.runId;
             if (

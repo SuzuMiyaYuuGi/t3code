@@ -231,11 +231,13 @@ describe("thread menu permissions", () => {
     expect(state.forkInputs).toHaveLength(1);
     expect(state.forkInputs[0]).toMatchObject({
       environmentId: "secondary",
-      input: { sourceThreadId: "thread", runId: "run" },
+      input: { sourceThreadId: "thread", runId: "run", title: "Thread clone" },
     });
-    expect(
-      (state.forkInputs[0] as { input: { targetThreadId?: string } }).input.targetThreadId,
-    ).toEqual(expect.any(String));
+    const targetThreadId = (state.forkInputs[0] as { input: { targetThreadId?: string } }).input
+      .targetThreadId;
+    expect(targetThreadId).toEqual(expect.any(String));
+    expect(targetThreadId?.trim()).not.toBe("");
+    expect(targetThreadId).not.toBe("thread");
   });
 
   it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
