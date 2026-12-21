@@ -537,6 +537,7 @@ it("refreshes notifications when the selected environment's project filter chang
     shell({ latestTurn: { turnId, state: "completed", completedAt } });
 
   state.shells.set("one", completed("hidden", "2026-09-13T07:00:01.000Z"));
+  state.shells.set("two", completed("other-environment", "2026-09-13T07:00:02.000Z"));
   expect(TestNotification.sent).toHaveLength(0);
 
   useUiStateStore.setState({ sidebarProjectScopeKeysByEnvironment: { one: [] } });
