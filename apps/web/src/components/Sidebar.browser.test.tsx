@@ -171,7 +171,11 @@ it("hides and restores an environment's threads and drafts from the project pick
   const drafts = useComposerDraftStore.getState();
   stack.defer(() => useUiStateStore.setState(ui, true));
   stack.defer(() => useComposerDraftStore.setState(drafts, true));
-  useUiStateStore.setState({ sidebarProjectScopeKeys: [], sidebarExcludedEnvironmentIds: [] });
+  useUiStateStore.setState({
+    sidebarProjectScopeKeys: [],
+    sidebarProjectScopeKeysByEnvironment: {},
+    sidebarEnvironmentScopeId: null,
+  });
   const local = project("web");
   const remote = { ...project("api"), environmentId: EnvironmentId.make("remote") };
   vi.mocked(useEnvironmentIdentities).mockReturnValue([

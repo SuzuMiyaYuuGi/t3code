@@ -71,6 +71,20 @@ untrusted artifacts and are not release evidence.
 
 **Last updated:** 2026-12-21
 
+### DL091 — Pending secret chips protect new-thread drafts
+
+The new-thread flow treats pending secret-key chips as user content while it seeds prompts,
+reuses stored drafts, or selects the current route draft. A prompt supplied by a command or link
+therefore cannot overwrite secret chips that are still waiting to be submitted.
+
+**Implementation evidence:** `apps/web/src/hooks/useHandleNewThread.ts`,
+`apps/web/src/components/chat/pendingKeys.ts`, and `apps/web/src/hooks/useHandleNewThread.test.ts`.
+
+**Recorded validation:** the focused new-thread, sidebar logic, and UI-state suites pass 71 tests,
+and the changed web files pass the targeted type-aware check.
+
+**Last updated:** 2026-12-21
+
 ### DL090 — Edit and fork sent prompts through orchestration V2
 
 The web timeline exposes **Edit and fork** for user messages after a prior V2 run. It opens an

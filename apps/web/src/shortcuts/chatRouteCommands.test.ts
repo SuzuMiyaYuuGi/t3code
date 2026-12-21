@@ -14,6 +14,8 @@ import { Atom } from "effect/reactivity";
 import type { Project } from "../types";
 import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
 import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
+import { appAtomRegistry } from "../rpc/atomRegistry";
+import { environmentPresentations } from "../state/presentation";
 import { installChatRouteCommands } from "./chatRouteCommands";
 import * as dispatcher from "./dispatcher";
 
@@ -92,6 +94,16 @@ describe("new thread commands", () => {
     const router = { state: { matches: [] } } as unknown as AnyRouter;
     using stack = new DisposableStack();
     stack.defer(installChatRouteCommands(router));
+    const get = appAtomRegistry.get.bind(appAtomRegistry);
+    using _presentations = vi.spyOn(appAtomRegistry, "get").mockImplementation(((
+      atom: Parameters<typeof get>[0],
+    ) =>
+      atom === environmentPresentations.presentationsAtom
+        ? new Map([
+            [EnvironmentId.make("local"), {}],
+            [EnvironmentId.make("studio"), {}],
+          ])
+        : get(atom)) as typeof get);
     const idleKey = buildSidebarProjectSnapshots({
       projects: [project("idle")],
       groupScratchProjects: true,
@@ -117,7 +129,8 @@ describe("new thread commands", () => {
     _projects.mockReturnValue([project("idle"), remote]);
     useUiStateStore.setState({
       sidebarProjectScopeKeys: [],
-      sidebarExcludedEnvironmentIds: [EnvironmentId.make("local")],
+      sidebarProjectScopeKeysByEnvironment: { studio: [] },
+      sidebarEnvironmentScopeId: EnvironmentId.make("studio"),
     });
     start();
     expect(handleNewThread).toHaveBeenLastCalledWith({
