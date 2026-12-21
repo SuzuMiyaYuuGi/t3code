@@ -153,7 +153,11 @@ import {
   scopeSidebarProjectGroupsToEnvironment,
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
-import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
+import {
+  getSidebarProjectScopeKeys,
+  resolveProjectExpanded,
+  useUiStateStore,
+} from "../uiStateStore";
 import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
@@ -1281,8 +1285,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     }),
   );
   const projectGroupsRef = useRef(projectGroups);
-  const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
+  const persistedProjectScopeKeys = getSidebarProjectScopeKeys(
+    useUiStateStore(),
+    environmentScopeId,
+  );
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+  const setPersistedProjectScopeKeysForEnvironment = useUiStateStore(
+    (store) => store.setSidebarProjectScopeKeysForEnvironment,
+  );
   const allProjectSnapshotsReady = useAllEnvironmentProjectSnapshotsReady();
   const allProjectConfigsReady = useAtomValue(environmentProjects.projectConfigsReadyAtom);
   // Hold dropped rows until server placement is confirmed; block another pickup from replacing the hold.
@@ -1362,7 +1372,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // The viewport outlives the scope and does not anchor, so a new list starts at the top.
   const setProjectScopeKeys = useStableCallback((keys: readonly string[]) => {
     clearSelection();
-    setPersistedProjectScopeKeys(keys);
+    if (environmentScopeId === null) {
+      setPersistedProjectScopeKeys(keys);
+    } else {
+      setPersistedProjectScopeKeysForEnvironment(environmentScopeId, keys);
+    }
     scrollSidebarToTop(sidebarContentRef.current);
   });
   // A scope whose project is gone reads as all projects once every snapshot has
@@ -1483,8 +1497,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   useEffect(() => {
     if (!revealWidensScope) return;
     clearSelection();
-    setPersistedProjectScopeKeys([]);
-  }, [clearSelection, revealWidensScope, setPersistedProjectScopeKeys]);
+    if (environmentScopeId === null) {
+      setPersistedProjectScopeKeys([]);
+    } else {
+      setPersistedProjectScopeKeysForEnvironment(environmentScopeId, []);
+    }
+  }, [
+    clearSelection,
+    environmentScopeId,
+    revealWidensScope,
+    setPersistedProjectScopeKeys,
+    setPersistedProjectScopeKeysForEnvironment,
+  ]);
   const revealActiveRow = useActiveRowReveal(
     routeReveal,
     routeOutsideMachineScope ? null : routeRevealKey,

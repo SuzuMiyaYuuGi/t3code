@@ -1147,6 +1147,60 @@ describe("resolveSidebarRouteReveal", () => {
     ).toEqual({ pendingKey: null, widensScope: false });
     expect(reveal.ignoredKey).toBeNull();
   });
+
+  it("does not consume reveal state while an ignored route is temporarily missing", () => {
+    const reveal: SidebarRouteReveal = {
+      observedKey: hiddenKey,
+      pendingKey: hiddenKey,
+      pendingInPlace: true,
+      ignoredKey: hiddenKey,
+    };
+    expect(
+      resolveSidebarRouteReveal({
+        reveal,
+        routeKey: null,
+        ignoreReveal: true,
+        routeKeyInPlace: false,
+        isSearching: false,
+        environmentId: EnvironmentId.make("environment-selected"),
+        scopedProjectKeys,
+        delegatedUnderParent: new Set(),
+        findThread,
+      }),
+    ).toEqual({ pendingKey: null, widensScope: false });
+    expect(reveal).toEqual({
+      observedKey: hiddenKey,
+      pendingKey: hiddenKey,
+      pendingInPlace: true,
+      ignoredKey: hiddenKey,
+    });
+  });
+
+  it("restores an in-place reveal when the ignored machine becomes selected", () => {
+    const reveal: SidebarRouteReveal = { observedKey: "other", pendingKey: null };
+    resolveSidebarRouteReveal({
+      reveal,
+      routeKey: hiddenKey,
+      ignoreReveal: true,
+      routeKeyInPlace: true,
+      isSearching: false,
+      environmentId: EnvironmentId.make("environment-selected"),
+      scopedProjectKeys,
+      delegatedUnderParent: new Set(),
+      findThread,
+    });
+    resolveSidebarRouteReveal({
+      reveal,
+      routeKey: hiddenKey,
+      routeKeyInPlace: false,
+      isSearching: false,
+      environmentId: EnvironmentId.make("environment-test"),
+      scopedProjectKeys,
+      delegatedUnderParent: new Set(),
+      findThread,
+    });
+    expect(reveal.pendingInPlace).toBe(true);
+  });
 });
 
 describe("groupSidebarThreadsByProject", () => {

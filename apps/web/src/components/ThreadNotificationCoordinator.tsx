@@ -54,7 +54,7 @@ import {
   scopeSidebarProjectGroupsToEnvironment,
 } from "../sidebarProjectGrouping";
 import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
-import { useUiStateStore } from "../uiStateStore";
+import { getSidebarProjectScopeKeys, useUiStateStore } from "../uiStateStore";
 import { environmentProjects } from "../state/projects";
 import { primaryEnvironmentIdAtom } from "../state/primaryEnvironment";
 import { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
@@ -527,7 +527,7 @@ export function startThreadNotifications(
     scopedEnvironmentId = environmentScopeId;
     const scope = resolveSidebarProjectScope({
       groups,
-      keys: useUiStateStore.getState().sidebarProjectScopeKeys,
+      keys: getSidebarProjectScopeKeys(useUiStateStore.getState(), environmentScopeId),
       settings,
     });
     const selectedGroups = pickableProjectGroups(

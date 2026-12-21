@@ -92,5 +92,7 @@ describe("scopeSidebarProjectGroupsToEnvironment", () => {
       pinned: false,
       archived: true,
     });
+    expect(scoped?.hasCustomTitle).toBeUndefined();
+    expect(scoped?.pinnedAt).toBeUndefined();
   });
 });

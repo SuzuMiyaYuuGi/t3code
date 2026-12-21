@@ -17,6 +17,7 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     projectExpandedById: {},
     projectOrder: [],
     sidebarProjectScopeKeys: [],
+    sidebarProjectScopeKeysByEnvironment: {},
     sidebarEnvironmentScopeId: null,
     threadLastVisitedAtById: {},
     defaultAdvertisedEndpointKey: null,
@@ -90,6 +91,7 @@ describe("parsePersistedState", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarProjectScopeKeysByEnvironment: {},
       sidebarEnvironmentScopeId: null,
       pullRequestMergeMethod: "merge",
     });
@@ -190,6 +192,7 @@ describe("uiStateStore persistence", () => {
       },
       defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
+      sidebarProjectScopeKeysByEnvironment: {},
       sidebarProjectScopeKey: null,
       sidebarEnvironmentScopeId: null,
       pullRequestMergeMethod: "merge",

@@ -40,25 +40,28 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/components/desktop/SnapShotCoordinator.tsx`, `apps/web/src/components/sidebar/routeReveal.ts`,
 `apps/web/src/components/sidebar/SidebarDraftBlock.tsx`,
 `apps/web/src/uiStateStore.ts`, `apps/web/src/sidebarProjectGrouping.ts`, and the vendored
-`apps/web/deps/pierre-words-0.2.2-t3.4-92aaf1b0.tgz`. Focused tests are
+`apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`. Focused tests are
 `apps/web/src/components/Sidebar.logic.test.ts`, `apps/web/src/hooks/useHandleNewThread.test.ts`,
 `apps/web/src/uiStateStore.test.ts`, `apps/web/src/sidebarProjectGrouping.test.ts`,
 `apps/web/src/shortcuts/chatRouteCommands.test.ts`, and
 `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts`.
 
-**Recorded validation:** `Sidebar.logic.test.ts` passes 53 focused tests, including the
-cross-machine route-reveal case. The changed web files pass the targeted type-aware check, and
-the web and server production bundles build successfully from the vendored Words archive. The
-hook's machine-scope result stays optional for existing test
-doubles, while the production action context requires an explicit resolved scope. Sidebar thread,
+**Recorded validation:** the focused UI and scope suites pass 65 unit tests, including the
+cross-machine route-reveal, persisted per-machine project scope, and metadata isolation cases.
+The changed web files pass the targeted type-aware check, and the web and server production bundles
+build successfully from the reproducibly repacked vendored Words archive. The hook's machine-scope
+result stays optional for existing test doubles, while the production action context requires an
+explicit resolved scope. Sidebar thread,
 draft, settled thread, route-reveal, Command Palette fallback, and SnapShot creation paths apply
 the selected machine independently from the project filter. Route reveal ignores an out-of-scope
 machine and only widens a project scope for a same-machine route. A clean Linux
-desktop build could not run on this host because the required Rust target and `libsecret`
-development headers are unavailable. Browser verification could not start because this host's
+desktop build could not run on this host because the native browser-secret link requires glibc
+`2.43`, while the host provides `2.42`. Browser verification could not start because this host's
 Node `24.21.0` rejects the repository's TypeScript dependency import under `node_modules` before
 the dev server starts. The focused browser runner also reports an unhandled Playwright launch error
-because this host has no Chromium headless shell installed, so no browser tests run. The repository-wide `vp run check` still reports unrelated errors in
+because this host has no Chromium headless shell installed, so no browser tests run. `vp i` was
+attempted after the archive update but the local pnpm runtime aborted with a stack overflow before
+completion. The repository-wide `vp run check` still reports unrelated errors in
 `mobile-nitro`, `mobile`, and `server`; the changed web files pass their focused check. The
 existing host-specific AppImage in `release/` was built with
 `T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true`, so it is not a release artifact and is not evidence of a

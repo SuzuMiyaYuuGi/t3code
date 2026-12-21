@@ -114,10 +114,15 @@ export function scopeSidebarProjectGroupsToEnvironment(
               representative,
               members: memberProjects,
             });
+      const {
+        physicalProjectKey: _physicalProjectKey,
+        environmentLabel: _environmentLabel,
+        ...representativeSnapshot
+      } = representative;
       return [
         {
-          ...group,
-          ...representative,
+          ...representativeSnapshot,
+          projectKey: group.projectKey,
           displayName,
           memberProjectRefs,
           memberProjects,

@@ -45,7 +45,7 @@ import { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useThreadSelectionStore } from "../threadSelectionStore";
 import { resolveThreadRouteTarget } from "../threadRoutes";
-import { useUiStateStore } from "../uiStateStore";
+import { getSidebarProjectScopeKeys, useUiStateStore } from "../uiStateStore";
 import { type CommandHandler, registerCommands } from "./dispatcher";
 
 const CHAT_ROUTE_ID = "/_chat";
@@ -183,15 +183,15 @@ export function installChatRouteCommands(router: AnyRouter, m: M = mSource): () 
       "chat.new": (event) => {
         const groups = readProjectGroups();
         const settings = getClientSettings();
-        const projectScope = resolveSidebarProjectScope({
-          groups,
-          keys: useUiStateStore.getState().sidebarProjectScopeKeys,
-          settings: selectProjectGroupingSettings(settings),
-        });
         const environmentScopeId = resolveSidebarEnvironmentScope(
           useUiStateStore.getState().sidebarEnvironmentScopeId,
           [...appAtomRegistry.get(environmentPresentations.presentationsAtom).keys()],
         );
+        const projectScope = resolveSidebarProjectScope({
+          groups,
+          keys: getSidebarProjectScopeKeys(useUiStateStore.getState(), environmentScopeId),
+          settings: selectProjectGroupingSettings(settings),
+        });
         const machineGroups = scopeSidebarProjectGroupsToEnvironment(
           groups,
           environmentScopeId,
