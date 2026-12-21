@@ -1465,7 +1465,7 @@ it.each(["grid", "cards", "compact", "default"])(
     for (const [key, value] of [
       ["t3code:sidebar:view-mode", JSON.stringify(mode)],
       ["t3code:sidebar:group-active-by-project", "true"],
-      ["t3code:sidebar:collapsed-groups", "{}"],
+      ["t3code:sidebar:collapsed-groups", "[]"],
     ] as const) {
       const previous = localStorage.getItem(key);
       stack.defer(() =>
@@ -1509,14 +1509,30 @@ it.each(["grid", "cards", "compact", "default"])(
     checkHeading(folder);
     await userEvent.hover(header);
     checkHeading(header);
-    const card = list.querySelector<HTMLElement>("[data-thread-item] [data-sidebar-row]")!;
+    const actions = screen.getByRole("button", { name: "Group actions for Layout Group" });
+    const row = header.closest("li")!.getBoundingClientRect();
+    const menuButton = actions.element().getBoundingClientRect();
+    expect(menuButton.top).toBeGreaterThanOrEqual(row.top);
+    expect(menuButton.bottom).toBeLessThanOrEqual(row.bottom);
+    await actions.click();
+    await expect.element(page.getByRole("menu")).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
+    const cards = list.querySelectorAll<HTMLElement>("[data-thread-item] [data-sidebar-row]");
+    const card = cards[0]!;
     expect(getComputedStyle(card).borderTopWidth).toBe(
       mode === "grid" || mode === "cards" ? "1px" : "0px",
     );
     if (mode === "grid") {
       const tile = card.getBoundingClientRect();
       expect(tile.width).toBeCloseTo(tile.height, 0);
-      expect(tile.width).toBeLessThan(list.clientWidth / 2);
+      const neighbor = cards[1]!.getBoundingClientRect();
+      expect(tile.top).toBeCloseTo(neighbor.top, 0);
+      expect(tile.right).toBeLessThanOrEqual(neighbor.left);
+      expect(neighbor.width).toBeCloseTo(tile.width, 0);
+      expect(neighbor.right).toBeCloseTo(list.getBoundingClientRect().right, 0);
+      expect(row.bottom).toBeLessThanOrEqual(tile.top);
+      expect(row.top).toBeCloseTo(list.getBoundingClientRect().top, 0);
     }
     await userEvent.click(header);
     await expect.element(header).toHaveAttribute("aria-expanded", "false");
