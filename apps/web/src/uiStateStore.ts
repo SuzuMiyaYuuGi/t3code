@@ -5,6 +5,13 @@ import { create } from "zustand";
 import { normalizeProjectPathForComparison } from "@t3tools/client-runtime/state/projects";
 
 export const PERSISTED_STATE_KEY = "t3code:ui-state:v1";
+
+export function getSidebarProjectScopeKeys(
+  state: Pick<UiState, "sidebarProjectScopeKeys">,
+  _environmentId: string | null,
+): string[] {
+  return state.sidebarProjectScopeKeys;
+}
 const isEnvironmentId = Schema.is(EnvironmentId);
 const LEGACY_PERSISTED_STATE_KEYS = [
   "t3code:renderer-state:v8",

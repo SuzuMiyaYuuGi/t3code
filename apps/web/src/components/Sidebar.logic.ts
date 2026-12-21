@@ -1843,3 +1843,5 @@ export function threadGroupDestinations(input: {
       machines.size > 1 ? input.environmentLabel(destination.projectRef.environmentId) : null,
   }));
 }
+
+export { resolveSidebarEnvironmentScope } from "../sidebarEnvironmentScope";
