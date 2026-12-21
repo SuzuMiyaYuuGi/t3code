@@ -8,6 +8,7 @@ export type ThreadActionMenuId =
   | "find"
   | "popout"
   | "new-thread-on-branch"
+  | "clone"
   | "turn-into-project"
   | "project-settings"
   | "pin"
@@ -109,6 +110,8 @@ export interface ThreadActionMenuState {
   /** Settle, snooze and their undo stay available until the host denies the operate scope. */
   readonly canTriage?: boolean;
   readonly canFind?: boolean;
+  /** A settled run can seed a new V2 thread with the whole conversation. */
+  readonly canClone?: boolean;
   /** Labs pop-out windows are on, or the thread has a window to return from. */
   readonly canPopout?: boolean;
   readonly isPoppedOut?: boolean;
@@ -588,6 +591,9 @@ export function buildThreadActionMenuItems(
             icon: "message-square-plus",
           },
         ]
+      : []),
+    ...(state.canClone
+      ? [{ id: "clone" as const, label: resolve(msg("Clone thread")), icon: "copy" }]
       : []),
     ...(state.supports.pinning
       ? [

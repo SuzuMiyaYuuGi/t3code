@@ -84,6 +84,19 @@ describe("buildThreadActionMenuItems", () => {
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
   });
+
+  it("offers clone only when the caller has a stable run", () => {
+    expect(
+      buildThreadActionMenuItems({ ...baseState, canClone: true }).some(
+        (item) => item.id === "clone",
+      ),
+    ).toBe(true);
+    expect(
+      buildThreadActionMenuItems({ ...baseState, canClone: false }).some(
+        (item) => item.id === "clone",
+      ),
+    ).toBe(false);
+  });
 });
 
 describe("buildSidebarThreadMenuItems", () => {

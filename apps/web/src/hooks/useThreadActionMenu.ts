@@ -48,6 +48,7 @@ import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
 import { openThreadWorkspaceDialog, readCanMoveThreadWorkspace } from "../state/threadWorkspace";
 import { openThreadHandoffDialog, readCanMoveThreads } from "../state/threadHandoff";
 import { threadEnvironment } from "../state/threads";
+import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope } from "../state/session";
 import {
@@ -55,6 +56,7 @@ import {
   readEnvironmentSupportsAutoSettleOptOut,
   readProjects,
   readThreadShell,
+  waitForThreadShell,
 } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { readLocalApi } from "../localApi";
@@ -71,6 +73,7 @@ import { useCopyToClipboard } from "./useCopyToClipboard";
 import { useNewThreadHandler } from "./useHandleNewThread";
 import { useClientSettings } from "./useSettings";
 import { canTurnThreadIntoProject, useThreadActions } from "./useThreadActions";
+import { newThreadId } from "../lib/utils";
 
 function failureToast(title: string, error: unknown, m: M) {
   toastManager.add(
@@ -114,6 +117,9 @@ export function useThreadActionMenu(input: {
   } = useThreadActions();
   const setThreadGroups = useSetThreadGroups();
   const regenerateThreadTitle = useOrchestrationCommand(threadEnvironment.regenerateTitle, {
+    reportFailure: false,
+  });
+  const forkThreadFromRun = useAtomCommand(threadEnvironment.forkFromRun, {
     reportFailure: false,
   });
   const handleNewThread = useNewThreadHandler();
@@ -160,6 +166,7 @@ export function useThreadActionMenu(input: {
         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
         canTriage: threadTriagePermitted(threadRef.environmentId),
         canFind: onFind !== undefined,
+        canClone: thread.latestRun?.runId != null && threadRuntimeCanArchive(thread.runtime),
         // With Labs off, an open window still offers its way back.
         canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
         isPoppedOut: wasPoppedOut,
@@ -256,6 +263,37 @@ export function useThreadActionMenu(input: {
         }
       };
       switch (action) {
+        case "clone": {
+          const runId = thread.latestRun?.runId;
+          if (runId == null) return;
+          const targetThreadId = newThreadId();
+          const targetThreadRef = {
+            environmentId: threadRef.environmentId,
+            threadId: targetThreadId,
+          } as const;
+          const result = await forkThreadFromRun({
+            environmentId: threadRef.environmentId,
+            input: {
+              sourceThreadId: threadRef.threadId,
+              targetThreadId,
+              runId,
+              title: m(msg`${{ title: thread.title }} clone`),
+            },
+          });
+          if (result._tag === "Failure") {
+            if (!isAtomCommandInterrupted(result)) {
+              failureToast(m(msg("Failed to clone thread")), squashAtomCommandFailure(result), m);
+            }
+            return;
+          }
+          if (await waitForThreadShell(targetThreadRef)) {
+            await router.navigate({
+              to: "/$environmentId/$threadId",
+              params: buildThreadRouteParams(targetThreadRef),
+            });
+          }
+          return;
+        }
         case "group":
           openThreadGroupDialog({ kind: "add", threads: [thread] });
           return;

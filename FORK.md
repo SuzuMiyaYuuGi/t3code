@@ -71,6 +71,23 @@ untrusted artifacts and are not release evidence.
 
 **Last updated:** 2026-12-21
 
+### DL089 — Clone settled threads through orchestration V2
+
+The web thread action menu exposes **Clone thread** for a thread with a completed stable run. It
+dispatches the existing V2 `thread.fork` command with that run as the source, waits for the new
+thread projection, and navigates to the clone. This keeps the fork's clone workflow on the V2
+orchestration path and avoids restoring the retired V1 fork service.
+
+**Implementation evidence:** `apps/web/src/components/threadActionMenu.logic.ts`,
+`apps/web/src/hooks/useThreadActionMenu.ts`, and
+`apps/web/src/components/threadActionMenu.logic.test.ts`.
+
+**Recorded validation:** focused type-aware check passes for the changed web files and the thread
+action menu suite passes 5 tests. The repository-wide changed check still reports unrelated
+baseline errors in mobile, mobile-nitro, and server packages.
+
+**Last updated:** 2026-12-21
+
 ### DL086 — Pull request target selection and CI watch guidance
 
 The MCP pull request creation tool accepts an optional `repository` target and defaults to the
