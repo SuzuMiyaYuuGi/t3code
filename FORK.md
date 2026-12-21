@@ -1322,6 +1322,15 @@ The fork ships upstream's migration manifest through `151_WebhookTaskDueIndex`, 
 
 ## Sync Checklist
 
+**ขั้นตอนอัปเดต SuzuMiyaYuuGi/t3code** ใช้เมื่อได้รับคำสั่งให้อัปเดต T3 ให้ยึด `origin/main` ของเราเป็นฐานทุกครั้ง ข้อกำหนดนี้ใช้แทนวิธีเลือกสาขาและการย้ายแท็ก `base` ใน `syncfork` และมีผลเหนือวิธีในประวัติการรวมรุ่นเก่า
+
+1. ตรวจว่า `origin` ชี้ไปที่ `SuzuMiyaYuuGi/t3code` ทั้งขารับและขาส่ง ดึง `git fetch --no-tags origin main` แล้วตรวจงานที่ยังอยู่เฉพาะเครื่อง รวมถึงงานบน PC Yuugi และ MiniYuugi เก็บงานเหล่านั้นแยกไว้และตรวจว่ามีฟังก์ชันใดต้องนำมารวมด้วย ใช้สำเนาที่สะอาดของ `origin/main` เก็บผลทดสอบก่อนรวมและอ่าน Divergence Log ฉบับนี้ให้ครบ
+2. ที่โฟลเดอร์หลักของโครงการ ให้รัน `vp run sync:fork prepare --source main` สำหรับรุ่นเสถียร หรือใช้ `--source dev` เมื่อต้องการรุ่นพัฒนาล่าสุดแบบที่ใช้กับ 0.1.17 ตรวจทั้งสองสาขาเมื่อขอรุ่นล่าสุด ถ้าแยกสายกันให้รวมทีละสาขาโดยเริ่มจาก `main` ของเราใหม่ทุกรอบ สคริปต์จะสำรองจุดก่อนรวมในสาขา `backup/before-type-delta-*` สร้างสาขาใหม่จาก `origin/main` แล้วเริ่ม `git merge --no-ff --no-commit` โดยไม่ส่งขึ้น GitHub ถ้ารวมรุ่นนั้นแล้วจะไม่สร้างสาขาหรือ commit ซ้ำ
+3. ตรวจ `git status` และแก้จุดที่ชนกันทีละส่วน รักษาพฤติกรรมของเราเป็นหลักแล้วปรับให้ใช้กับ API และโครงสร้างข้อมูลใหม่ ห้ามเริ่มจาก Type-Delta แล้วเลือกคัดฟังก์ชันกลับ ห้ามเลือกทั้งฝั่งด้วย `-s ours`, `-X ours` หรือ `-X theirs` ตรวจทุก DL จากฉบับก่อนรวม รวมถึง DL101–DL125 และงานที่ยังไม่มีในบันทึก เก็บเลข DL เดิมของเราเมื่อเลขชนกัน ต้องได้รับอนุญาตก่อนตัดฟังก์ชัน
+4. ทำรายการตรวจด้านล่างและเทียบกับผลก่อนรวม ตรวจกลุ่มและมุมมองแถบข้างทั้งสี่แบบ การเลือกเครื่องและโคลนข้ามเครื่อง Files, Skills, โควตา, Astra, โมเดลสำรอง และ T3 Connect บันทึกหลักฐานการทดสอบ ข้อจำกัด และ SHA เต็มทั้งสองค่าที่ `prepare` แสดง ในรายการใหม่บนสุดของ Merge History ตรวจว่ามีทั้งโค้ดของเราและส่วนปรับปรุงจาก Type-Delta ก่อนสร้าง merge commit เดียว
+5. ตรวจผลและรีวิว commit นั้นก่อนรัน `vp run sync:fork publish --source main --reviewed <SHA>` ใช้สาขาเดียวกับขั้นเตรียมและ SHA เต็มของ commit ที่ตรวจแล้ว สคริปต์ตรวจว่า parent แรกเป็น `origin/main` ล่าสุด อีก parent ตรงกับ SHA ของ Type-Delta ที่ดึงได้ตอนตรวจ ตรวจเลข DL และบันทึกการรวม แล้วส่งเฉพาะแบบ fast-forward โดยกำหนดให้ `refs/heads/main` ยังอยู่ที่ SHA เดิมขณะส่ง และตรวจ SHA บน GitHub อีกครั้ง การตรวจเลข DL ใช้ตรวจรายการที่ตกหล่น ต้องทดสอบการใช้งานจริงด้วย หากขาดการเชื่อมต่อหลังส่ง ให้ตรวจด้วย `git ls-remote origin refs/heads/main` เทียบกับ SHA ที่ส่ง หากพบว่าสาขาต้นทางเปลี่ยนก่อนส่ง ให้รวมและตรวจใหม่ ห้ามบังคับเขียนทับประวัติหรือย้ายแท็ก `base`
+6. เมื่อต้องติดตั้ง ให้สร้างชุดติดตั้งทั้งสองเครื่องจาก SHA ที่ยืนยันแล้ว สำรองข้อมูลล่าสุดและตัวโปรแกรมก่อนเปลี่ยนแต่ละเครื่อง ตรวจรุ่น รหัสโปรเจกต์และเธรด กลุ่ม และการเชื่อมต่อหลังเปิดใช้งาน
+
 Project-specific checks every upstream sync runs, in addition to the full test suite, `vp run check` (format, lint, type-aware Effect checks, and marketing typecheck), builds, and a smoke test of upstream and fork features.
 
 - Apply new upstream migrations to a read-only snapshot of the live database (`~/.t3/userdata/statev2.sqlite`). Check that a rerun is a no-op, the upstream ledger matches the migration manifest, the fork ledger (`fork_sql_migrations`) keeps every fork migration, and `foreign_key_check` and `quick_check` pass.
@@ -1330,7 +1339,6 @@ Project-specific checks every upstream sync runs, in addition to the full test s
 - Build the desktop and web production bundles, then build an installer (`vp run dist:desktop:win` on Windows) and launch it with isolated state. Confirm the window opens, the backend starts, and a fresh database migrates.
 - Build the Windows NSIS installer and macOS app with **Fork E2E Artifacts** (push an `e2e-X.Y.Z-test.N` tag) and launch each on a clean machine. Native Windows and macOS packaging fails in ways the Linux build cannot show, and these are the builds the release workflows ship.
 - If provider auth is set up, run live turns with the cheapest models (Haiku for Claude, Luna for Codex) on a paired web client with seeded real data. Include an undo and redo of a file change (DL006).
-- Move the `base` tag to the merge commit and force-push it to `origin`.
 
 ## Merge History
 

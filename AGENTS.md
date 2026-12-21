@@ -10,6 +10,7 @@ You can think of T3 Code as an open source "bring-your-own-subscription" alterna
   - If changing native mobile code, `vp run lint:mobile` must also pass.
 - Use `vp test` for the built-in Vite+ test command and `vp run test` when you specifically need the `test` package script.
 - If you make a code change to the repository, document it in [FORK.md](./FORK.md).
+- เมื่อสั่งอัปเดต T3 ให้เริ่มจาก `SuzuMiyaYuuGi/t3code` สาขา `origin/main` ล่าสุดเสมอ ใช้ `vp run sync:fork prepare` รวม Type-Delta เข้ามา รักษาฟังก์ชันของเราทุกข้อ ตรวจตาม [Sync Checklist](./FORK.md#sync-checklist) แล้วใช้ `publish` ส่งชุดที่ตรวจแล้วขึ้น `origin/main` เท่านั้น ขั้นตอนนี้มีผลเหนือคำแนะนำเรื่องสาขาและแท็ก `base` ใน `syncfork`
 - When syncing with upstream, follow the Sync Checklist in [FORK.md](./FORK.md). If you can reach a hypervisor and have permission to drive it autonomously, launch the Fork E2E Artifacts builds on spare VMs there. Hypervisor policies differ by environment, so follow that environment's own rules. Otherwise, report the clean-machine launch as not run.
 - Keep local verification focused on the files and packages changed. Backend changes must include focused tests for the changed behavior; run targeted formatting, lint, and type checks when available.
 - Use `vp test run <test-files>` for focused built-in Vite+ tests. Use `vp run test` only when the affected package specifically requires its `test` script.
