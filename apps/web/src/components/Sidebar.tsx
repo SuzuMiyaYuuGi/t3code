@@ -1402,6 +1402,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const hasMachineProjectScope =
     chosenProjectGroups.length === 0 || scopedProjectGroupsForMachine.length > 0;
   const scopedProjectGroups = hasMachineProjectScope ? scopedProjectGroupsForMachine : [];
+  const machineProjectScopeKeys = new Set(
+    scopedProjectGroupsForMachine.map((group) => group.projectKey),
+  );
   const projectScopeKeysForMachine = !hasMachineProjectScope
     ? null
     : machineProjectKeys === null
@@ -1461,15 +1464,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : undefined,
   });
   const projectScopeKeys =
-    revealWidensScope || !hasMachineProjectScope ? [] : chosenProjectScopeKeys;
+    revealWidensScope || !hasMachineProjectScope
+      ? []
+      : chosenProjectScopeKeys.filter((key) => machineProjectScopeKeys.has(key));
   const projectScopeKey = projectScopeKeys.length === 0 ? null : projectScopeKeys.join("\n");
-  const toggleProjectScopeKey = useStableCallback((key: string) =>
-    setProjectScopeKeys(
-      projectScopeKeys.includes(key)
-        ? projectScopeKeys.filter((candidate) => candidate !== key)
-        : [...projectScopeKeys, key],
-    ),
-  );
+  const toggleProjectScopeKey = useStableCallback((key: string) => {
+    const offMachineKeys = chosenProjectScopeKeys.filter(
+      (candidate) => !machineProjectScopeKeys.has(candidate),
+    );
+    const nextMachineKeys = projectScopeKeys.includes(key)
+      ? projectScopeKeys.filter((candidate) => candidate !== key)
+      : [...projectScopeKeys, key];
+    setProjectScopeKeys([...offMachineKeys, ...nextMachineKeys]);
+  });
   // Route reveals temporarily widen the list. Persist that widening so the revealed
   // thread remains visible after the reveal marker is consumed.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- synchronizes persisted scope with route reveal
@@ -2759,7 +2766,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const hasProjectFolders = projectFolders !== null && projectFolders.length > 0;
-  // Subscribe to draft content only when an otherwise empty sidebar could toggle its empty state.
   const canShowEmptyState =
     !isSearchingThreads &&
     !hasProjectFolders &&

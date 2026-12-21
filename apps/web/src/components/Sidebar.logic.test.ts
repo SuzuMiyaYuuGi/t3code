@@ -54,7 +54,7 @@ import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@
 
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "../types";
 import { makeThreadFixture, type ThreadFixtureOverrides } from "../test-fixtures";
-import { resolveSidebarRouteReveal } from "./sidebar/routeReveal";
+import { resolveSidebarRouteReveal, type SidebarRouteReveal } from "./sidebar/routeReveal";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
 
@@ -1116,6 +1116,36 @@ describe("resolveSidebarRouteReveal", () => {
       pendingInPlace: false,
       ignoredKey: null,
     });
+  });
+
+  it("does not re-arm a route that was already revealed before a machine switch", () => {
+    const reveal: SidebarRouteReveal = { observedKey: hiddenKey, pendingKey: null };
+    expect(
+      resolveSidebarRouteReveal({
+        reveal,
+        routeKey: hiddenKey,
+        ignoreReveal: true,
+        routeKeyInPlace: false,
+        isSearching: false,
+        environmentId: EnvironmentId.make("environment-selected"),
+        scopedProjectKeys,
+        delegatedUnderParent: new Set(),
+        findThread,
+      }),
+    ).toEqual({ pendingKey: null, widensScope: false });
+    expect(
+      resolveSidebarRouteReveal({
+        reveal,
+        routeKey: hiddenKey,
+        routeKeyInPlace: false,
+        isSearching: false,
+        environmentId: EnvironmentId.make("environment-test"),
+        scopedProjectKeys,
+        delegatedUnderParent: new Set(),
+        findThread,
+      }),
+    ).toEqual({ pendingKey: null, widensScope: false });
+    expect(reveal.ignoredKey).toBeNull();
   });
 });
 

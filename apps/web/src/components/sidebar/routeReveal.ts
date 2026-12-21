@@ -132,11 +132,17 @@ export function resolveSidebarRouteReveal<T extends RevealableThread>(input: {
     delegatedUnderParent,
     findThread,
   } = input;
+  const routeChanged = reveal.observedKey !== routeKey;
+  const hadPendingRoute = reveal.pendingKey === routeKey;
   if (input.ignoreReveal) {
     pendingSidebarRouteReveal(reveal, routeKey, input.routeKeyInPlace);
-    reveal.ignoredKey = routeKey;
+    if (routeChanged || hadPendingRoute) reveal.ignoredKey = routeKey;
+    else if (reveal.ignoredKey !== routeKey) reveal.ignoredKey = null;
     completeSidebarRouteReveal(reveal);
     return { pendingKey: null, widensScope: false };
+  }
+  if (routeKey !== null && reveal.ignoredKey !== undefined && reveal.ignoredKey !== routeKey) {
+    reveal.ignoredKey = null;
   }
   if (routeKey !== null && reveal.ignoredKey === routeKey) {
     reveal.ignoredKey = null;

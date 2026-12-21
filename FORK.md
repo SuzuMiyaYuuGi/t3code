@@ -40,7 +40,7 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/components/desktop/SnapShotCoordinator.tsx`, `apps/web/src/components/sidebar/routeReveal.ts`,
 `apps/web/src/components/sidebar/SidebarDraftBlock.tsx`,
 `apps/web/src/uiStateStore.ts`, `apps/web/src/sidebarProjectGrouping.ts`, and the vendored
-`apps/web/deps/pierre-words-0.2.2-t3.4-7c04b7f1.tgz`. Focused tests are
+`apps/web/deps/pierre-words-0.2.2-t3.4-92aaf1b0.tgz`. Focused tests are
 `apps/web/src/components/Sidebar.logic.test.ts`, `apps/web/src/hooks/useHandleNewThread.test.ts`,
 `apps/web/src/uiStateStore.test.ts`, `apps/web/src/sidebarProjectGrouping.test.ts`,
 `apps/web/src/shortcuts/chatRouteCommands.test.ts`, and
@@ -57,16 +57,14 @@ machine and only widens a project scope for a same-machine route. A clean Linux
 desktop build could not run on this host because the required Rust target and `libsecret`
 development headers are unavailable. Browser verification could not start because this host's
 Node `24.21.0` rejects the repository's TypeScript dependency import under `node_modules` before
-the dev server starts. The focused browser runner also reports an unhandled Playwright launch
-error because this host does not have
-`/home/yuugi/.cache/ms-playwright/chromium_headless_shell-1248/chrome-headless-shell-linux64/chrome-headless-shell`
-installed, so no browser tests run. The repository-wide `vp run check` still reports unrelated errors in
+the dev server starts. The focused browser runner also reports an unhandled Playwright launch error
+because this host has no Chromium headless shell installed, so no browser tests run. The repository-wide `vp run check` still reports unrelated errors in
 `mobile-nitro`, `mobile`, and `server`; the changed web files pass their focused check. The
 existing host-specific AppImage in `release/` was built with
 `T3CODE_DESKTOP_UNTRUSTED_BUNDLE=true`, so it is not a release artifact and is not evidence of a
 portable or cut-over installation. The existing `release/T3-Code-x86_64.AppImage`,
-`release/T3-Code-0.1.16-amd64.deb`, and `/home/yuugi/.local/bin/t3code-fork` are older
-host-specific untrusted artifacts and are not release evidence.
+`release/T3-Code-0.1.16-amd64.deb`, and the existing host-local install are older host-specific
+untrusted artifacts and are not release evidence.
 
 **Last updated:** 2026-12-21
 

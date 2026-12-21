@@ -6,6 +6,7 @@ import type {
 import {
   buildProjectGroups,
   derivePhysicalProjectKey,
+  deriveProjectGroupLabel,
   isPickableProjectMember,
   pickableProjectGroups,
   resolveScratchProjectScopeKey,
@@ -104,12 +105,15 @@ export function scopeSidebarProjectGroupsToEnvironment(
       const remoteEnvironmentLabels = remoteMembers
         .flatMap((member) => (member.environmentLabel ? [member.environmentLabel] : []))
         .filter((label, index, labels) => labels.indexOf(label) === index);
-      const displayName =
-        representative.isScratch ||
-        memberProjects.length === 1 ||
-        representative.hasCustomTitle === true
+      const displayName = representative.isScratch
+        ? group.displayName
+        : memberProjects.length === 1
           ? representative.title
-          : (representative.repositoryIdentity?.name ?? representative.title);
+          : deriveProjectGroupLabel({
+              groupKey: group.projectKey,
+              representative,
+              members: memberProjects,
+            });
       return [
         {
           ...group,
@@ -128,8 +132,9 @@ export function scopeSidebarProjectGroupsToEnvironment(
                 : remoteMembers.length > 0
                   ? "remote-only"
                   : "local-only",
-          allRemoteMembersAreDesktopLocal: group.allRemoteMembersAreDesktopLocal,
-          allRemoteMembersAreWsl: group.allRemoteMembersAreWsl,
+          allRemoteMembersAreDesktopLocal:
+            remoteMembers.length > 0 && group.allRemoteMembersAreDesktopLocal,
+          allRemoteMembersAreWsl: remoteMembers.length > 0 && group.allRemoteMembersAreWsl,
           remoteEnvironmentLabels,
         },
       ];
