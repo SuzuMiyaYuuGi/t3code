@@ -554,6 +554,8 @@ export function startThreadNotifications(
   const unsubscribeProjectScope = useUiStateStore.subscribe((state, previous) => {
     if (
       state.sidebarProjectScopeKeys !== previous.sidebarProjectScopeKeys ||
+      state.sidebarProjectScopeKeysByEnvironment !==
+        previous.sidebarProjectScopeKeysByEnvironment ||
       state.sidebarEnvironmentScopeId !== previous.sidebarEnvironmentScopeId
     )
       syncProjectScope();
