@@ -541,6 +541,8 @@ it("refreshes notifications when the selected environment's project filter chang
   expect(TestNotification.sent).toHaveLength(0);
 
   useUiStateStore.setState({ sidebarProjectScopeKeysByEnvironment: { one: [] } });
+  state.shells.set("two", completed("machine-after-filter", "2026-09-13T07:00:04.000Z"));
+  expect(TestNotification.sent).toHaveLength(0);
   state.shells.set(
     "one",
     shell({ latestTurn: { turnId: "next", state: "running", completedAt: null } }),
