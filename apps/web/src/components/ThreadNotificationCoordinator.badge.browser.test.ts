@@ -229,7 +229,14 @@ function setup() {
   state.inApp = false;
   state.settingsListeners.clear();
   useUiStateStore.setState({ sidebarProjectScopeKeys: [] });
-  stack.defer(() => useUiStateStore.setState({ sidebarProjectScopeKeys: [] }));
+  useUiStateStore.setState({ sidebarProjectScopeKeysByEnvironment: {} });
+  stack.defer(() =>
+    useUiStateStore.setState({
+      sidebarProjectScopeKeys: [],
+      sidebarProjectScopeKeysByEnvironment: {},
+      sidebarEnvironmentScopeId: null,
+    }),
+  );
   registry.set(environmentIdsAtom, ["one", "two"]);
   registry.set(noRequestsAtom, new Map());
   state.shells.set("one", shell());
@@ -517,6 +524,33 @@ it("follows this tab's project filter without replaying suppressed alerts", asyn
   useUiStateStore.setState({ sidebarProjectScopeKeys: ["one:/repo/other"] });
   expect(TestNotification.sent[0]!.close).toHaveBeenCalled();
   expect(state.badge).toHaveBeenLastCalledWith(0);
+});
+
+it("refreshes notifications when the selected environment's project filter changes", async () => {
+  await using app = setup();
+  app.start();
+  useUiStateStore.setState({
+    sidebarEnvironmentScopeId: "one",
+    sidebarProjectScopeKeysByEnvironment: { one: ["one:/repo/other"] },
+  });
+  const completed = (turnId: string, completedAt: string) =>
+    shell({ latestTurn: { turnId, state: "completed", completedAt } });
+
+  state.shells.set("one", completed("hidden", "2026-09-13T07:00:01.000Z"));
+  expect(TestNotification.sent).toHaveLength(0);
+
+  useUiStateStore.setState({ sidebarProjectScopeKeysByEnvironment: { one: [] } });
+  state.shells.set(
+    "one",
+    shell({ latestTurn: { turnId: "next", state: "running", completedAt: null } }),
+  );
+  state.shells.set("one", completed("next", "2026-09-13T07:00:05.000Z"));
+  await vi.waitFor(() => expect(TestNotification.sent).toHaveLength(1));
+
+  useUiStateStore.setState({
+    sidebarProjectScopeKeysByEnvironment: { one: ["one:/repo/other"] },
+  });
+  expect(TestNotification.sent[0]!.close).toHaveBeenCalled();
 });
 
 it("notifies like the sidebar when the filtered project has not loaded", async () => {
