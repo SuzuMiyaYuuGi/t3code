@@ -265,7 +265,7 @@ export default function FileBrowserPanel({
           [
             ...(isFile ? [{ id: "open-in-new-tab", label: gt`Open in new tab` }] : []),
             ...(item.kind !== "directory"
-              ? [{ id: "upload-suzumiya", label: gt("Upload to Suzumiya File") }]
+              ? [{ id: "upload-suzumiya", label: gt`Upload to Suzumiya File` }]
               : []),
             ...(canOpenPreview ? [{ id: "open-preview", label: gt`Open preview` }] : []),
             ...fileMenuItems,

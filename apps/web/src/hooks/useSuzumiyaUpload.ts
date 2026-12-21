@@ -36,7 +36,7 @@ export function useSuzumiyaUpload(props: {
       const error = squashAtomCommandFailure(result);
       toastManager.add({
         type: "error",
-        title: gt("Could not upload {name}", { name }),
+        title: gt`Could not upload ${{ name }}`,
         ...(error instanceof Error ? { description: error.message } : {}),
       });
       return;
@@ -45,10 +45,10 @@ export function useSuzumiyaUpload(props: {
     const folderUrl = `${SUZUMIYA_FILES_URL}/${folder.split("/").map(encodeURIComponent).join("/")}`;
     toastManager.add({
       type: "success",
-      title: gt("Uploaded to Suzumiya File"),
+      title: gt`Uploaded to Suzumiya File`,
       description: result.value.sharePath,
       actionProps: {
-        children: gt("Open folder"),
+        children: gt`Open folder`,
         onClick: () => void ensureLocalApi().shell.openExternal(folderUrl),
       },
     });

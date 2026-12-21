@@ -1,10 +1,8 @@
 import type { EnvironmentId, ProjectThreadOutputFile, ThreadId } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
 import { CloudUploadIcon, FileOutputIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
-import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { useSuzumiyaUpload } from "../../hooks/useSuzumiyaUpload";
 import { useRightPanelStore } from "../../rightPanelStore";
@@ -16,7 +14,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 import { THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS } from "./threadDetailsPanelStyles";
 
-const OUTPUTS_OPEN_STORAGE_KEY = "t3code:thread-details:outputs-open";
 // Coalesces the item bursts of a running turn into one listing.
 const REFRESH_DELAY_MS = 1500;
 
@@ -31,7 +28,6 @@ export function ThreadOutputsSection(props: {
   const gt = useGT();
   const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
   const rows = useQuietThreadVisibleTurnItems(threadRef);
-  const [open, setOpen] = useLocalStorage(OUTPUTS_OPEN_STORAGE_KEY, true, Schema.Boolean);
   const [menu, setMenu] = useState<{ file: ThreadOutputFile; x: number; y: number } | null>(null);
   // The server reads the whole thread history; loaded rows only tell when to ask again.
   const [listing, setListing] = useState<{
@@ -56,29 +52,22 @@ export function ThreadOutputsSection(props: {
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a debounce timer re-reads the server's listing while the section is open and the thread's history grows
   useEffect(() => {
-    if (!open) return;
     const timer = setTimeout(() => void refresh(listingKey), REFRESH_DELAY_MS);
     return () => clearTimeout(timer);
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- historyVersion is the re-read trigger
-  }, [open, listingKey, historyVersion, refresh]);
+  }, [listingKey, historyVersion, refresh]);
 
   const uploadFile = (file: ThreadOutputFile) => void upload(file.path);
 
   return (
-    <ThreadDetailsSection
-      headingId="thread-details-outputs-heading"
-      title={gt("Outputs")}
-      expanded={open}
-      onExpandedChange={setOpen}
-      summary={files.length > 0 ? files.length : undefined}
-    >
+    <ThreadDetailsSection headingId="thread-details-outputs-heading" title={gt`Outputs`}>
       {files.length === 0 ? (
         <p className="px-2.5 py-1.5 text-xs text-muted-foreground">
           <T>No documents, slides or pages from this thread yet.</T>
         </p>
       ) : (
         <ul
-          aria-label={gt("Output files")}
+          aria-label={gt`Output files`}
           className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0"
         >
           {files.map((file) => (
@@ -109,7 +98,7 @@ export function ThreadOutputsSection(props: {
                   render={
                     <button
                       type="button"
-                      aria-label={gt("Upload {name} to Suzumiya File", { name: file.name })}
+                      aria-label={gt`Upload ${{ name: file.name }} to Suzumiya File`}
                       disabled={uploading.has(file.path)}
                       onClick={() => uploadFile(file)}
                       className="absolute end-1 flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground opacity-0 outline-none hover:text-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 disabled:cursor-wait disabled:opacity-60 group-hover/output:opacity-100 pointer-coarse:opacity-100"

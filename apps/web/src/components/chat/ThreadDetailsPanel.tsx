@@ -335,7 +335,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 environmentId={props.environmentId}
                 threadId={props.threadId}
                 cwd={props.gitCwd}
-                projectName={props.activeProjectName ?? gt("Project")}
+                projectName={props.activeProjectName ?? gt`Project`}
               />
             ) : null,
           servers:

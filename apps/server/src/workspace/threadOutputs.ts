@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - stats many paths at once; matches WorkspaceFileSystem.
+// oxlint-disable effecttsgo/node-builtin-import -- stats many paths at once; matches WorkspaceFileSystem.
 import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";

@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - builds a real folder tree to stat.
+// oxlint-disable effecttsgo/node-builtin-import -- builds a real folder tree to stat.
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";

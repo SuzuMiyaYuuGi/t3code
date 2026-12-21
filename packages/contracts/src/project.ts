@@ -573,7 +573,7 @@ export type ProjectWriteFileResult = typeof ProjectWriteFileResult.Type;
 /** Copies a file the thread produced into the Suzumiya Files share, under `T3 Output/<project>`. */
 export const ProjectUploadOutputInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
-  relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),
+  relativePath: Schema.NonEmptyString.check(Schema.isMaxLength(PROJECT_FILE_PATH_MAX_LENGTH)),
   projectName: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
 });
 export type ProjectUploadOutputInput = typeof ProjectUploadOutputInput.Type;
