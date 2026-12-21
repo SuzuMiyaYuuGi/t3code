@@ -216,6 +216,10 @@ export function isThreadTriageAction(action: string): boolean {
   );
 }
 
+export function isCloneableThreadRunStatus(status: string | null | undefined): boolean {
+  return status === "completed";
+}
+
 /** Lists the groups to join. With none to join, the entry opens the dialog for a new group. */
 export function buildGroupMenuItems(
   state: {

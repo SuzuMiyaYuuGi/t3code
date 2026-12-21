@@ -5,6 +5,7 @@ import type { ContextMenuItem } from "@t3tools/contracts";
 import {
   buildSidebarThreadMenuItems,
   buildThreadActionMenuItems,
+  isCloneableThreadRunStatus,
   type ThreadActionMenuState,
 } from "./threadActionMenu.logic";
 
@@ -32,6 +33,21 @@ const baseState: ThreadActionMenuState = {
 };
 
 describe("buildThreadActionMenuItems", () => {
+  it.each([
+    ["preparing", false],
+    ["queued", false],
+    ["starting", false],
+    ["running", false],
+    ["waiting", false],
+    ["completed", true],
+    ["interrupted", false],
+    ["failed", false],
+    ["cancelled", false],
+    ["rolled_back", false],
+  ] as const)("allows clone only for completed runs (%s)", (status, expected) => {
+    expect(isCloneableThreadRunStatus(status)).toBe(expected);
+  });
+
   it.each([false, true])(
     "disables both lifecycle directions without permission (reversed: %s)",
     (reversed) => {

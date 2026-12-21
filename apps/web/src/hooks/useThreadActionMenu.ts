@@ -35,6 +35,7 @@ import {
   canMarkLatestRunUnread,
   isThreadTriageAction,
   threadActionRequiresOperate,
+  isCloneableThreadRunStatus,
   type ThreadActionMenuId,
   type ThreadActionMenuState,
 } from "../components/threadActionMenu.logic";
@@ -169,7 +170,7 @@ export function useThreadActionMenu(input: {
         canFind: onFind !== undefined,
         canClone:
           thread.latestRun?.runId != null &&
-          thread.latestRun.status === "completed" &&
+          isCloneableThreadRunStatus(thread.latestRun.status) &&
           threadRuntimeCanArchive(thread.runtime),
         // With Labs off, an open window still offers its way back.
         canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),

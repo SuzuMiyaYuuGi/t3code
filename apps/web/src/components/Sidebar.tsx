@@ -198,7 +198,6 @@ import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects, projectIconFallbacksByKeyAtom } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
-import { isForkableHandoffRun } from "@t3tools/client-runtime/handoff";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useThreadSearch } from "../state/queries";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
@@ -228,6 +227,7 @@ import {
   canMarkLatestRunUnread,
   joinMenuGroups,
   isThreadTriageAction,
+  isCloneableThreadRunStatus,
   threadActionRequiresOperate,
   type ThreadActionMenuId,
 } from "./threadActionMenu.logic";
@@ -3761,7 +3761,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     : {}),
                   canClone:
                     thread.latestRun?.runId != null &&
-                    thread.latestRun.status === "completed" &&
+                    isCloneableThreadRunStatus(thread.latestRun.status) &&
                     threadRuntimeCanArchive(thread.runtime),
                   branch: thread.branch ?? null,
                   isPinned,
@@ -3900,7 +3900,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               if (
                 !current ||
                 run?.runId == null ||
-                !isForkableHandoffRun({ status: run.status }) ||
+                !isCloneableThreadRunStatus(run.status) ||
                 !threadRuntimeCanArchive(current.runtime)
               )
                 return;
