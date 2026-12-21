@@ -4473,6 +4473,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         fixedHeader={
           <SidebarGroup
             className="z-[1]"
+            onKeyDownCapture={(event) => {
+              if (
+                !showRecentSearches ||
+                event.target === threadSearchInputRef.current ||
+                event.key !== "Escape" ||
+                event.defaultPrevented ||
+                event.nativeEvent.isComposing ||
+                !(event.target instanceof Node) ||
+                !event.currentTarget.contains(event.target)
+              )
+                return;
+              event.preventDefault();
+              event.stopPropagation();
+              setSearchFocused(false);
+              setSearchHighlightKey(null);
+            }}
             onBlur={(event) => {
               const next = event.relatedTarget;
               if (

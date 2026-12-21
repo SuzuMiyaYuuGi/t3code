@@ -111,6 +111,12 @@ it("reopens and clears recent searches", async () => {
   await userEvent.keyboard("{Escape}{Escape}");
   await expect.element(recent).not.toBeInTheDocument();
   await search.click();
+  await expect.element(recent).toBeVisible();
+  await userEvent.keyboard("{Tab}");
+  await expect.element(search).not.toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(recent).not.toBeInTheDocument();
+  await search.click();
   await clearHistory.click();
   await expect.element(search).toHaveFocus();
   await expect.element(search).toHaveValue("");
