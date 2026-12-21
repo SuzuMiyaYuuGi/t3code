@@ -3263,11 +3263,13 @@ label:has(> select#reasoning-effort) select {
 [data-thread-layout="grid"] > :not([data-thread-item]) {
   grid-column: 1 / -1;
 }
-[data-thread-layout="grid"] [data-sidebar-row] {
+[data-thread-layout="grid"] > [data-thread-item] [data-sidebar-row] {
   aspect-ratio: 1;
   min-height: 6rem;
 }
-:is([data-thread-layout="cards"], [data-thread-layout="grid"]) [data-sidebar-row] {
+:is([data-thread-layout="cards"], [data-thread-layout="grid"])
+  > [data-thread-item]
+  [data-sidebar-row] {
   border: 1px solid var(--sidebar-border);
   border-radius: var(--radius-md);
 }

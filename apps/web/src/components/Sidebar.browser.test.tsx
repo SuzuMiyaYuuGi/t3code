@@ -1453,6 +1453,82 @@ describe("sidebar thread card layout", () => {
   });
 });
 
+it.each(["grid", "cards", "compact", "default"])(
+  "keeps group and project headings separate from %s thread cards",
+  async (mode) => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    for (const [key, value] of [
+      ["t3code:sidebar:view-mode", JSON.stringify(mode)],
+      ["t3code:sidebar:group-active-by-project", "true"],
+      ["t3code:sidebar:collapsed-groups", "{}"],
+    ] as const) {
+      const previous = localStorage.getItem(key);
+      stack.defer(() =>
+        previous === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous),
+      );
+      localStorage.setItem(key, value);
+    }
+    const proj = project("layout");
+    const group = { id: "layout-group", name: "Layout Group" };
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      { ...threadShell(proj.id, 0), group },
+      { ...threadShell(proj.id, 1), group },
+      threadShell(proj.id, 2),
+      threadShell(proj.id, 3),
+    ]);
+    stack.defer(() => vi.mocked(useProjects).mockRestore());
+    stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-[334px] min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    const list = screen.container.querySelector<HTMLElement>(`[data-thread-layout="${mode}"]`)!;
+    const header = list.querySelector<HTMLButtonElement>('button[data-sidebar-row^="group:"]')!;
+    const folder = list.querySelector<HTMLButtonElement>("button[data-project-folder]")!;
+    const checkHeading = (button: HTMLButtonElement) => {
+      expect(getComputedStyle(button).aspectRatio).toBe("auto");
+      expect(getComputedStyle(button).borderTopWidth).toBe("0px");
+      const row = button.closest("li")!.getBoundingClientRect();
+      const bounds = button.getBoundingClientRect();
+      expect(bounds.height).toBeGreaterThan(0);
+      expect(bounds.height).toBeLessThanOrEqual(40);
+      expect(bounds.top).toBeGreaterThanOrEqual(row.top - 1);
+      expect(bounds.bottom).toBeLessThanOrEqual(row.bottom + 1);
+      expect(row.width).toBeCloseTo(list.clientWidth, 0);
+    };
+    checkHeading(header);
+    checkHeading(folder);
+    await userEvent.hover(header);
+    checkHeading(header);
+    const card = list.querySelector<HTMLElement>("[data-thread-item] [data-sidebar-row]")!;
+    expect(getComputedStyle(card).borderTopWidth).toBe(
+      mode === "grid" || mode === "cards" ? "1px" : "0px",
+    );
+    if (mode === "grid") {
+      const tile = card.getBoundingClientRect();
+      expect(tile.width).toBeCloseTo(tile.height, 0);
+      expect(tile.width).toBeLessThan(list.clientWidth / 2);
+    }
+    await userEvent.click(header);
+    await expect.element(header).toHaveAttribute("aria-expanded", "false");
+    checkHeading(header);
+    header.focus();
+    await userEvent.keyboard("{Enter}");
+    await expect.element(header).toHaveAttribute("aria-expanded", "true");
+    checkHeading(folder);
+    expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
+  },
+);
+
 describe("sidebar thread group collapse", () => {
   // regression: #51884 toggling a group in Snoozed collapsed the same group in Active above it
   it("expands a group in Snoozed without collapsing it in Active", async () => {
