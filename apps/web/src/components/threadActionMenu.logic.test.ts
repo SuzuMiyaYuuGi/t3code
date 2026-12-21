@@ -44,7 +44,7 @@ describe("buildThreadActionMenuItems", () => {
     ["failed", true],
     ["cancelled", true],
     ["rolled_back", false],
-  ] as const)("allows clone only for completed runs (%s)", (status, expected) => {
+  ] as const)("allows clone only for forkable runs (%s)", (status, expected) => {
     expect(isCloneableThreadRunStatus(status)).toBe(expected);
   });
 

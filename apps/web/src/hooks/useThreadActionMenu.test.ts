@@ -21,6 +21,7 @@ function deferred<T>() {
 const state = vi.hoisted(() => ({
   granted: new Set<string>(),
   effects: [] as string[],
+  forkInputs: [] as unknown[],
   latestRun: null as {
     readonly status: string;
     readonly completedAt: string | null;
@@ -106,7 +107,8 @@ vi.mock("../state/threads", () => ({
 }));
 vi.mock("../state/use-orchestration-command", () => ({
   threadTriagePermitted: () => true,
-  useOrchestrationCommand: () => async () => {
+  useOrchestrationCommand: () => async (value: unknown) => {
+    state.forkInputs.push(value);
     recordEffect("fork");
     return AsyncResult.success(undefined);
   },
@@ -212,6 +214,7 @@ const createMenu = (options: { readonly onFind?: (threadRef: typeof target) => v
 beforeEach(() => {
   state.granted = new Set(["primary"]);
   state.effects = [];
+  state.forkInputs = [];
   state.latestRun = null;
   state.completed = deferred<void>();
   state.show.mockReset().mockResolvedValue(null);
@@ -225,6 +228,14 @@ describe("thread menu permissions", () => {
     createMenu().openMenu(position);
     await state.completed.promise;
     expect(state.effects).toContain("fork");
+    expect(state.forkInputs).toHaveLength(1);
+    expect(state.forkInputs[0]).toMatchObject({
+      environmentId: "secondary",
+      input: { sourceThreadId: "thread", runId: "run" },
+    });
+    expect(
+      (state.forkInputs[0] as { input: { targetThreadId?: string } }).input.targetThreadId,
+    ).toEqual(expect.any(String));
   });
 
   it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
