@@ -352,6 +352,50 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     });
   };
   const onForkFromRunStable = useStableCallback(onForkFromRun);
+  const onEditAndFork = async (input: {
+    readonly sourceThreadId: ThreadId;
+    readonly runId: RunId;
+    readonly prompt: string;
+  }) => {
+    if (!activeThread || activeEnvironmentUnavailable || input.prompt.trim().length === 0) return;
+    const sourcePathname = (router.state.resolvedLocation ?? router.state.location).pathname;
+    const targetThreadId = newThreadId();
+    const targetThreadRef = scopeThreadRef(environmentId, targetThreadId);
+    const result = await forkThreadFromRun({
+      environmentId,
+      input: {
+        sourceThreadId: input.sourceThreadId,
+        targetThreadId,
+        runId: input.runId,
+        title: m(msg`${{ title: activeThread.title }} fork`),
+      },
+    });
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThread.id,
+          thrownErrorMessage(error, m) ?? m(msg("Failed to edit and fork this message.")),
+        );
+      }
+      return;
+    }
+    const targetThreadReady = await waitForThreadShell(targetThreadRef);
+    if (!targetThreadReady) {
+      setThreadError(
+        activeThread.id,
+        m(msg("The fork was created, but its thread data did not reach this client.")),
+      );
+      return;
+    }
+    useComposerDraftStore.getState().setPrompt(targetThreadRef, input.prompt);
+    if (router.latestLocation.pathname !== sourcePathname) return;
+    await navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(targetThreadRef),
+    });
+  };
+  const onEditAndForkStable = useStableCallback(onEditAndFork);
   const onRevertTimelineTurn = (targetTurnCount: number, messageId: MessageId) => {
     void onRevertToTurnCountStable(targetTurnCount, messageId);
   };
@@ -361,6 +405,7 @@ export function useTimelineRewind(input: TimelineRewindInput) {
     onCheckpointNavigation,
     onConfirmRevertStable,
     onForkFromRunStable,
+    onEditAndForkStable,
     onRevertTimelineTurnStable,
   };
 }

@@ -11,6 +11,7 @@ import {
   type MessageId,
   type ScheduledTaskId,
   type ServerProviderSkill,
+  type RunId,
   ThreadId,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -44,6 +45,7 @@ import {
   ChevronDownIcon,
   DownloadIcon,
   EyeIcon,
+  GitForkIcon,
   type LucideIcon,
   MessagesSquareIcon,
   MonitorUpIcon,
@@ -1087,6 +1089,14 @@ function UserTimelineRow({
         {typeof revertTurnCount === "number" && (
           <RevertUserMessageButton turnCount={revertTurnCount} messageId={row.message.id} />
         )}
+        {row.projectedItem?.item.type === "user_message" &&
+        row.projectedItem.item.runId !== undefined ? (
+          <EditAndForkMessageButton
+            runId={row.projectedItem.item.runId}
+            prompt={plainText}
+            sourceThreadId={ctx.threadRef?.threadId ?? null}
+          />
+        ) : null}
         {copyText && (
           <MessageCopyButton
             text={contextClipboardFragment ? copyText : plainText}
@@ -1448,6 +1458,47 @@ function RevertUserMessageButton({
       }
     >
       <PencilIcon className="size-3" />
+    </SharedTooltipTrigger>
+  );
+}
+
+function EditAndForkMessageButton({
+  runId,
+  prompt,
+  sourceThreadId,
+}: {
+  readonly runId: RunId;
+  readonly prompt: string;
+  readonly sourceThreadId: ThreadId | null;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const activity = use(TimelineRowActivityCtx);
+  const gt = useGT();
+  if (!ctx.onEditAndFork || sourceThreadId === null || prompt.trim().length === 0) return null;
+  return (
+    <SharedTooltipTrigger
+      render={
+        <Button
+          type="button"
+          size="xs"
+          variant="ghost"
+          disabled={activity.isRevertingCheckpoint || activity.isWorking}
+          onClick={() => {
+            const edited = window.prompt(gt`Edit and fork`, prompt);
+            if (edited !== null && edited.trim().length > 0) {
+              void ctx.onEditAndFork!({
+                sourceThreadId,
+                runId,
+                prompt: edited,
+              });
+            }
+          }}
+          aria-label={gt`Edit and fork`}
+        />
+      }
+      label={<T>Edit and fork</T>}
+    >
+      <GitForkIcon className="size-3" />
     </SharedTooltipTrigger>
   );
 }

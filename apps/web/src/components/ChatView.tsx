@@ -3719,6 +3719,7 @@ export default function ChatView(props: ChatViewProps) {
     checkpointNavigationDisabledReason,
     onCheckpointNavigation,
     onForkFromRunStable,
+    onEditAndForkStable,
     onRevertTimelineTurnStable,
   } = useTimelineRewind({
     isServerThread,
@@ -4615,6 +4616,7 @@ export default function ChatView(props: ChatViewProps) {
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   // A fork would promote the side chat.
                   {...(embedded ? {} : { onForkFromRun: onForkFromRunStable })}
+                  {...(embedded ? {} : { onEditAndFork: onEditAndForkStable })}
                   onOpenThread={onOpenRelatedThreadStable}
                   subagentRequests={subagentRequests}
                   parentThreadLink={parentThreadLink}

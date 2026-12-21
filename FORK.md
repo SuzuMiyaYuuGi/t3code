@@ -71,6 +71,24 @@ untrusted artifacts and are not release evidence.
 
 **Last updated:** 2026-12-21
 
+### DL090 — Edit and fork sent prompts through orchestration V2
+
+The web timeline exposes **Edit and fork** for user messages that belong to a V2 run. It asks for
+an edited prompt, forks the source run through the existing V2 `thread.fork` command, waits for the
+new thread projection, stores the edited prompt in that thread's composer draft, and opens the new
+thread. The original thread remains unchanged and message attachments are not copied.
+
+**Implementation evidence:** `apps/web/src/components/chat/TimelineUserMessageRow.tsx`,
+`apps/web/src/components/chat/MessagesTimeline.tsx`,
+`apps/web/src/components/chat/useTimelineRewind.ts`, and `apps/web/src/components/ChatView.tsx`.
+
+**Recorded validation:** the changed web files pass the targeted type-aware check and
+`git diff --check`. The existing timeline browser suite was not used as release evidence because
+this host has no Playwright Chromium headless shell. Repository-wide checks retain the unrelated
+baseline failures recorded in DL088.
+
+**Last updated:** 2026-12-21
+
 ### DL089 — Clone settled threads through orchestration V2
 
 The web thread action menu exposes **Clone thread** for a thread with a completed stable run. It
