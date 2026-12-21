@@ -710,7 +710,12 @@ function useSidebarThreads(input: {
   // Older settled threads load in pages; the shelf lists them only as far as they are loaded.
   const olderSettledShelf = useOlderSettledShelf({
     scopes: resolveOlderSettledScopes({
-      environmentIds: environmentId === null ? [...serverConfigs.keys()] : [environmentId],
+      environmentIds:
+        environmentId === null
+          ? [...serverConfigs.keys()]
+          : serverConfigs.has(environmentId)
+            ? [environmentId]
+            : [],
       scopedProjectKeys,
     }),
     expanded: settledShelfExpanded,
@@ -1286,7 +1291,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? null
       : new Set(
           projects
-            .filter((project) => project.environmentId === environmentScopeId)
+            .filter(
+              (project) =>
+                project.environmentId === environmentScopeId && project.archivedAt == null,
+            )
             .map((project) => `${project.environmentId}:${project.id}`),
         );
   const projectGroupsRef = useRef(projectGroups);
@@ -1421,10 +1429,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ? asLaunchingThread(thread)
             : thread,
         );
-  const routeRowThreadKey =
-    routeThreadRef === null
-      ? null
-      : scopedThreadKey(resolveListedAncestorThreadRef(routeThreadRef, threads));
+  const routeRowThreadRef =
+    routeThreadRef === null ? null : resolveListedAncestorThreadRef(routeThreadRef, threads);
+  const routeRowThreadKey = routeRowThreadRef === null ? null : scopedThreadKey(routeRowThreadRef);
   // The open draft's first send names its thread in place; a finalized draft reached by
   // navigation resolves through its redirect instead, and still reveals.
   const routeKeyInPlace = routeDraftThread?.promotedTo != null;
@@ -1440,8 +1447,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         : `page:${routeUtilityPathname}`);
   const routeOutsideMachineScope =
     environmentScopeId !== null &&
-    (routeThreadRef?.environmentId ?? routeDraftThread?.environmentId ?? null) !== null &&
-    (routeThreadRef?.environmentId ?? routeDraftThread?.environmentId) !== environmentScopeId;
+    (routeRowThreadRef?.environmentId ?? routeDraftThread?.environmentId ?? null) !== null &&
+    (routeRowThreadRef?.environmentId ?? routeDraftThread?.environmentId) !== environmentScopeId;
 
   // History, the palette and links can open a thread the scope hides or the list
   // scrolled away; a remount starts at the top, so each mount scrolls to the open
@@ -1495,7 +1502,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const rowLayout = resolveCachedSidebarRowLayout(storedRowLayout);
   const visibleProjectGroups = revealWidensScope ? [] : scopedProjectGroups;
   const scopedProjectRefs = visibleProjectGroups.flatMap((project) => project.memberProjectRefs);
-  const scopedProjectKeys = projectScopeKeysForMachine;
+  const scopedProjectKeys = revealWidensScope ? null : projectScopeKeysForMachine;
   const searchEnvironmentIds =
     environmentScopeId === null
       ? connectedEnvironmentIds
@@ -2773,6 +2780,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       !Object.entries(store.draftThreadsByThreadKey).some(
         ([draftKey, session]) =>
           session.promotedTo == null &&
+          (environmentScopeId === null || session.environmentId === environmentScopeId) &&
           (scopedProjectKeys === null ||
             scopedProjectKeys.has(`${session.environmentId}:${session.projectId}`)) &&
           (draftTerminalLabel(session, draftTerminalLabels) !== null ||

@@ -46,15 +46,14 @@ scoped sidebar until the machine selector changes.
 `apps/web/src/shortcuts/chatRouteCommands.test.ts`, and
 `apps/web/src/components/ThreadNotificationCoordinator.logic.test.ts`.
 
-**Recorded validation:** 90 focused tests pass across project grouping, new-thread, sidebar logic,
-UI state, and notification logic. The notification test is pure logic and does not exercise the
-coordinator's live subscriptions. The changed web files and their browser-test callers pass the
-targeted type-aware check, and the web production bundle builds successfully from the vendored
-Words archive. The hook's machine-scope result stays optional for existing test doubles, while
-the production action context requires an explicit resolved scope. Sidebar thread, draft, settled
-thread, route-reveal, Command Palette fallback, and SnapShot creation paths apply the selected
-machine independently from the project filter. Route reveal ignores an out-of-scope machine and
-only widens a project scope for a same-machine route. A clean Linux
+**Recorded validation:** 90 focused tests pass in `CommandPalette.logic.test.ts`,
+`Sidebar.logic.test.ts`, `Sidebar.drag.test.ts`, and `chatRouteCommands.test.ts`. The changed web
+files pass the targeted type-aware check, and the web production bundle builds successfully from
+the vendored Words archive. The hook's machine-scope result stays optional for existing test
+doubles, while the production action context requires an explicit resolved scope. Sidebar thread,
+draft, settled thread, route-reveal, Command Palette fallback, and SnapShot creation paths apply
+the selected machine independently from the project filter. Route reveal ignores an out-of-scope
+machine and only widens a project scope for a same-machine route. A clean Linux
 desktop build could not run on this host because the required Rust target and `libsecret`
 development headers are unavailable. Browser verification could not start because this host's
 Node `24.21.0` rejects the repository's TypeScript dependency import under `node_modules` before
