@@ -129,31 +129,40 @@ describe("buildThreadActionMenuItems", () => {
 });
 
 describe("buildSidebarThreadMenuItems", () => {
-  it("offers clone only when the caller has a stable run", () => {
-    expect(
-      buildSidebarThreadMenuItems({
+  it.each([
+    { grouped: true, canClone: true, expected: ["clone", "group", "ungroup"] },
+    { grouped: false, canClone: false, expected: ["group"] },
+    { grouped: undefined, canClone: true, expected: ["clone"] },
+  ] as const)(
+    "puts available clone and group actions in the first level ($grouped, $canClone)",
+    ({ grouped, canClone, expected }) => {
+      const items = buildSidebarThreadMenuItems({
         ...baseState,
-        canClone: true,
+        ...(grouped !== undefined ? { grouped } : {}),
+        canClone,
+        canMoveWorkspace: true,
+        canTurnIntoProject: true,
         confirmsDelete: true,
-        supports: { settlement: true, snooze: true, pinning: true, titleRegeneration: true },
-      }).some((item) => item.id === "clone"),
-    ).toBe(true);
-    expect(
-      buildSidebarThreadMenuItems({
-        ...baseState,
-        canClone: false,
-        confirmsDelete: true,
-        supports: { settlement: true, snooze: true, pinning: true, titleRegeneration: true },
-      }).some((item) => item.id === "clone"),
-    ).toBe(false);
-  });
+      });
+      expect(items.map((item) => item.id)).not.toContain("organize");
+      const ids = items.map((item) => item.id);
+      expect(ids.slice(ids.indexOf("rename"), ids.indexOf("copy-thread"))).toEqual([
+        "rename",
+        "regenerate-title",
+        ...expected,
+        "move-workspace",
+        "turn-into-project",
+      ]);
+    },
+  );
 
   it("keeps guest sharing, copying and triage open to read-only clients", () => {
     const items = buildSidebarThreadMenuItems({
       ...baseState,
       canOperate: false,
       canTriage: true,
-      grouped: false,
+      grouped: true,
+      canClone: true,
       branch: "main",
       canShareWithGuest: true,
       canContinueElsewhere: true,
@@ -169,8 +178,9 @@ describe("buildSidebarThreadMenuItems", () => {
       "pin",
       "rename",
       "regenerate-title",
-      "organize",
+      "clone",
       "group",
+      "ungroup",
       "move-workspace",
       "continue-elsewhere",
       "archive",

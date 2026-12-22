@@ -29,7 +29,6 @@ export type ThreadActionMenuId =
   | "rename"
   | "regenerate-title"
   | "mark-unread"
-  | "organize"
   | "hand-off"
   | "share-guest"
   | "move-workspace"
@@ -169,13 +168,12 @@ export type SidebarThreadMenuState = Omit<
 };
 
 /**
- * Local navigation, read markers, and copying remain available to read-only clients. Organize and
- * Hand off are only submenus; their children decide.
+ * Local navigation, read markers, and copying remain available to read-only clients. The Hand off
+ * submenu defers permission checks to its children.
  */
 export function threadActionRequiresOperate(action: ThreadActionMenuId): boolean {
   return ![
     "find",
-    "organize",
     "hand-off",
     "popout",
     "new-thread-on-branch",
@@ -452,7 +450,7 @@ export function buildSidebarThreadMenuItems(
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")) }]
       : []),
   ];
-  const organize: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
+  const organizationActions: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.canClone ? [{ id: "clone" as const, label: resolve(msg("Clone thread")) }] : []),
     ...(state.grouped !== undefined
       ? [
@@ -521,13 +519,7 @@ export function buildSidebarThreadMenuItems(
             },
           ]
         : []),
-      ...submenuOrSingle(
-        {
-          id: "organize",
-          label: resolve(msg({ context: "submenu, organize the thread" })`Organize`),
-        },
-        organize,
-      ),
+      ...organizationActions,
     ],
     [
       ...(state.canPopout
