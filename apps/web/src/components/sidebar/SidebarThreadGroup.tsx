@@ -186,11 +186,17 @@ function sidebarOutlines(
   for (const t of loadedThreads) if (t.group) remember(t.group.id, t.environmentId);
   const groupKey = (id: string, machine: EnvironmentId) =>
     shared.has(id) && nested.has(id) ? `${machine}/${id}` : id;
-  const groupedMembers = (items: readonly Thread[]) =>
-    Map.groupBy(
-      items.filter((t) => t.group),
-      (t) => groupKey(t.group!.id, t.environmentId),
-    );
+  const groupedMembers = (items: readonly Thread[]) => {
+    const result = new Map<string, Thread[]>();
+    for (const thread of items) {
+      if (!thread.group) continue;
+      const key = groupKey(thread.group.id, thread.environmentId);
+      const members = result.get(key);
+      if (members) members.push(thread);
+      else result.set(key, [thread]);
+    }
+    return result;
+  };
   const settledGroups = groupedMembers(settledThreads);
   const groupIcons = new Map<string, NonNullable<ThreadGroup["icon"]>>();
   const populated = new Set<string>();
