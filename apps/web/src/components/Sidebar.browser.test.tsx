@@ -45,13 +45,14 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { I18nProvider } from "../i18n/I18nProvider";
 import {
   readEnvironmentServerConfigLoaded,
+  readEnvironmentThreadGroupsEnabled,
   readThreadShell,
   useProjects,
   useQuietThreadShells,
   useServerConfigs,
 } from "../state/entities";
 import { projectFaviconUrlAtom } from "../state/assets";
-import { useEnvironmentIdentities } from "../state/environments";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../state/environments";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useThreadRunningTerminalIds } from "../state/terminalSessions";
 import { useTerminalUiStateStore } from "../terminalUiStateStore";
@@ -62,7 +63,7 @@ import Sidebar from "./Sidebar";
 import { ThreadGroupDialogHost } from "./ThreadGroupDialog";
 import { useAtomCommand } from "../state/use-atom-command";
 import { hasGroupCatalog, useCatalogGroups } from "../state/threadGroups";
-import { readEnvironmentScope } from "../state/session";
+import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
@@ -1495,7 +1496,18 @@ it.each(["grid", "cards", "compact", "default"])(
     vi.mocked(useQuietThreadShells).mockReturnValue([
       { ...threadShell(proj.id, 0), group },
       { ...threadShell(proj.id, 1), group },
-      threadShell(proj.id, 2),
+      {
+        ...threadShell(proj.id, 2),
+        lastVisitedAt: "2026-01-01T00:00:00.000Z",
+        latestRun: {
+          runId: RunId.make("finished"),
+          status: "completed" as const,
+          requestedAt: "2026-01-01T00:00:00.000Z",
+          startedAt: "2026-01-01T00:00:01.000Z",
+          completedAt: "2026-01-01T00:00:02.000Z",
+          assistantMessageId: null,
+        },
+      },
       threadShell(proj.id, 3),
     ]);
     stack.defer(() => vi.mocked(useProjects).mockRestore());
@@ -1510,6 +1522,20 @@ it.each(["grid", "cards", "compact", "default"])(
     const list = screen.container.querySelector<HTMLElement>(`[data-thread-layout="${mode}"]`)!;
     const header = list.querySelector<HTMLButtonElement>('button[data-sidebar-row^="group:"]')!;
     const folder = list.querySelector<HTMLButtonElement>("button[data-project-folder]")!;
+    const threadRow = (n: number) =>
+      list.querySelector<HTMLElement>(`[data-thread-item$="thread-${n}"] [data-sidebar-row]`)!;
+    const done = threadRow(2);
+    const idle = threadRow(3);
+    expect(done.className).toContain("inset-ring-success");
+    expect(idle.className).not.toContain("inset-ring-success");
+    expect(getComputedStyle(done).boxShadow).not.toBe(getComputedStyle(idle).boxShadow);
+    expect(done.offsetHeight).toBe(idle.offsetHeight);
+    const doneFrame = getComputedStyle(done).getPropertyValue("--tw-inset-ring-shadow");
+    done.focus();
+    await userEvent.keyboard("{Shift}");
+    expect(done.matches(":focus-visible")).toBe(true);
+    expect(getComputedStyle(done).getPropertyValue("--tw-inset-ring-shadow")).toBe(doneFrame);
+    expect(done.getBoundingClientRect().height).toBe(idle.getBoundingClientRect().height);
     const checkHeading = (button: HTMLButtonElement) => {
       expect(getComputedStyle(button).aspectRatio).toBe("auto");
       expect(getComputedStyle(button).borderTopWidth).toBe("0px");
@@ -1558,6 +1584,119 @@ it.each(["grid", "cards", "compact", "default"])(
     await expect.element(header).toHaveAttribute("aria-expanded", "true");
     checkHeading(folder);
     expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth);
+  },
+);
+
+it.each(["manual", "updated_at"] as const)(
+  "drops a folder thread onto the exact group heading in %s order",
+  async (order) => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const settings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(settings));
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      boringSidebarEnabled: true,
+      sidebarThreadOrderingMode: order,
+    });
+    for (const [key, value] of [
+      ["t3code:sidebar:view-mode", JSON.stringify(order === "manual" ? "grid" : "cards")],
+      ["t3code:sidebar:group-active-by-project", "true"],
+      ["t3code:sidebar:collapsed-groups", "[]"],
+    ] as const) {
+      const previous = localStorage.getItem(key);
+      stack.defer(() =>
+        previous === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous),
+      );
+      localStorage.setItem(key, value);
+    }
+    const proj = project("layout");
+    const { environmentId } = proj;
+    const root = { id: "work", name: "Work", environmentId };
+    const child = { id: "client", name: "ลูกค้า", parentId: root.id, environmentId };
+    const send = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useOrchestrationCommand).mockReturnValue(send);
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(readEnvironmentThreadGroupsEnabled).mockReturnValue(true);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([environmentId]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          environmentId,
+          { environment: { capabilities: {} } } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    stack.defer(() => vi.mocked(useConnectedEnvironmentIds).mockRestore());
+    stack.defer(() => vi.mocked(useServerConfigs).mockRestore());
+    vi.mocked(useEnvironmentScope).mockReturnValue(true);
+    stack.defer(() => vi.mocked(useEnvironmentScope).mockRestore());
+    const remote = EnvironmentId.make("remote");
+    const flat = { id: "flat", name: "Shared", environmentId: remote };
+    const remoteParent = { id: "away", name: "Remote", environmentId: remote };
+    const remoteChild = {
+      ...child,
+      id: "away-child",
+      parentId: remoteParent.id,
+      environmentId: remote,
+    };
+    vi.mocked(useCatalogGroups).mockReturnValue([root, child, flat, remoteParent, remoteChild]);
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      { ...threadShell(proj.id, 0), group: { id: root.id, name: root.name } },
+      threadShell(proj.id, 1),
+      threadShell(proj.id, 2),
+    ]);
+    stack.defer(() => vi.mocked(useOrchestrationCommand).mockRestore());
+    stack.defer(() => vi.mocked(readEnvironmentScope).mockRestore());
+    stack.defer(() => vi.mocked(readEnvironmentThreadGroupsEnabled).mockRestore());
+    stack.defer(() => vi.mocked(useCatalogGroups).mockRestore());
+    stack.defer(() => vi.mocked(useProjects).mockRestore());
+    stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-[334px] min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+        </div>
+      </SidebarProvider>,
+    );
+    for (const [index, group] of [
+      [1, root],
+      [2, child],
+      [1, flat],
+      [2, remoteChild],
+    ] as const) {
+      const row = screen.getByText(`Thread ${index}`, { exact: true });
+      const heading = page.elementLocator(
+        screen.container.querySelector<HTMLButtonElement>(
+          `button[data-sidebar-row="group:active:${group.id}"]`,
+        )!,
+      );
+      await expect.element(row).toBeVisible();
+      await expect.element(heading).toBeVisible();
+      send.mockClear();
+      await userEvent.dragAndDrop(row, heading, { steps: 16 });
+      if (group === remoteChild) {
+        expect(send).not.toHaveBeenCalled();
+        continue;
+      }
+      expect(send.mock.calls).toEqual([
+        [
+          {
+            environmentId,
+            input: {
+              threadId: `thread-${index}`,
+              group: { id: group.id, name: group.name },
+              expectedGroup: null,
+            },
+          },
+        ],
+      ]);
+    }
   },
 );
 

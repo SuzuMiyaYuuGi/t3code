@@ -1399,7 +1399,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // thread there; dnd-kit's drag end must then leave the sidebar order alone.
   const pointerDropHandledRef = useRef(false);
   const cloneInFlightRef = useRef(false);
-  const folderMoveRowRef = useRef<HTMLElement | null>(null);
+  const threadMoveRowRef = useRef<HTMLElement | null>(null);
   const dragScrollRef = useRef<{
     readonly viewport: Element;
     readonly top: number;
@@ -2561,11 +2561,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       pointerElement.closest("[data-thread-context-drop]") !== null;
     return splitTarget?.kind === "split" || (splitTarget?.kind === "single" && !overContextTarget);
   };
-  const showFolderMoveTarget = (row: HTMLElement | null) => {
-    if (folderMoveRowRef.current === row) return;
-    folderMoveRowRef.current?.removeAttribute("data-thread-move-over");
+  const showThreadMoveTarget = (row: HTMLElement | null) => {
+    if (threadMoveRowRef.current === row) return;
+    threadMoveRowRef.current?.removeAttribute("data-thread-move-over");
     row?.setAttribute("data-thread-move-over", "");
-    folderMoveRowRef.current = row;
+    threadMoveRowRef.current = row;
   };
   const finishThreadDrag = useStableCallback((started: boolean) => {
     dragSensorRef.current = null;
@@ -2574,7 +2574,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const scroll = dragScrollRef.current;
     dragScrollRef.current = null;
     endThreadContextDrag();
-    showFolderMoveTarget(null);
+    showThreadMoveTarget(null);
     if (started) {
       listMotionRef.current?.release(scroll && !scroll.outside ? scroll.labelHeight : 0);
       setDragState(null);
@@ -2616,6 +2616,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const ref = parseScopedThreadKey(candidate);
       return ref ? [ref] : [];
     });
+  };
+  // Dropping on a heading changes membership independently of the list's sort order.
+  // Read the actual heading under the pointer: the nearest sortable slot can belong to
+  // the preceding group, and empty or nested headings are not themselves draggable.
+  const resolveGroupMove = (point: { x: number; y: number }) => {
+    const key = contextDragKeyRef.current;
+    const thread = key === null ? undefined : threadByKeyRef.current.get(key);
+    if (!thread || key === null) return null;
+    const row = document
+      .elementFromPoint(point.x, point.y)
+      ?.closest<HTMLElement>("[data-thread-group-target]");
+    if (!row || !threadListRef.current?.contains(row)) return null;
+    const outline = groupOutlines.get(row.dataset.threadGroupTarget ?? "");
+    if (!outline) return null;
+    const canJoin =
+      thread.group?.id !== outline.group.id &&
+      (!outline.scoped || thread.environmentId === outline.environmentId) &&
+      draggableThreadKeys.has(key) &&
+      readEnvironmentThreadGroupsEnabled(thread.environmentId);
+    return { row, outline, key, thread, canJoin };
   };
   // The folder a lone thread would move to, opened in the menu's "Move to project" dialog.
   const resolveFolderMove = (point: { x: number; y: number }) => {
@@ -2664,6 +2684,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const moveThreadContextDrag = useStableCallback((point: { x: number; y: number }) => {
     const label = searchDragLabel();
     if (splitOwnsPointer(contextDragKeyRef.current, point)) {
+      showThreadMoveTarget(null);
       // Keep the sidebar copy hidden while the full-row overlay is over the pane.
       setDragState((current) =>
         current === null || current.contextDrag ? current : { ...current, contextDrag: true },
@@ -2683,8 +2704,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // The list regains the labels' room before the scroll back, or a short list clamps it.
     if (!contextDrag && scroll?.outside) flushSync(updateDragState);
     else updateDragState();
-    const folderMove = contextDrag ? null : resolveFolderMove(point);
-    showFolderMoveTarget(folderMove?.row ?? null);
+    const groupMove = contextDrag ? null : resolveGroupMove(point);
+    const folderMove = contextDrag || groupMove ? null : resolveFolderMove(point);
+    showThreadMoveTarget(
+      groupMove?.canJoin && canOperateThreads([groupMove.thread])
+        ? groupMove.row
+        : (folderMove?.row ?? null),
+    );
     if (!contextDrag) {
       if (scroll?.outside) {
         scroll.outside = false;
@@ -2709,6 +2735,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       // pointer must not also receive it.
       endThreadContextDrag();
       return false;
+    }
+    const groupMove = resolveGroupMove(point);
+    if (groupMove) {
+      const { key, thread, outline, canJoin } = groupMove;
+      if (!canJoin || !checkThreadOperations([thread], false, messages)) return true;
+      // Preserve a manual slot and its successor when it joins the exact heading
+      // without changing shelves. Otherwise only change the dragged row's group.
+      const planned = planDrop(key, outline.id);
+      if (
+        planned?.target.group === outline.groupKey &&
+        planned.group?.to?.id === outline.group.id &&
+        planned.source === outline.section &&
+        (planned.plan.kind === "reorder-pinned" ||
+          (planned.plan.kind === "move-active" &&
+            activeThreadReorderingEnabled &&
+            !planned.plan.unpin &&
+            !planned.plan.unsettle &&
+            !planned.plan.unsnooze))
+      ) {
+        commitThreadDrop(planned);
+      } else {
+        void setThreadGroups([{ thread, group: outline.group }]);
+      }
+      // Consume the drop, including a no-op, before dnd-kit can reorder or pin the thread.
+      return true;
     }
     const folderMove = resolveFolderMove(point);
     if (folderMove) {
@@ -3243,7 +3294,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
     const overId = event.collisions?.[0]?.id ?? event.over?.id;
     const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
-    if (planned === null) return;
+    if (planned !== null) commitThreadDrop(planned);
+  };
+  const commitThreadDrop = (planned: NonNullable<ReturnType<typeof planDrop>>) => {
     const { plan, target, thread: activeThread, group } = planned;
     const activeKey = threadShellKey(activeThread);
     const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
