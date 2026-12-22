@@ -100,17 +100,18 @@ it("allows clone and ungroup from the first menu level at a narrow viewport", as
       ["ungroup", " "],
     ] as const) {
       const result = showContextMenuFallback(actions, { x: 350, y: 470 });
-      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       press("Home");
       const labelToSelect = action === "clone" ? "Clone thread" : "Remove from group";
       for (let i = 0; i < actions.length && label() !== labelToSelect; i++) {
         press("ArrowDown");
       }
       expect(label()).toBe(labelToSelect);
-      const bounds = document.activeElement!.getBoundingClientRect();
-      expect(bounds.left).toBeGreaterThanOrEqual(0);
-      expect(bounds.right).toBeLessThanOrEqual(360);
-      expect(bounds.bottom).toBeLessThanOrEqual(480);
+      await expect
+        .poll(() => {
+          const bounds = document.activeElement!.getBoundingClientRect();
+          return bounds.left >= 0 && bounds.right <= 360 && bounds.bottom <= 480;
+        })
+        .toBe(true);
       press(key);
       await expect(result).resolves.toBe(action);
       expect(document.activeElement).toBe(fixture.origin);
