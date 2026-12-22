@@ -7374,6 +7374,44 @@ const layerThreadGroupsTest = ThreadGroupService.layer.pipe(
 );
 
 it.layer(layerThreadGroupsTest)("thread groups", (it) => {
+  it.effect("keeps nested groups on edits, rejects cycles and preserves children on removal", () =>
+    Effect.gen(function* () {
+      const groups = yield* ThreadGroupService.ThreadGroupService;
+      const parent = { id: "root", name: "Work", orderKey: "a" };
+      const child = { id: "child", name: "Client", orderKey: "b" };
+      const leaf = { id: "leaf", name: "Website", orderKey: "c" };
+      yield* groups.upsert(parent);
+      yield* groups.upsert({ ...child, parentId: parent.id });
+      yield* groups.upsert({ ...leaf, parentId: child.id });
+      yield* groups.upsert({ ...child, name: "Edited" });
+      const links = groups
+        .list()
+        .pipe(Effect.map(({ groups }) => groups.map((g) => [g.id, g.parentId ?? null])));
+      assert.deepStrictEqual(yield* links, [
+        ["root", null],
+        ["child", "root"],
+        ["leaf", "child"],
+      ]);
+      for (const parentId of ["root", "child", "leaf", "missing"]) {
+        assert.isTrue(yield* Effect.isFailure(groups.upsert({ ...parent, parentId })));
+      }
+      yield* groups.upsert({ ...child, parentId: null });
+      assert.deepStrictEqual(yield* links, [
+        ["root", null],
+        ["child", null],
+        ["leaf", "child"],
+      ]);
+      yield* groups.upsert({ ...child, parentId: parent.id });
+      yield* groups.delete({ id: child.id });
+      assert.deepStrictEqual(yield* links, [
+        ["root", null],
+        ["leaf", null],
+      ]);
+      yield* groups.delete({ id: leaf.id });
+      yield* groups.delete({ id: parent.id });
+    }),
+  );
+
   it.effect("deleting a group moves its threads out with per-thread events and keeps them", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
@@ -7443,6 +7481,23 @@ it.layer(layerThreadGroupsTest)("thread groups", (it) => {
       assert.equal(groupOf(first), groupId);
       assert.equal(groupOf(second), groupId);
       assert.isUndefined(groupOf(outside));
+
+      const embedded = { id: "embedded", name: "Mobile" };
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("mobile:group"),
+        threadId: outside,
+        group: embedded,
+      });
+      yield* groups.upsert({ ...renamed, parentId: embedded.id });
+      assert.equal(
+        (yield* groups.list()).groups.find((g) => g.id === groupId)?.parentId,
+        embedded.id,
+      );
+      yield* groups.delete({ id: embedded.id });
+      assert.equal((yield* orchestrator.getThreadProjection(first)).thread.group?.id, groupId);
+      assert.equal((yield* orchestrator.getThreadProjection(second)).thread.group?.id, groupId);
+      assert.isUndefined((yield* groups.list()).groups.find((g) => g.id === groupId)?.parentId);
 
       yield* groups.upsert({ ...renamed, name: "Edited", orderKey: "z" });
       assert.equal((yield* orchestrator.getThreadProjection(first)).thread.group?.name, "Edited");

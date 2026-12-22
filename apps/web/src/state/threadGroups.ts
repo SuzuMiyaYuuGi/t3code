@@ -5,6 +5,7 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { serverEnvironment, environmentServerConfigsAtom } from "./server";
 
 export interface CatalogGroup extends ThreadGroup {
+  readonly parentId?: string;
   readonly environmentId: EnvironmentId;
 }
 
@@ -16,6 +17,13 @@ export const catalogMachinesAtom = Atom.make((get) =>
       : [],
   ),
 );
+
+export const subgroupMachinesAtom = Atom.make((get) => {
+  const configs = get(environmentServerConfigsAtom);
+  return get(catalogMachinesAtom).filter(
+    (id) => configs.get(id)?.environment.capabilities.threadSubgroups === true,
+  );
+});
 
 export const catalogGroupsAtom = Atom.make((get): readonly CatalogGroup[] =>
   get(catalogMachinesAtom).flatMap((environmentId) => {

@@ -524,7 +524,8 @@ it.effect("keeps 0.1.13-d groups when slot 17 is also needed for scheduled messa
     const sql = yield* SqlClient.SqlClient;
     yield* runMigrations();
     yield* sql`DROP TABLE orchestration_v2_scheduled_messages`;
-    yield* sql`DELETE FROM fork_sql_migrations WHERE migration_id IN (17,19)`;
+    yield* sql`DELETE FROM fork_sql_migrations WHERE migration_id IN (17,19,20)`;
+    yield* sql`ALTER TABLE thread_groups DROP COLUMN parent_group_id`;
     yield* sql`UPDATE fork_sql_migrations SET migration_id = 17 WHERE name = 'ThreadGroups'`;
     yield* sql`INSERT INTO thread_groups VALUES
       ('legacy', 'Old group', 'blue', '{"kind":"lucide","name":"folder"}', 'a', 'then', 'then')`;
@@ -539,6 +540,10 @@ it.effect("keeps 0.1.13-d groups when slot 17 is also needed for scheduled messa
       [{ name: "ScheduledMessages" }, { name: "ThreadGroups" }],
     );
     assert.isNotEmpty(yield* sql`PRAGMA table_info(orchestration_v2_scheduled_messages)`);
+    assert.deepStrictEqual(
+      yield* sql`SELECT parent_group_id FROM thread_groups WHERE group_id = 'legacy'`,
+      [{ parent_group_id: null }],
+    );
     assert.deepStrictEqual(
       yield* sql`SELECT json_extract(payload_json, '$.group.id') AS id,
       json_extract(payload_json, '$.group.icon.color') AS color

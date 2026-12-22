@@ -1,4 +1,5 @@
 import type { ThreadGroup } from "@t3tools/contracts";
+import { groupTree, type GroupNode } from "./threadGroupTree";
 import { ArrowDownIcon, ArrowUpIcon, PencilIcon, UngroupIcon } from "lucide-react";
 
 import type { SidebarThreadOrderingMode } from "@t3tools/contracts/settings";
@@ -97,7 +98,8 @@ export function SidebarThreadFilterMenu(props: {
   readonly viewMode: SidebarViewMode;
   readonly onViewModeChange: (viewMode: SidebarViewMode) => void;
   /** Absent where no machine serves thread groups. */
-  readonly groups: readonly ThreadGroup[];
+  readonly groups: readonly GroupNode[];
+  readonly onSubgroup?: ((id: string) => void) | undefined;
   readonly onManage: (kind: "rename" | "dissolve", group: ThreadGroup) => void;
   readonly onMove: (id: string, delta: -1 | 1) => void;
   readonly onNewThreadGroup?: (() => void) | undefined;
@@ -177,22 +179,39 @@ export function SidebarThreadFilterMenu(props: {
           </FilterSection>
           {props.groups.length > 0 && (
             <FilterSection title={gt`Thread groups`}>
-              {props.groups.map((group, index) => (
+              {groupTree(props.groups).map(({ group, path, ancestors, first, last }) => (
                 <div
                   key={group.id}
                   className="flex items-center gap-1"
                   role="group"
-                  aria-label={group.name}
+                  aria-label={path}
+                  style={{ paddingInlineStart: `${Math.min(ancestors.length, 4) * 0.5}rem` }}
                 >
-                  <span dir="auto" className="min-w-0 flex-1 truncate text-sm">
-                    {group.name}
-                  </span>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={<span dir="auto" className="min-w-0 flex-1 truncate text-sm" />}
+                    >
+                      {group.name}
+                    </TooltipTrigger>
+                    <TooltipPopup>{path}</TooltipPopup>
+                  </Tooltip>
+                  {props.onSubgroup ? (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={gt`New subgroup in ${{ name: path }}`}
+                      onClick={() => props.onSubgroup?.(group.id)}
+                    >
+                      <PlusIcon />
+                    </Button>
+                  ) : null}
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon-sm"
                     aria-label={gt`Move up`}
-                    disabled={index === 0}
+                    disabled={first}
                     onClick={() => props.onMove(group.id, -1)}
                   >
                     <ArrowUpIcon />
@@ -202,7 +221,7 @@ export function SidebarThreadFilterMenu(props: {
                     variant="ghost"
                     size="icon-sm"
                     aria-label={gt`Move down`}
-                    disabled={index === props.groups.length - 1}
+                    disabled={last}
                     onClick={() => props.onMove(group.id, 1)}
                   >
                     <ArrowDownIcon />

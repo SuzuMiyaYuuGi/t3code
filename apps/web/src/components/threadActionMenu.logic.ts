@@ -1,4 +1,5 @@
-import type { ContextMenuItem, KeybindingCommand, ThreadGroup } from "@t3tools/contracts";
+import type { GroupChoice } from "./sidebar/threadGroupTree";
+import type { ContextMenuItem, KeybindingCommand } from "@t3tools/contracts";
 import type { SnoozePreset } from "@t3tools/client-runtime/state/thread-settled";
 import { mSource, msg } from "gt-react";
 
@@ -120,7 +121,7 @@ export interface ThreadActionMenuState {
   readonly canRename?: boolean;
   readonly grouped?: boolean;
   /** The groups this thread can join. */
-  readonly groups?: ReadonlyArray<ThreadGroup>;
+  readonly groups?: ReadonlyArray<GroupChoice>;
   readonly branch: string | null;
   readonly isPinned: boolean;
   readonly isSettled: boolean;
@@ -232,7 +233,7 @@ export function isCloneableThreadRunStatus(status: string | null | undefined): b
 export function buildGroupMenuItems(
   state: {
     readonly grouped: boolean;
-    readonly groups: ReadonlyArray<ThreadGroup>;
+    readonly groups: ReadonlyArray<GroupChoice>;
     readonly disabled?: boolean;
   },
   resolve: MessageResolver = mSource,
@@ -255,7 +256,7 @@ export function buildGroupMenuItems(
           children: [
             ...groups.map((group) => ({
               id: `group:${group.id}` as const,
-              label: group.name,
+              label: group.groupPath ?? group.name,
               ...lock,
             })),
             { id: "group", label: resolve(msg("New group…")), separatorBefore: true, ...lock },

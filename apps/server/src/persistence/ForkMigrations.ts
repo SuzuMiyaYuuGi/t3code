@@ -15,7 +15,10 @@ import ProjectionThreadMessageSuggestions from "./Migrations/062_ProjectionThrea
 import ScheduledMessages from "./Migrations/017_ScheduledMessages.ts";
 import RollingPairingSessions from "./Migrations/ForkRollingPairingSessions.ts";
 
-import ThreadGroups, { importThreadMemberships } from "./Migrations/ForkThreadGroups.ts";
+import ThreadGroups, {
+  addGroupParents,
+  importThreadMemberships,
+} from "./Migrations/ForkThreadGroups.ts";
 
 const noOp = Effect.void;
 
@@ -129,6 +132,7 @@ export const forkMigrationEntries = [
   [17, "ScheduledMessages", ScheduledMessages],
   [18, "ThreadGroups", ThreadGroups],
   [19, "ImportThreadGroupMemberships", importThreadMemberships],
+  [20, "ThreadGroupParents", addGroupParents],
 ] as const;
 
 export const forkMigrationManifest = forkMigrationEntries.map(([id, name]) => [id, name] as const);

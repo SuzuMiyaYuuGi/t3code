@@ -41,3 +41,12 @@ export const importThreadMemberships = Effect.gen(function* () {
       AND json_extract(t.payload_json, '$.group') IS NULL
   `;
 });
+
+export const addGroupParents = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const columns = yield* sql<{ name: string }>`PRAGMA table_info(thread_groups)`;
+  if (!columns.some(({ name }) => name === "parent_group_id")) {
+    yield* sql`ALTER TABLE thread_groups ADD COLUMN parent_group_id TEXT
+      REFERENCES thread_groups(group_id) ON DELETE SET NULL`;
+  }
+});

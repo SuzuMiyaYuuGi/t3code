@@ -59,6 +59,10 @@ import { useThreadSelectionStore } from "../threadSelectionStore";
 import { useUiStateStore } from "../uiStateStore";
 import type { Project } from "../types";
 import Sidebar from "./Sidebar";
+import { ThreadGroupDialogHost } from "./ThreadGroupDialog";
+import { useAtomCommand } from "../state/use-atom-command";
+import { hasGroupCatalog, useCatalogGroups } from "../state/threadGroups";
+import { readEnvironmentScope } from "../state/session";
 import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SharedTooltipProvider } from "./ui/shared-tooltip";
@@ -68,6 +72,18 @@ vi.mock(import("../state/olderSettledShelf"), async (original) => {
   const actual = await original();
   return { ...actual, useOlderSettledShelf: vi.fn(actual.useOlderSettledShelf) };
 });
+vi.mock(import("../state/threadGroups"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const { EnvironmentId } = await import("@t3tools/contracts");
+  return {
+    ...actual,
+    hasGroupCatalog: vi.fn(actual.hasGroupCatalog),
+    useCatalogGroups: vi.fn(actual.useCatalogGroups),
+    subgroupMachinesAtom: Atom.make([EnvironmentId.make("local"), EnvironmentId.make("remote")]),
+  };
+});
+vi.mock("../state/use-atom-command", { spy: true });
 vi.mock("../state/assets", { spy: true });
 vi.mock("../state/entities", { spy: true });
 vi.mock("../state/environments", { spy: true });
@@ -1546,6 +1562,139 @@ it.each(["grid", "cards", "compact", "default"])(
 );
 
 describe("sidebar thread group collapse", () => {
+  it("keeps nested groups and empty siblings navigable when collapsing or adding subgroups", async () => {
+    await using _viewport = await useDesktopViewport();
+    using stack = new DisposableStack();
+    const style = document.createElement("style");
+    style.textContent = appCss;
+    document.head.append(style);
+    stack.defer(() => style.remove());
+    const key = "t3code:sidebar:collapsed-groups";
+    const previous = localStorage.getItem(key);
+    stack.defer(() =>
+      previous === null ? localStorage.removeItem(key) : localStorage.setItem(key, previous),
+    );
+    localStorage.removeItem(key);
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, sidebarWorkingShelfEnabled: false });
+    const proj = project("nested");
+    const { environmentId } = proj;
+    const root = { id: "work", name: "Work", environmentId };
+    const child = { id: "client", name: "ลูกค้า", parentId: root.id, environmentId };
+    const leaf = { id: "site", name: "โครงการ", parentId: child.id, environmentId };
+    const empty = { id: "empty", name: "Empty", parentId: root.id, environmentId };
+    const save = vi.fn().mockResolvedValue(AsyncResult.success(undefined));
+    vi.mocked(useAtomCommand).mockReturnValue(save);
+    vi.mocked(hasGroupCatalog).mockReturnValue(true);
+    stack.defer(() => vi.mocked(useAtomCommand).mockRestore());
+    stack.defer(() => vi.mocked(hasGroupCatalog).mockRestore());
+    const focused = threadShell(proj.id, 1);
+    const threadRef = scopeThreadRef(environmentId, focused.id);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
+    stack.defer(() => vi.mocked(useThreadRouteTarget).mockReset());
+    const other = { id: "other", name: "Other", environmentId, orderKey: "a" };
+    const remote = {
+      ...root,
+      id: "remote-root",
+      name: "Remote",
+      environmentId: EnvironmentId.make("remote"),
+    };
+    vi.mocked(useCatalogGroups).mockReturnValue([
+      root,
+      other,
+      leaf,
+      child,
+      empty,
+      remote,
+      { ...leaf, environmentId: remote.environmentId, parentId: remote.id },
+    ]);
+    vi.mocked(useProjects).mockReturnValue([proj]);
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    vi.mocked(useQuietThreadShells).mockReturnValue([
+      { ...focused, group: leaf },
+      { ...threadShell(proj.id, 2), group: other },
+    ]);
+    stack.defer(() => vi.mocked(useCatalogGroups).mockRestore());
+    stack.defer(() => vi.mocked(readEnvironmentScope).mockRestore());
+    stack.defer(() => vi.mocked(useProjects).mockRestore());
+    stack.defer(() => vi.mocked(useQuietThreadShells).mockRestore());
+    await using screen = await render(
+      <SidebarProvider>
+        <div className="flex w-[334px] min-w-0 flex-col overflow-hidden">
+          <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+          <ThreadGroupDialogHost />
+        </div>
+      </SidebarProvider>,
+    );
+    const heading = (id: string) =>
+      screen.container.querySelector<HTMLButtonElement>(
+        `button[data-sidebar-row="group:active:${id}"]`,
+      )!;
+    await expect.element(heading("work")).toBeVisible();
+    expect(heading("work").getBoundingClientRect().top).toBeLessThan(
+      heading("other").getBoundingClientRect().top,
+    );
+    const activeRow = () =>
+      screen.container.querySelector<HTMLElement>(
+        `[data-sidebar-row="${scopedThreadKey(threadRef)}"]`,
+      )!;
+    expect(heading("local/site").dataset.sidebarParent).toBe("group:active:client");
+    expect(heading("remote/site").dataset.sidebarParent).toBe("group:active:remote-root");
+    const offset = (id: string) => heading(id).getBoundingClientRect().left;
+    expect(offset("local/site")).toBeGreaterThan(offset("client"));
+    expect(offset("client")).toBeGreaterThan(offset("work"));
+    heading("client").focus();
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(heading("local/site")).toBeNull());
+    expect(heading("empty")).not.toBeNull();
+    expect(heading("remote/site")).not.toBeNull();
+    await userEvent.click(heading("work"));
+    await vi.waitFor(() => expect(heading("client")).toBeNull());
+    await expect.element(activeRow()).toBeVisible();
+    expect(activeRow().dataset.sidebarParent).toBe("group:active:work");
+    await userEvent.click(heading("work"));
+    expect(heading("client").getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(heading("client"));
+    await expect.element(heading("local/site")).toBeVisible();
+    await userEvent.hover(heading("client"));
+    await screen.getByRole("button", { name: "Group actions for ลูกค้า" }).click();
+    await page.getByRole("menuitem", { name: "New subgroup…" }).click();
+    await expect.element(page.getByRole("dialog")).toBeVisible();
+    await expect
+      .element(page.getByRole("combobox", { name: "Parent group" }))
+      .toHaveTextContent("Work › ลูกค้า");
+    await page.getByRole("textbox", { name: "Group name" }).fill("งบประมาณ");
+    await page.getByRole("button", { name: "Create subgroup" }).click();
+    await vi.waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId,
+          input: expect.objectContaining({ name: "งบประมาณ", parentId: child.id }),
+        }),
+      ),
+    );
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    await userEvent.hover(heading("client"));
+    await screen.getByRole("button", { name: "Group actions for ลูกค้า" }).click();
+    await page.getByRole("menuitem", { name: "Edit group" }).click();
+    await page.getByRole("combobox", { name: "Parent group" }).click();
+    await expect
+      .element(page.getByRole("option", { name: "Work › ลูกค้า › โครงการ" }))
+      .not.toBeInTheDocument();
+    await page.getByRole("option", { name: "Top level" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await vi.waitFor(() =>
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId,
+          input: expect.objectContaining({ id: child.id, parentId: null }),
+        }),
+      ),
+    );
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+
   // regression: #51884 toggling a group in Snoozed collapsed the same group in Active above it
   it("expands a group in Snoozed without collapsing it in Active", async () => {
     using stack = new DisposableStack();

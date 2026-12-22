@@ -590,10 +590,22 @@ export const ThreadGroup = Schema.Struct({
 export type ThreadGroup = typeof ThreadGroup.Type;
 
 export const ThreadGroupListInput = Schema.Struct({});
-export const ThreadGroupListResult = Schema.Struct({ groups: Schema.Array(ThreadGroup) });
+// Parentage belongs to the machine's catalog. Moving a group does not rewrite its threads.
+export const ThreadGroupListResult = Schema.Struct({
+  groups: Schema.Array(
+    Schema.Struct({
+      ...ThreadGroup.fields,
+      parentId: Schema.optionalKey(ThreadGroup.fields.id),
+    }),
+  ),
+});
 export type ThreadGroupListResult = typeof ThreadGroupListResult.Type;
-export const ThreadGroupUpsertInput = ThreadGroup;
-export type ThreadGroupUpsertInput = ThreadGroup;
+export const ThreadGroupUpsertInput = Schema.Struct({
+  ...ThreadGroup.fields,
+  // An older client omits this field. Only an explicit null moves a group to the root.
+  parentId: Schema.optionalKey(Schema.NullOr(ThreadGroup.fields.id)),
+});
+export type ThreadGroupUpsertInput = typeof ThreadGroupUpsertInput.Type;
 export const ThreadGroupDeleteInput = Schema.Struct({ id: ThreadGroup.fields.id });
 export type ThreadGroupDeleteInput = typeof ThreadGroupDeleteInput.Type;
 export class ThreadGroupError extends Schema.TaggedError<ThreadGroupError>()("ThreadGroupError", {

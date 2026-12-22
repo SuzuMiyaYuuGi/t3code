@@ -956,6 +956,7 @@ type SidebarThreadRowProps = {
   /** Outline rows: the group's color, drawn behind the row. */
   groupTint?: ProjectIconColor | undefined;
   layout: SidebarRowLayout;
+  groupDepth?: number | undefined;
   navigationParent?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
   section?: SidebarSection | undefined;
@@ -2018,6 +2019,12 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         data-sidebar-section={props.section}
         {...sortableRootProps}
         {...(fileDropHandlers ?? {})}
+        style={{
+          ...sortableRootProps.style,
+          marginInlineStart: props.groupDepth
+            ? `${Math.min(props.groupDepth, 6) * 0.875}rem`
+            : undefined,
+        }}
         className={cn(
           "list-none",
           !outline && skipOffscreenClassName,
@@ -2295,7 +2302,14 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         sortable?.isDragging && "relative z-20",
         props.dragInGroup && "ps-5",
       )}
-      style={{ ...sortableRootProps.style, containIntrinsicSize: `auto ${cardHeight}` }}
+      style={{
+        ...sortableRootProps.style,
+        containIntrinsicSize: `auto ${cardHeight}`,
+        marginInlineStart:
+          props.groupDepth && props.viewMode !== "grid"
+            ? `${Math.min(props.groupDepth, 6) * 0.875}rem`
+            : undefined,
+      }}
     >
       <ThreadHoverCardTrigger
         card={detailsTooltip}
