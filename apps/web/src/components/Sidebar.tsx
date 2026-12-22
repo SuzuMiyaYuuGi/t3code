@@ -2729,67 +2729,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     updateThreadContextDropTarget(point, label ? { label } : {});
     return true;
   });
-  const dropThreadContextDrag = useStableCallback((point: { x: number; y: number }) => {
-    if (splitOwnsPointer(contextDragKeyRef.current, point)) {
-      // The split release handler places the thread; a composer beneath the
-      // pointer must not also receive it.
-      endThreadContextDrag();
-      return false;
-    }
-    const groupMove = resolveGroupMove(point);
-    if (groupMove) {
-      const { key, thread, outline, canJoin } = groupMove;
-      if (!canJoin || !checkThreadOperations([thread], false, messages)) return true;
-      // Preserve a manual slot and its successor when it joins the exact heading
-      // without changing shelves. Otherwise only change the dragged row's group.
-      const planned = planDrop(key, outline.id);
-      if (
-        planned?.target.group === outline.groupKey &&
-        planned.group?.to?.id === outline.group.id &&
-        planned.source === outline.section &&
-        (planned.plan.kind === "reorder-pinned" ||
-          (planned.plan.kind === "move-active" &&
-            activeThreadReorderingEnabled &&
-            !planned.plan.unpin &&
-            !planned.plan.unsettle &&
-            !planned.plan.unsnooze))
-      ) {
-        commitThreadDrop(planned);
-      } else {
-        void setThreadGroups([{ thread, group: outline.group }]);
-      }
-      // Consume the drop, including a no-op, before dnd-kit can reorder or pin the thread.
-      return true;
-    }
-    const folderMove = resolveFolderMove(point);
-    if (folderMove) {
-      const { thread, projectId } = folderMove;
-      openThreadWorkspaceDialog(
-        scopeThreadRef(thread.environmentId, thread.id),
-        "project",
-        projectId,
-      );
-      return true;
-    }
-    if (!pointerOutsideThreadList(point)) return false;
-    restoreDragScroll();
-    dropThreadContext(point, contextDragThreads());
-    return true;
-  });
-  // useSensor memoizes options identity; fresh options rebuild DndContext and every sortable row.
-  // The sensor callbacks above are stable and read current state through refs.
-  const [pointerSensorOptions] = useState(() => ({
-    distance: SIDEBAR_DRAG_DISTANCE,
-    onAttach: attachDragSensor,
-    onFinish: finishThreadDrag,
-    onMove: moveThreadContextDrag,
-    onDrop: dropThreadContextDrag,
-    onSplitMove: handlePointerDragMove,
-    onRelease: handlePointerDragRelease,
-    onCancelDrag: cancelSplitThreadDrag,
-    commitReleasePosition: true,
-  }));
-  const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
   useLayoutEffect(() => {
     routeThreadRefRef.current = routeThreadRef;
@@ -3285,17 +3224,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           items: sidebarListItems,
           activationY: dragActivationY ?? null,
         });
-  const handleThreadDragEnd = (event: DragEndEvent) => {
-    if (pointerDropHandledRef.current) {
-      pointerDropHandledRef.current = false;
-      return;
-    }
-    if (projectFolders !== null && !activeThreadReorderingEnabled) return;
-    // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
-    const overId = event.collisions?.[0]?.id ?? event.over?.id;
-    const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
-    if (planned !== null) commitThreadDrop(planned);
-  };
   const commitThreadDrop = (planned: NonNullable<ReturnType<typeof planDrop>>) => {
     const { plan, target, thread: activeThread, group } = planned;
     const activeKey = threadShellKey(activeThread);
@@ -3449,6 +3377,78 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }
     })();
   };
+  const handleThreadDragEnd = (event: DragEndEvent) => {
+    if (pointerDropHandledRef.current) {
+      pointerDropHandledRef.current = false;
+      return;
+    }
+    if (projectFolders !== null && !activeThreadReorderingEnabled) return;
+    // dnd-kit publishes `over` in an effect, one commit behind the measured collisions.
+    const overId = event.collisions?.[0]?.id ?? event.over?.id;
+    const planned = overId === undefined ? null : planDrop(String(event.active.id), String(overId));
+    if (planned !== null) commitThreadDrop(planned);
+  };
+  const dropThreadContextDrag = useStableCallback((point: { x: number; y: number }) => {
+    if (splitOwnsPointer(contextDragKeyRef.current, point)) {
+      // The split release handler places the thread; a composer beneath the
+      // pointer must not also receive it.
+      endThreadContextDrag();
+      return false;
+    }
+    const groupMove = resolveGroupMove(point);
+    if (groupMove) {
+      const { key, thread, outline, canJoin } = groupMove;
+      if (!canJoin || !checkThreadOperations([thread], false, messages)) return true;
+      // Preserve a manual slot and its successor when it joins the exact heading
+      // without changing shelves. Otherwise only change the dragged row's group.
+      const planned = planDrop(key, outline.id);
+      if (
+        planned?.target.group === outline.groupKey &&
+        planned.group?.to?.id === outline.group.id &&
+        planned.source === outline.section &&
+        (planned.plan.kind === "reorder-pinned" ||
+          (planned.plan.kind === "move-active" &&
+            activeThreadReorderingEnabled &&
+            !planned.plan.unpin &&
+            !planned.plan.unsettle &&
+            !planned.plan.unsnooze))
+      ) {
+        commitThreadDrop(planned);
+      } else {
+        void setThreadGroups([{ thread, group: outline.group }]);
+      }
+      // Consume the drop, including a no-op, before dnd-kit can reorder or pin the thread.
+      return true;
+    }
+    const folderMove = resolveFolderMove(point);
+    if (folderMove) {
+      const { thread, projectId } = folderMove;
+      openThreadWorkspaceDialog(
+        scopeThreadRef(thread.environmentId, thread.id),
+        "project",
+        projectId,
+      );
+      return true;
+    }
+    if (!pointerOutsideThreadList(point)) return false;
+    restoreDragScroll();
+    dropThreadContext(point, contextDragThreads());
+    return true;
+  });
+  // useSensor memoizes options identity; fresh options rebuild DndContext and every sortable row.
+  // The sensor callbacks above are stable and read current state through refs.
+  const [pointerSensorOptions] = useState(() => ({
+    distance: SIDEBAR_DRAG_DISTANCE,
+    onAttach: attachDragSensor,
+    onFinish: finishThreadDrag,
+    onMove: moveThreadContextDrag,
+    onDrop: dropThreadContextDrag,
+    onSplitMove: handlePointerDragMove,
+    onRelease: handlePointerDragRelease,
+    onCancelDrag: cancelSplitThreadDrag,
+    commitReleasePosition: true,
+  }));
+  const dndSensors = useSensors(useSensor(SidebarPointerSensor, pointerSensorOptions));
   const performSnooze = async (
     threadRef: ScopedThreadRef,
     preset: Pick<SnoozePreset, "snoozedUntil">,
